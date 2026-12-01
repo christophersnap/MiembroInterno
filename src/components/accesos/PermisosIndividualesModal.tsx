@@ -72,6 +72,7 @@ const PERMISSION_CATEGORIES: Record<string, { label: string; keys: string[] }> =
       'view_combustible_historial',
       'view_combustible_plantillas',
       'ver_previsualizacion_pdf',
+      'ver_historial_procesos_solicitudes',
       'view_solicitudes_carnet',
       'corregir_solicitudes_carnet',
       'edit_solicitudes_carnet',
@@ -140,6 +141,7 @@ const SCOPED_MODULES: {
   historialKey?: string;
   plantillasKey?: string;
   pdfPreviewKey?: string;
+  processHistoryKey?: string;
 }[] = [
   {
     key: 'solicitudes_combustible',
@@ -151,6 +153,7 @@ const SCOPED_MODULES: {
     historialKey: 'view_combustible_historial',
     plantillasKey: 'view_combustible_plantillas',
     pdfPreviewKey: 'ver_previsualizacion_pdf',
+    processHistoryKey: 'ver_historial_procesos_solicitudes',
   },
   {
     key: 'solicitudes_compra',
@@ -162,6 +165,7 @@ const SCOPED_MODULES: {
     historialKey: 'view_compra_historial',
     plantillasKey: 'view_compra_plantillas',
     pdfPreviewKey: 'ver_previsualizacion_pdf',
+    processHistoryKey: 'ver_historial_procesos_solicitudes',
   },
   {
     key: 'solicitudes_carnet',
@@ -1510,6 +1514,9 @@ export default function PermisosIndividualesModal({
                     const canPreviewPdf = mod.pdfPreviewKey
                       ? getPermissionStatus(mod.pdfPreviewKey).effectiveValue
                       : null;
+                    const canProcessHistory = mod.processHistoryKey
+                      ? getPermissionStatus(mod.processHistoryKey).effectiveValue
+                      : null;
 
                     const visibleSeccionalesForScope = scopeSecSearch.trim()
                       ? seccionales.filter((s) =>
@@ -2053,7 +2060,7 @@ export default function PermisosIndividualesModal({
                             )}
 
                             {/* Botones adicionales del módulo */}
-                            {(mod.historialKey || mod.plantillasKey || mod.pdfPreviewKey) && (
+                            {(mod.historialKey || mod.plantillasKey || mod.pdfPreviewKey || mod.processHistoryKey) && (
                               <div className="pt-2 border-t border-slate-200/70 flex flex-wrap items-center justify-between gap-2">
                                 <span className="text-xs font-medium text-slate-700">
                                   Funciones visibles
@@ -2102,6 +2109,22 @@ export default function PermisosIndividualesModal({
                                       }`}
                                     >
                                       Vista PDF
+                                    </button>
+                                  )}
+                                  {mod.processHistoryKey && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setMultipleKeys([mod.processHistoryKey!], !canProcessHistory)
+                                      }
+                                      title="Ver fechas, horas y usuarios que cambiaron estados en solicitudes"
+                                      className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                                        canProcessHistory || accessLevel === 'edit'
+                                          ? 'bg-emerald-600 text-white'
+                                          : 'bg-white border border-slate-200 text-slate-600'
+                                      }`}
+                                    >
+                                      Trazabilidad de procesos
                                     </button>
                                   )}
                                 </div>

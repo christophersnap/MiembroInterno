@@ -22,6 +22,13 @@ import SolicitudesCarnetTab from '../components/solicitudes/SolicitudesCarnetTab
 import { useSolicitudReadTracker, useModuleUnreadCount } from '../utils/solicitudReadTracker';
 import { formatFechaSV, getElSalvadorIsoTimestamp } from '../utils/dateUtils';
 import { isSolicitudFinalizada } from '../utils/solicitudLimite';
+import {
+  SolicitudEstadoHistorialEntry,
+  buildStatusTransitionPayloads,
+  isMissingAuditColumnError,
+  normalizeSolicitudHistorial,
+} from '../utils/solicitudHistorial';
+import SolicitudHistorialProcesos from '../components/solicitudes/SolicitudHistorialProcesos';
 
 export type TipoSolicitudFilter = 'todas' | 'combustible' | 'compra';
 
@@ -47,6 +54,11 @@ export interface SolicitudUnifiedItem {
   correo_solicitante?: string;
   autorizado_por?: string;
   fecha_autorizacion?: string;
+  fecha_aprobacion?: string;
+  aprobado_por?: string;
+  fecha_finalizacion?: string;
+  finalizado_por?: string;
+  historial_estados?: SolicitudEstadoHistorialEntry[];
   motivo_rechazo?: string;
   rawCombustible?: SolicitudCombustible;
   rawCompra?: SolicitudCompra;
@@ -136,6 +148,8 @@ export default function Solicitudes() {
   const canEditCompra = isAdmin || Boolean(permissions?.edit_solicitudes_compra || permissions?.aprobar_solicitudes_compra || permissions?.autorizar_solicitudes);
   const canEditCombustible = isAdmin || Boolean(permissions?.edit_solicitudes_combustible || permissions?.aprobar_solicitudes_combustible || permissions?.autorizar_solicitudes);
   const canManageItem = (item: SolicitudUnifiedItem) => item.tipo === 'compra' ? canEditCompra : canEditCombustible;
+  const canViewProcessHistory = (item: SolicitudUnifiedItem) =>
+    isAdmin || canManageItem(item) || Boolean(permissions?.ver_historial_procesos_solicitudes);
   const canManageStatus = canEditCompra || canEditCombustible;
   const [statusModalItem, setStatusModalItem] = useState<SolicitudUnifiedItem | null>(null);
   const [newStatus, setNewStatus] = useState<string>('Aprobada');
@@ -166,27 +180,50 @@ export default function Solicitudes() {
 
     setUpdatingStatus(true);
     try {
-      const payload: any = {
-        estado: targetStatus,
-        updated_at: getElSalvadorIsoTimestamp()
-      };
-
-      if (targetStatus === 'Aprobada' || targetStatus === 'Finalizada' || targetStatus === 'Entregada') {
-        payload.autorizado_por = userName || user?.email || 'Administración Central';
-        payload.fecha_autorizacion = getElSalvadorIsoTimestamp();
-        payload.motivo_rechazo = null;
-      } else if (targetStatus === 'Pendiente') {
-        payload.autorizado_por = null;
-        payload.fecha_autorizacion = null;
-        payload.motivo_rechazo = null;
-      }
+      const rawSource = item.tipo === 'combustible' ? item.rawCombustible : item.rawCompra;
+      const { fullPayload, legacyPayload } = buildStatusTransitionPayloads({
+        current: {
+          estado: item.estado,
+          historial_estados: item.historial_estados ?? rawSource?.historial_estados,
+          created_at: rawSource?.created_at,
+          fecha_solicitud: rawSource?.fecha_solicitud || item.fecha,
+          hora_solicitud: rawSource?.hora_solicitud || item.hora,
+          fecha_aprobacion: item.fecha_aprobacion ?? rawSource?.fecha_aprobacion,
+          aprobado_por: item.aprobado_por ?? rawSource?.aprobado_por,
+          fecha_finalizacion: item.fecha_finalizacion ?? rawSource?.fecha_finalizacion,
+          finalizado_por: item.finalizado_por ?? rawSource?.finalizado_por,
+          fecha_autorizacion: item.fecha_autorizacion ?? rawSource?.fecha_autorizacion,
+          autorizado_por: item.autorizado_por ?? rawSource?.autorizado_por,
+          motivo_rechazo: item.motivo_rechazo ?? rawSource?.motivo_rechazo,
+          solicitante_nombre: item.solicitante,
+          solicitante_email: item.correo_solicitante,
+        },
+        newStatus: targetStatus,
+        actor: {
+          id: user?.id || null,
+          nombre: userName || user?.email || 'Administración Central',
+          email: user?.email || null,
+        },
+      });
 
       const table = item.tipo === 'combustible' ? 'solicitudes_combustible' : 'solicitudes_compra';
 
-      await supabase
+      let { error: updErr } = await supabase
         .from(table)
-        .update(payload)
+        .update(fullPayload)
         .eq('id', item.originalId);
+
+      if (updErr && isMissingAuditColumnError(updErr)) {
+        const retry = await supabase
+          .from(table)
+          .update(legacyPayload)
+          .eq('id', item.originalId);
+        updErr = retry.error;
+      }
+
+      if (updErr) {
+        console.warn('Advertencia actualizando en Supabase:', updErr);
+      }
 
       // Actualizar fallback en almacenamiento local
       if (item.tipo === 'combustible') {
@@ -194,7 +231,7 @@ export default function Solicitudes() {
         if (stored) {
           try {
             const arr = JSON.parse(stored);
-            const upd = arr.map((s: any) => s.id === item.originalId ? { ...s, ...payload } : s);
+            const upd = arr.map((s: any) => s.id === item.originalId ? { ...s, ...fullPayload } : s);
             sessionStorage.setItem('cruz_verde_solicitudes_combustible', JSON.stringify(upd));
           } catch (e) {}
         }
@@ -203,21 +240,31 @@ export default function Solicitudes() {
         if (stored) {
           try {
             const arr = JSON.parse(stored);
-            const upd = arr.map((s: any) => s.id === item.originalId ? { ...s, ...payload } : s);
+            const upd = arr.map((s: any) => s.id === item.originalId ? { ...s, ...fullPayload } : s);
             sessionStorage.setItem('cruz_verde_solicitudes_compra', JSON.stringify(upd));
           } catch (e) {}
         }
       }
 
-      // Actualizar estado en UI (incluyendo rawCombustible / rawCompra para que el PDF se actualice de inmediato)
+      // Actualizar estado en UI (incluyendo rawCombustible / rawCompra para que PDF y trazabilidad se actualicen de inmediato)
       const mergeUpdatedRaw = (s: SolicitudUnifiedItem): SolicitudUnifiedItem => {
-        const nextAutorizado = payload.autorizado_por !== undefined ? payload.autorizado_por : s.autorizado_por;
-        const nextFechaAut = payload.fecha_autorizacion !== undefined ? payload.fecha_autorizacion : s.fecha_autorizacion;
+        const nextAutorizado = fullPayload.autorizado_por !== undefined ? fullPayload.autorizado_por : s.autorizado_por;
+        const nextFechaAut = fullPayload.fecha_autorizacion !== undefined ? fullPayload.fecha_autorizacion : s.fecha_autorizacion;
+        const nextFechaAprob = fullPayload.fecha_aprobacion !== undefined ? fullPayload.fecha_aprobacion : s.fecha_aprobacion;
+        const nextAprobadoPor = fullPayload.aprobado_por !== undefined ? fullPayload.aprobado_por : s.aprobado_por;
+        const nextFechaFin = fullPayload.fecha_finalizacion !== undefined ? fullPayload.fecha_finalizacion : s.fecha_finalizacion;
+        const nextFinPor = fullPayload.finalizado_por !== undefined ? fullPayload.finalizado_por : s.finalizado_por;
+        const nextHistorial = fullPayload.historial_estados ?? s.historial_estados;
         return {
           ...s,
           estado: targetStatus,
-          autorizado_por: nextAutorizado,
-          fecha_autorizacion: nextFechaAut,
+          autorizado_por: nextAutorizado || undefined,
+          fecha_autorizacion: nextFechaAut || undefined,
+          fecha_aprobacion: nextFechaAprob || undefined,
+          aprobado_por: nextAprobadoPor || undefined,
+          fecha_finalizacion: nextFechaFin || undefined,
+          finalizado_por: nextFinPor || undefined,
+          historial_estados: nextHistorial,
           motivo_rechazo: undefined,
           rawCombustible: s.rawCombustible
             ? {
@@ -225,8 +272,13 @@ export default function Solicitudes() {
                 estado: targetStatus,
                 autorizado_por: nextAutorizado,
                 fecha_autorizacion: nextFechaAut,
+                fecha_aprobacion: nextFechaAprob,
+                aprobado_por: nextAprobadoPor,
+                fecha_finalizacion: nextFechaFin,
+                finalizado_por: nextFinPor,
+                historial_estados: nextHistorial,
                 motivo_rechazo: null,
-                updated_at: payload.updated_at,
+                updated_at: fullPayload.updated_at,
               }
             : s.rawCombustible,
           rawCompra: s.rawCompra
@@ -235,8 +287,13 @@ export default function Solicitudes() {
                 estado: targetStatus as SolicitudCompra['estado'],
                 autorizado_por: nextAutorizado || undefined,
                 fecha_autorizacion: nextFechaAut || undefined,
+                fecha_aprobacion: nextFechaAprob || undefined,
+                aprobado_por: nextAprobadoPor || undefined,
+                fecha_finalizacion: nextFechaFin || undefined,
+                finalizado_por: nextFinPor || undefined,
+                historial_estados: nextHistorial,
                 motivo_rechazo: undefined,
-                updated_at: payload.updated_at,
+                updated_at: fullPayload.updated_at,
               }
             : s.rawCompra,
         };
@@ -257,7 +314,7 @@ export default function Solicitudes() {
 
       window.dispatchEvent(new Event('solicitudes_updated'));
     } catch (err: any) {
-      alert(`Error al actualizar estado: ${err.message || 'Error desconocido'}`);
+      console.error('Error al actualizar estado:', err);
     } finally {
       setUpdatingStatus(false);
     }
@@ -267,29 +324,47 @@ export default function Solicitudes() {
     if (!statusModalItem) return;
     setUpdatingStatus(true);
     try {
-      const payload: any = {
-        estado: newStatus,
-        updated_at: getElSalvadorIsoTimestamp()
-      };
-
-      if (newStatus === 'Aprobada' || newStatus === 'Finalizada' || newStatus === 'Entregada') {
-        payload.autorizado_por = userName || user?.email || 'Administración Central';
-        payload.fecha_autorizacion = getElSalvadorIsoTimestamp();
-        payload.motivo_rechazo = null;
-      } else if (newStatus === 'Rechazada') {
-        payload.motivo_rechazo = motivoRechazo.trim() || 'No especificado';
-      } else if (newStatus === 'Pendiente') {
-        payload.autorizado_por = null;
-        payload.fecha_autorizacion = null;
-        payload.motivo_rechazo = null;
-      }
+      const rawSource = statusModalItem.tipo === 'combustible' ? statusModalItem.rawCombustible : statusModalItem.rawCompra;
+      const { fullPayload, legacyPayload } = buildStatusTransitionPayloads({
+        current: {
+          estado: statusModalItem.estado,
+          historial_estados: statusModalItem.historial_estados ?? rawSource?.historial_estados,
+          created_at: rawSource?.created_at,
+          fecha_solicitud: rawSource?.fecha_solicitud || statusModalItem.fecha,
+          hora_solicitud: rawSource?.hora_solicitud || statusModalItem.hora,
+          fecha_aprobacion: statusModalItem.fecha_aprobacion ?? rawSource?.fecha_aprobacion,
+          aprobado_por: statusModalItem.aprobado_por ?? rawSource?.aprobado_por,
+          fecha_finalizacion: statusModalItem.fecha_finalizacion ?? rawSource?.fecha_finalizacion,
+          finalizado_por: statusModalItem.finalizado_por ?? rawSource?.finalizado_por,
+          fecha_autorizacion: statusModalItem.fecha_autorizacion ?? rawSource?.fecha_autorizacion,
+          autorizado_por: statusModalItem.autorizado_por ?? rawSource?.autorizado_por,
+          motivo_rechazo: statusModalItem.motivo_rechazo ?? rawSource?.motivo_rechazo,
+          solicitante_nombre: statusModalItem.solicitante,
+          solicitante_email: statusModalItem.correo_solicitante,
+        },
+        newStatus,
+        actor: {
+          id: user?.id || null,
+          nombre: userName || user?.email || 'Administración Central',
+          email: user?.email || null,
+        },
+        motivoRechazo,
+      });
 
       const table = statusModalItem.tipo === 'combustible' ? 'solicitudes_combustible' : 'solicitudes_compra';
 
-      const { error: updateErr } = await supabase
+      let { error: updateErr } = await supabase
         .from(table)
-        .update(payload)
+        .update(fullPayload)
         .eq('id', statusModalItem.originalId);
+
+      if (updateErr && isMissingAuditColumnError(updateErr)) {
+        const retry = await supabase
+          .from(table)
+          .update(legacyPayload)
+          .eq('id', statusModalItem.originalId);
+        updateErr = retry.error;
+      }
 
       if (updateErr) {
         console.warn('Advertencia actualizando en Supabase:', updateErr);
@@ -301,7 +376,7 @@ export default function Solicitudes() {
         if (stored) {
           try {
             const arr = JSON.parse(stored);
-            const upd = arr.map((s: any) => s.id === statusModalItem.originalId ? { ...s, ...payload } : s);
+            const upd = arr.map((s: any) => s.id === statusModalItem.originalId ? { ...s, ...fullPayload } : s);
             sessionStorage.setItem('cruz_verde_solicitudes_combustible', JSON.stringify(upd));
           } catch (e) {}
         }
@@ -310,7 +385,7 @@ export default function Solicitudes() {
         if (stored) {
           try {
             const arr = JSON.parse(stored);
-            const upd = arr.map((s: any) => s.id === statusModalItem.originalId ? { ...s, ...payload } : s);
+            const upd = arr.map((s: any) => s.id === statusModalItem.originalId ? { ...s, ...fullPayload } : s);
             sessionStorage.setItem('cruz_verde_solicitudes_compra', JSON.stringify(upd));
           } catch (e) {}
         }
@@ -318,14 +393,24 @@ export default function Solicitudes() {
 
       // Actualizar en el estado local de la tabla (incluyendo rawCombustible / rawCompra para el PDF)
       const mergeSavedRaw = (s: SolicitudUnifiedItem): SolicitudUnifiedItem => {
-        const nextAutorizado = payload.autorizado_por !== undefined ? payload.autorizado_por : s.autorizado_por;
-        const nextFechaAut = payload.fecha_autorizacion !== undefined ? payload.fecha_autorizacion : s.fecha_autorizacion;
-        const nextMotivo = payload.motivo_rechazo !== undefined ? payload.motivo_rechazo : s.motivo_rechazo;
+        const nextAutorizado = fullPayload.autorizado_por !== undefined ? fullPayload.autorizado_por : s.autorizado_por;
+        const nextFechaAut = fullPayload.fecha_autorizacion !== undefined ? fullPayload.fecha_autorizacion : s.fecha_autorizacion;
+        const nextFechaAprob = fullPayload.fecha_aprobacion !== undefined ? fullPayload.fecha_aprobacion : s.fecha_aprobacion;
+        const nextAprobadoPor = fullPayload.aprobado_por !== undefined ? fullPayload.aprobado_por : s.aprobado_por;
+        const nextFechaFin = fullPayload.fecha_finalizacion !== undefined ? fullPayload.fecha_finalizacion : s.fecha_finalizacion;
+        const nextFinPor = fullPayload.finalizado_por !== undefined ? fullPayload.finalizado_por : s.finalizado_por;
+        const nextHistorial = fullPayload.historial_estados ?? s.historial_estados;
+        const nextMotivo = fullPayload.motivo_rechazo !== undefined ? fullPayload.motivo_rechazo : s.motivo_rechazo;
         return {
           ...s,
           estado: newStatus,
-          autorizado_por: nextAutorizado,
-          fecha_autorizacion: nextFechaAut,
+          autorizado_por: nextAutorizado || undefined,
+          fecha_autorizacion: nextFechaAut || undefined,
+          fecha_aprobacion: nextFechaAprob || undefined,
+          aprobado_por: nextAprobadoPor || undefined,
+          fecha_finalizacion: nextFechaFin || undefined,
+          finalizado_por: nextFinPor || undefined,
+          historial_estados: nextHistorial,
           motivo_rechazo: nextMotivo || undefined,
           rawCombustible: s.rawCombustible
             ? {
@@ -333,8 +418,13 @@ export default function Solicitudes() {
                 estado: newStatus,
                 autorizado_por: nextAutorizado,
                 fecha_autorizacion: nextFechaAut,
+                fecha_aprobacion: nextFechaAprob,
+                aprobado_por: nextAprobadoPor,
+                fecha_finalizacion: nextFechaFin,
+                finalizado_por: nextFinPor,
+                historial_estados: nextHistorial,
                 motivo_rechazo: nextMotivo ?? null,
-                updated_at: payload.updated_at,
+                updated_at: fullPayload.updated_at,
               }
             : s.rawCombustible,
           rawCompra: s.rawCompra
@@ -343,8 +433,13 @@ export default function Solicitudes() {
                 estado: newStatus as SolicitudCompra['estado'],
                 autorizado_por: nextAutorizado || undefined,
                 fecha_autorizacion: nextFechaAut || undefined,
+                fecha_aprobacion: nextFechaAprob || undefined,
+                aprobado_por: nextAprobadoPor || undefined,
+                fecha_finalizacion: nextFechaFin || undefined,
+                finalizado_por: nextFinPor || undefined,
+                historial_estados: nextHistorial,
                 motivo_rechazo: nextMotivo || undefined,
-                updated_at: payload.updated_at,
+                updated_at: fullPayload.updated_at,
               }
             : s.rawCompra,
         };
@@ -368,7 +463,7 @@ export default function Solicitudes() {
 
       setStatusModalItem(null);
     } catch (err: any) {
-      alert(`Error al actualizar estado: ${err.message || 'Error desconocido'}`);
+      console.error('Error al actualizar estado:', err);
     } finally {
       setUpdatingStatus(false);
     }
@@ -618,9 +713,14 @@ export default function Solicitudes() {
           correo_enviado: Boolean(c.correo_enviado),
           correos_notificados: c.correos_notificados,
           correo_solicitante: c.correo_electronico,
-          autorizado_por: c.autorizado_por,
-          fecha_autorizacion: c.fecha_autorizacion,
-          motivo_rechazo: c.motivo_rechazo,
+          autorizado_por: c.autorizado_por || undefined,
+          fecha_autorizacion: c.fecha_autorizacion || undefined,
+          fecha_aprobacion: c.fecha_aprobacion || undefined,
+          aprobado_por: c.aprobado_por || undefined,
+          fecha_finalizacion: c.fecha_finalizacion || undefined,
+          finalizado_por: c.finalizado_por || undefined,
+          historial_estados: normalizeSolicitudHistorial(c.historial_estados),
+          motivo_rechazo: c.motivo_rechazo || undefined,
           rawCombustible: c
         });
       });
@@ -649,6 +749,11 @@ export default function Solicitudes() {
           correo_solicitante: p.user_email,
           autorizado_por: p.autorizado_por,
           fecha_autorizacion: p.fecha_autorizacion,
+          fecha_aprobacion: p.fecha_aprobacion,
+          aprobado_por: p.aprobado_por,
+          fecha_finalizacion: p.fecha_finalizacion,
+          finalizado_por: p.finalizado_por,
+          historial_estados: normalizeSolicitudHistorial(p.historial_estados),
           motivo_rechazo: p.motivo_rechazo,
           rawCompra: p
         });
@@ -1662,6 +1767,29 @@ export default function Solicitudes() {
                   </div>
                 )}
 
+                {/* Trazabilidad de procesos y cambios de estado (solo gestionadores o con permiso) */}
+                {canViewProcessHistory(detailItem) && (
+                  <SolicitudHistorialProcesos
+                    solicitud={{
+                      estado: detailItem.estado,
+                      historial_estados: detailItem.historial_estados,
+                      created_at: detailItem.rawCombustible?.created_at || detailItem.rawCompra?.created_at,
+                      fecha_solicitud: detailItem.fecha,
+                      hora_solicitud: detailItem.hora,
+                      fecha_aprobacion: detailItem.fecha_aprobacion,
+                      aprobado_por: detailItem.aprobado_por,
+                      fecha_finalizacion: detailItem.fecha_finalizacion,
+                      finalizado_por: detailItem.finalizado_por,
+                      fecha_autorizacion: detailItem.fecha_autorizacion,
+                      autorizado_por: detailItem.autorizado_por,
+                      motivo_rechazo: detailItem.motivo_rechazo,
+                      updated_at: detailItem.rawCombustible?.updated_at || detailItem.rawCompra?.updated_at,
+                      solicitante_nombre: detailItem.solicitante,
+                      solicitante_email: detailItem.correo_solicitante,
+                    }}
+                  />
+                )}
+
                 {/* Cambio rápido de estado */}
                 {canManageItem(detailItem) && (
                   <section className="space-y-1.5">
@@ -2094,6 +2222,29 @@ export default function Solicitudes() {
                     {userName || user?.email || 'Administración Central'}
                   </span>
                 </div>
+              )}
+
+              {canViewProcessHistory(statusModalItem) && (
+                <SolicitudHistorialProcesos
+                  compact
+                  solicitud={{
+                    estado: statusModalItem.estado,
+                    historial_estados: statusModalItem.historial_estados,
+                    created_at: statusModalItem.rawCombustible?.created_at || statusModalItem.rawCompra?.created_at,
+                    fecha_solicitud: statusModalItem.fecha,
+                    hora_solicitud: statusModalItem.hora,
+                    fecha_aprobacion: statusModalItem.fecha_aprobacion,
+                    aprobado_por: statusModalItem.aprobado_por,
+                    fecha_finalizacion: statusModalItem.fecha_finalizacion,
+                    finalizado_por: statusModalItem.finalizado_por,
+                    fecha_autorizacion: statusModalItem.fecha_autorizacion,
+                    autorizado_por: statusModalItem.autorizado_por,
+                    motivo_rechazo: statusModalItem.motivo_rechazo,
+                    updated_at: statusModalItem.rawCombustible?.updated_at || statusModalItem.rawCompra?.updated_at,
+                    solicitante_nombre: statusModalItem.solicitante,
+                    solicitante_email: statusModalItem.correo_solicitante,
+                  }}
+                />
               )}
             </div>
 

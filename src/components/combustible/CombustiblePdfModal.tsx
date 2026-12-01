@@ -10,6 +10,7 @@ import SmartStorageImage from '../common/SmartStorageImage';
 import PdfWatermarkOverlay from '../common/PdfWatermarkOverlay';
 import { formatFechaHoraSV } from '../../utils/dateUtils';
 import { isSolicitudFinalizada } from '../../utils/solicitudLimite';
+import { extractSolicitudMilestoneDates } from '../../utils/solicitudHistorial';
 
 interface CombustiblePdfModalProps {
   solicitud: SolicitudCombustible;
@@ -68,13 +69,22 @@ export default function CombustiblePdfModal({
     (config.mostrarGalones && solicitud.galones_solicitados !== undefined && solicitud.galones_solicitados !== null && String(solicitud.galones_solicitados).trim() !== '') ||
     (config.mostrarCantidadDinero && solicitud.cantidad_dinero !== undefined && solicitud.cantidad_dinero !== null && String(solicitud.cantidad_dinero).trim() !== '');
 
-  const nombreJefatura = (config.pdfNombreJefaturaOperaciones || solicitud.autorizado_por || '').trim();
-  const cargoJefatura = (config.pdfLabelFirmaAdmin || 'Jefatura de Operaciones').trim();
+  const nombreAdminFirma = (
+    config.pdfNombreJefaturaOperaciones ||
+    solicitud.aprobado_por ||
+    solicitud.finalizado_por ||
+    solicitud.autorizado_por ||
+    ''
+  ).trim();
   const labelFirmaSolicitante = (config.pdfLabelFirmaSolicitante || 'Firma del Solicitante').trim();
   const textoSello = (config.pdfTextoSelloInstitucional || 'Sello Institucional Oficial').trim();
   const esFinalizada = isSolicitudFinalizada(solicitud.estado);
   const estadoDisplay = esFinalizada ? 'Finalizado' : solicitud.estado;
-  const fechaResolucionRaw = solicitud.fecha_autorizacion || (esFinalizada ? solicitud.updated_at : null);
+  const milestones = extractSolicitudMilestoneDates(solicitud);
+  const fechaResolucionRaw =
+    milestones.fechaFinalizacionIso ||
+    solicitud.fecha_autorizacion ||
+    (esFinalizada ? solicitud.updated_at : null);
   const fechaResolucionTexto = fechaResolucionRaw ? formatFechaHoraSV(fechaResolucionRaw) : null;
 
   return (
@@ -171,35 +181,45 @@ export default function CombustiblePdfModal({
                 />
               )}
 
-              <div className="text-right text-xs space-y-1">
-                <span className="text-gray-500 block text-3xs uppercase tracking-wider font-semibold">
-                  Fecha de Solicitud
-                </span>
-                <span className="font-bold text-gray-900 block font-mono">
-                  {fechaHoraSV.completa}
-                </span>
-                {esFinalizada && fechaResolucionTexto && (
-                  <div className="pt-0.5">
-                    <span className="text-emerald-700 block text-3xs uppercase tracking-wider font-semibold">
-                      Fecha de Resolución
-                    </span>
-                    <span className="font-bold text-emerald-950 block font-mono">
-                      {fechaResolucionTexto}
-                    </span>
-                  </div>
-                )}
-                <span className="text-[10px] text-gray-500 block">
-                  (Hora de El Salvador)
-                </span>
-                <span
-                  className={`inline-block px-2.5 py-0.5 rounded font-bold border text-2xs uppercase tracking-wide ${
-                    esFinalizada
-                      ? 'bg-emerald-50 text-emerald-900 border-emerald-400'
-                      : 'bg-gray-100 text-gray-800 border-gray-300'
-                  }`}
-                >
-                  Estado: {estadoDisplay}
-                </span>
+              <div className="text-right text-[11px] bg-gray-50/90 border border-gray-200 rounded-lg px-3 py-2 space-y-1 min-w-[215px]">
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-gray-500 text-[9px] uppercase tracking-wider font-bold">
+                    Solicitud:
+                  </span>
+                  <span className="font-bold text-gray-900 font-mono tabular-nums text-[10px]">
+                    {fechaHoraSV.completa}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-blue-700 text-[9px] uppercase tracking-wider font-bold">
+                    Aprobación:
+                  </span>
+                  <span className="font-bold text-gray-900 font-mono tabular-nums text-[10px]">
+                    {milestones.fechaAprobacionTexto || 'Pendiente'}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-emerald-700 text-[9px] uppercase tracking-wider font-bold">
+                    Finalización:
+                  </span>
+                  <span className="font-bold text-emerald-950 font-mono tabular-nums text-[10px]">
+                    {milestones.fechaFinalizacionTexto || (esFinalizada && fechaResolucionTexto ? fechaResolucionTexto : 'Pendiente')}
+                  </span>
+                </div>
+                <div className="pt-1 mt-1 border-t border-gray-200 flex items-center justify-between gap-2">
+                  <span className="text-[9px] text-gray-500">
+                    Hora SV
+                  </span>
+                  <span
+                    className={`inline-block px-2 py-0.5 rounded font-bold border text-[9px] uppercase tracking-wide ${
+                      esFinalizada
+                        ? 'bg-emerald-50 text-emerald-900 border-emerald-400'
+                        : 'bg-white text-gray-800 border-gray-300'
+                    }`}
+                  >
+                    Estado: {estadoDisplay}
+                  </span>
+                </div>
               </div>
             </div>
 
@@ -207,33 +227,41 @@ export default function CombustiblePdfModal({
 
           {/* Bloque Oficial de Resolución (cuando la solicitud está finalizada) */}
           {esFinalizada && (
-            <div className="rounded-xl border border-emerald-300 bg-emerald-50/70 px-4 py-3 grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+            <div className="rounded-xl border border-emerald-300 bg-emerald-50/70 px-4 py-3 grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs">
               <div>
                 <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-800 block">
                   Fecha de Solicitud
                 </span>
-                <span className="font-bold font-mono text-gray-900 block mt-0.5">
+                <span className="font-bold font-mono text-gray-900 block mt-0.5 text-[11px]">
                   {fechaHoraSV.completa}
                 </span>
               </div>
               <div>
                 <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-800 block">
-                  Fecha de Resolución
+                  Fecha de Aprobación
                 </span>
-                <span className="font-bold font-mono text-emerald-950 block mt-0.5">
-                  {fechaResolucionTexto || 'Registrada al finalizar'}
+                <span className="font-bold font-mono text-gray-900 block mt-0.5 text-[11px]">
+                  {milestones.fechaAprobacionTexto || 'No registrada'}
                 </span>
               </div>
               <div>
                 <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-800 block">
-                  Estado de la Solicitud
+                  Fecha de Finalización
+                </span>
+                <span className="font-bold font-mono text-emerald-950 block mt-0.5 text-[11px]">
+                  {milestones.fechaFinalizacionTexto || fechaResolucionTexto || 'Registrada al finalizar'}
+                </span>
+              </div>
+              <div>
+                <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-800 block">
+                  Estado Oficial
                 </span>
                 <span className="font-extrabold uppercase tracking-wide text-emerald-900 block mt-0.5">
                   Finalizado
                 </span>
-                {solicitud.autorizado_por && (
+                {(milestones.finalizadoPor || solicitud.autorizado_por) && (
                   <span className="text-[10px] text-emerald-800 block truncate">
-                    Por: {solicitud.autorizado_por}
+                    Por: {milestones.finalizadoPor || solicitud.autorizado_por}
                   </span>
                 )}
               </div>
@@ -412,23 +440,24 @@ export default function CombustiblePdfModal({
               )}
             </div>
 
-            {/* Firma 2: Jefatura de Operaciones (F. arriba, nombre editable abajo) */}
+            {/* Firma 2: Administración / Oficina Central */}
             <div className="flex flex-col items-center justify-end px-2">
               <div className="w-full flex items-end gap-1.5 mb-2">
                 <span className="text-sm font-bold text-gray-900 leading-none shrink-0">F.</span>
                 <div className="flex-1 border-b border-gray-900 h-7"></div>
               </div>
-              {nombreJefatura ? (
-                <p className="text-xs font-bold text-gray-900 leading-tight">
-                  {nombreJefatura}
-                </p>
-              ) : (
-                <p className="text-xs font-bold text-gray-900 leading-tight">
-                  {cargoJefatura}
-                </p>
-              )}
-              <p className="text-[10px] font-semibold text-gray-600 uppercase tracking-wide mt-0.5">
-                {nombreJefatura ? cargoJefatura : 'Autorización Institucional'}
+              <div className="w-full text-left text-[11px] text-gray-900 leading-tight mb-1 flex items-end gap-1">
+                <span className="font-semibold shrink-0">Nombre y Apellido:</span>
+                {nombreAdminFirma ? (
+                  <span className="font-bold border-b border-gray-400 flex-1 truncate pb-0.5 text-center">
+                    {nombreAdminFirma}
+                  </span>
+                ) : (
+                  <span className="border-b border-gray-400 flex-1 h-3.5"></span>
+                )}
+              </div>
+              <p className="text-[10px] font-bold text-gray-700 uppercase tracking-wide mt-0.5 text-center leading-tight">
+                Oficina Central de Cruz Verde Salvadoreña
               </p>
             </div>
 

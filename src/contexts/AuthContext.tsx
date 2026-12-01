@@ -446,6 +446,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           view_combustible_historial: permData.permissions.view_combustible_historial ?? true,
           view_combustible_plantillas: permData.permissions.view_combustible_plantillas ?? (currentRole === 'admin' || Boolean(permData.permissions.ver_todas_seccionales)),
           ver_previsualizacion_pdf: permData.permissions.ver_previsualizacion_pdf ?? true,
+          ver_historial_procesos_solicitudes: permData.permissions.ver_historial_procesos_solicitudes ?? Boolean(
+            currentRole === 'admin' ||
+            permData.permissions.edit_solicitudes_combustible ||
+            permData.permissions.aprobar_solicitudes_combustible ||
+            permData.permissions.edit_solicitudes_compra ||
+            permData.permissions.aprobar_solicitudes_compra
+          ),
           subir_expediente_socorrista: permData.permissions.subir_expediente_socorrista ?? (currentRole === 'admin' || currentRole === 'director' || currentRole === 'jefe_seccional'),
           ver_expediente_socorrista: permData.permissions.ver_expediente_socorrista ?? (currentRole === 'admin' || currentRole === 'director' || currentRole === 'jefe_seccional'),
           descargar_expediente_socorrista: permData.permissions.descargar_expediente_socorrista ?? (currentRole === 'admin' || currentRole === 'director' || currentRole === 'jefe_seccional'),
@@ -489,7 +496,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             view_compra_historial: true, view_compra_plantillas: true,
             view_solicitudes_combustible: true, crear_solicitudes_combustible: true, aprobar_solicitudes_combustible: true, edit_solicitudes_combustible: true,
             view_combustible_historial: true, view_combustible_plantillas: true,
-            ver_previsualizacion_pdf: true,
+            ver_previsualizacion_pdf: true, ver_historial_procesos_solicitudes: true,
             view_solicitudes_carnet: true, corregir_solicitudes_carnet: true, edit_solicitudes_carnet: true,
             view_archivos: true, subir_archivos: true, edit_archivos: true,
             view_anuncios: true, crear_anuncios: true, edit_anuncios: true,
@@ -513,7 +520,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             view_compra_historial: true, view_compra_plantillas: false,
             view_solicitudes_combustible: true, crear_solicitudes_combustible: true, aprobar_solicitudes_combustible: false, edit_solicitudes_combustible: false,
             view_combustible_historial: true, view_combustible_plantillas: false,
-            ver_previsualizacion_pdf: true,
+            ver_previsualizacion_pdf: true, ver_historial_procesos_solicitudes: false,
             view_solicitudes_carnet: false, corregir_solicitudes_carnet: false, edit_solicitudes_carnet: false,
             view_archivos: true, subir_archivos: canUploadFiles, edit_archivos: canUploadFiles,
             view_anuncios: true, crear_anuncios: false, edit_anuncios: false,
@@ -537,7 +544,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             view_compra_historial: true, view_compra_plantillas: false,
             view_solicitudes_combustible: true, crear_solicitudes_combustible: true, aprobar_solicitudes_combustible: false, edit_solicitudes_combustible: false,
             view_combustible_historial: true, view_combustible_plantillas: false,
-            ver_previsualizacion_pdf: true,
+            ver_previsualizacion_pdf: true, ver_historial_procesos_solicitudes: false,
             view_solicitudes_carnet: false, corregir_solicitudes_carnet: false, edit_solicitudes_carnet: false,
             view_archivos: true, subir_archivos: canUploadFiles, edit_archivos: canUploadFiles,
             view_anuncios: true, crear_anuncios: false, edit_anuncios: false,
@@ -560,7 +567,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             view_compra_historial: true, view_compra_plantillas: false,
             view_solicitudes_combustible: true, crear_solicitudes_combustible: true, aprobar_solicitudes_combustible: false, edit_solicitudes_combustible: false,
             view_combustible_historial: true, view_combustible_plantillas: false,
-            ver_previsualizacion_pdf: true,
+            ver_previsualizacion_pdf: true, ver_historial_procesos_solicitudes: false,
             view_solicitudes_carnet: false, corregir_solicitudes_carnet: false, edit_solicitudes_carnet: false,
             view_archivos: true, subir_archivos: canUploadFiles, edit_archivos: canUploadFiles,
             view_anuncios: true, crear_anuncios: false, edit_anuncios: false,

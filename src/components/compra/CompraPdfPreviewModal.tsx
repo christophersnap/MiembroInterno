@@ -4,6 +4,7 @@ import { CompraConfig } from '../../types/compra';
 import { SolicitudCompra } from '../../pages/SolicitudesCompra';
 import { getElSalvadorDateString, formatFechaHoraSV, formatFechaSV } from '../../utils/dateUtils';
 import { isSolicitudFinalizada } from '../../utils/solicitudLimite';
+import { extractSolicitudMilestoneDates } from '../../utils/solicitudHistorial';
 import PdfWatermarkOverlay from '../common/PdfWatermarkOverlay';
 
 interface CompraPdfPreviewModalProps {
@@ -62,11 +63,21 @@ export default function CompraPdfPreviewModal({
 
   const esFinalizada = isSolicitudFinalizada(solicitud.estado);
   const estadoDisplay = esFinalizada ? 'Finalizado' : solicitud.estado;
+  const milestones = extractSolicitudMilestoneDates(solicitud);
   const fechaSolicitudTexto = solicitud.created_at
     ? formatFechaHoraSV(solicitud.created_at)
     : `${formatFechaSV(solicitud.fecha_solicitud)}${solicitud.hora_solicitud ? ` · ${solicitud.hora_solicitud}` : ''}`;
-  const fechaResolucionRaw = solicitud.fecha_autorizacion || (esFinalizada ? solicitud.updated_at : null);
+  const fechaResolucionRaw =
+    milestones.fechaFinalizacionIso ||
+    solicitud.fecha_autorizacion ||
+    (esFinalizada ? solicitud.updated_at : null);
   const fechaResolucionTexto = fechaResolucionRaw ? formatFechaHoraSV(fechaResolucionRaw) : null;
+  const nombreAdminFirma = (
+    solicitud.aprobado_por ||
+    solicitud.finalizado_por ||
+    solicitud.autorizado_por ||
+    ''
+  ).trim();
 
   const handlePrint = () => {
     window.print();
@@ -115,56 +126,91 @@ export default function CompraPdfPreviewModal({
           />
         ) : null;
 
+        const fechasCornerBox = (
+          <div className="text-right text-[10px] bg-gray-50/90 border border-gray-200 rounded-lg px-2.5 py-2 space-y-1 min-w-[205px] shrink-0 font-sans">
+            <div className="flex items-center justify-between gap-2.5">
+              <span className="text-gray-500 text-[9px] uppercase tracking-wider font-bold">
+                Solicitud:
+              </span>
+              <span className="font-bold text-gray-900 font-mono tabular-nums text-[10px]">
+                {fechaSolicitudTexto}
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-2.5">
+              <span className="text-blue-700 text-[9px] uppercase tracking-wider font-bold">
+                Aprobación:
+              </span>
+              <span className="font-bold text-gray-900 font-mono tabular-nums text-[10px]">
+                {milestones.fechaAprobacionTexto || 'Pendiente'}
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-2.5">
+              <span className="text-emerald-700 text-[9px] uppercase tracking-wider font-bold">
+                Finalización:
+              </span>
+              <span className="font-bold text-emerald-950 font-mono tabular-nums text-[10px]">
+                {milestones.fechaFinalizacionTexto || (esFinalizada && fechaResolucionTexto ? fechaResolucionTexto : 'Pendiente')}
+              </span>
+            </div>
+          </div>
+        );
+
         // Distribución inteligente si hay 2 logos en esquinas opuestas
         const isHeaderSplit = (config.pdfLogoPosicion === 'left' && config.pdfLogoSecundarioPosicion === 'right') ||
                               (config.pdfLogoPosicion === 'right' && config.pdfLogoSecundarioPosicion === 'left');
 
         if (isHeaderSplit) {
           return (
-            <div key={blockId} className="flex items-center justify-between border-b-2 border-green-800 pb-4 gap-4">
+            <div key={blockId} className="flex items-center justify-between border-b-2 border-green-800 pb-4 gap-3">
               <div className="shrink-0">
                 {config.pdfLogoPosicion === 'left' ? logo1Element : logo2Element}
               </div>
-              <div className="text-center flex-1">
-                <h1 className="text-xl md:text-2xl font-black tracking-tight text-gray-950 uppercase leading-none">
+              <div className="text-center flex-1 min-w-0">
+                <h1 className="text-lg md:text-xl font-black tracking-tight text-gray-950 uppercase leading-none">
                   {config.pdfTitulo}
                 </h1>
                 <p className="text-xs md:text-sm font-bold tracking-widest text-green-900 mt-1 uppercase">
                   {config.pdfDepartamento}
                 </p>
               </div>
-              <div className="shrink-0">
+              <div className="flex items-center gap-2 shrink-0">
                 {config.pdfLogoPosicion === 'right' ? logo1Element : logo2Element}
+                {fechasCornerBox}
               </div>
             </div>
           );
         }
 
         return (
-          <div key={blockId} className={`flex flex-col ${alignClass} border-b-2 border-green-800 pb-4`}>
-            {/* Logos con posición individual */}
-            <div className="w-full flex flex-wrap items-center justify-between gap-2 mb-2">
-              {showLogo1 && (
-                <div className={`flex w-full ${
-                  config.pdfLogoPosicion === 'center' ? 'justify-center' : config.pdfLogoPosicion === 'right' ? 'justify-end' : 'justify-start'
-                }`}>
-                  {logo1Element}
+          <div key={blockId} className="flex items-start justify-between gap-4 border-b-2 border-green-800 pb-4">
+            <div className={`flex-1 flex flex-col ${alignClass} min-w-0`}>
+              {/* Logos con posición individual */}
+              {(showLogo1 || showLogo2) && (
+                <div className="w-full flex flex-wrap items-center gap-2 mb-2">
+                  {showLogo1 && (
+                    <div className={`flex ${
+                      config.pdfLogoPosicion === 'center' ? 'w-full justify-center' : config.pdfLogoPosicion === 'right' ? 'w-full justify-end' : 'justify-start'
+                    }`}>
+                      {logo1Element}
+                    </div>
+                  )}
+                  {showLogo2 && (
+                    <div className={`flex ${
+                      config.pdfLogoSecundarioPosicion === 'center' ? 'w-full justify-center' : config.pdfLogoSecundarioPosicion === 'right' ? 'w-full justify-end' : 'justify-start'
+                    }`}>
+                      {logo2Element}
+                    </div>
+                  )}
                 </div>
               )}
-              {showLogo2 && (
-                <div className={`flex w-full ${
-                  config.pdfLogoSecundarioPosicion === 'center' ? 'justify-center' : config.pdfLogoSecundarioPosicion === 'right' ? 'justify-end' : 'justify-start'
-                }`}>
-                  {logo2Element}
-                </div>
-              )}
+              <h1 className="text-xl md:text-2xl font-black tracking-tight text-gray-950 uppercase leading-none">
+                {config.pdfTitulo}
+              </h1>
+              <p className="text-xs md:text-sm font-bold tracking-widest text-green-900 mt-1 uppercase">
+                {config.pdfDepartamento}
+              </p>
             </div>
-            <h1 className="text-xl md:text-2xl font-black tracking-tight text-gray-950 uppercase leading-none">
-              {config.pdfTitulo}
-            </h1>
-            <p className="text-xs md:text-sm font-bold tracking-widest text-green-900 mt-1 uppercase">
-              {config.pdfDepartamento}
-            </p>
+            {fechasCornerBox}
           </div>
         );
       }
@@ -192,42 +238,45 @@ export default function CompraPdfPreviewModal({
                   <span className="text-gray-500 font-sans mr-1">FOLIO:</span>
                   <span className="font-bold text-green-900">{solicitud.folio}</span>
                 </div>
-                {config.pdfMostrarFechaHora && (
-                  <div className="text-gray-600 font-sans text-xs">
-                    {fechaSolicitudTexto}
-                  </div>
-                )}
               </div>
             </div>
 
             {esFinalizada && (
-              <div className="rounded-lg border border-emerald-300 bg-emerald-50/75 px-3.5 py-2.5 grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs font-sans">
+              <div className="rounded-lg border border-emerald-300 bg-emerald-50/75 px-3.5 py-2.5 grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs font-sans">
                 <div>
                   <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-800 block">
                     Fecha de Solicitud
                   </span>
-                  <span className="font-bold font-mono text-gray-900 block mt-0.5">
+                  <span className="font-bold font-mono text-gray-900 block mt-0.5 text-[11px]">
                     {fechaSolicitudTexto}
                   </span>
                 </div>
                 <div>
                   <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-800 block">
-                    Fecha de Resolución
+                    Fecha de Aprobación
                   </span>
-                  <span className="font-bold font-mono text-emerald-950 block mt-0.5">
-                    {fechaResolucionTexto || 'Registrada al finalizar'}
+                  <span className="font-bold font-mono text-gray-900 block mt-0.5 text-[11px]">
+                    {milestones.fechaAprobacionTexto || 'No registrada'}
                   </span>
                 </div>
                 <div>
                   <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-800 block">
-                    Estado de la Solicitud
+                    Fecha de Finalización
+                  </span>
+                  <span className="font-bold font-mono text-emerald-950 block mt-0.5 text-[11px]">
+                    {milestones.fechaFinalizacionTexto || fechaResolucionTexto || 'Registrada al finalizar'}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-800 block">
+                    Estado Oficial
                   </span>
                   <span className="font-extrabold uppercase tracking-wide text-emerald-900 block mt-0.5">
                     Finalizado
                   </span>
-                  {solicitud.autorizado_por && (
+                  {(milestones.finalizadoPor || solicitud.autorizado_por) && (
                     <span className="text-[10px] text-emerald-800 block truncate">
-                      Por: {solicitud.autorizado_por}
+                      Por: {milestones.finalizadoPor || solicitud.autorizado_por}
                     </span>
                   )}
                 </div>
@@ -350,13 +399,15 @@ export default function CompraPdfPreviewModal({
           <div key={blockId} className="pt-8 pb-4">
             <div className="grid grid-cols-3 gap-6 items-end text-center font-sans">
               {/* Firma 1: Solicitante */}
-              <div className="flex flex-col items-center">
-                <div className="w-full border-b border-black pb-1 mb-1">
-                  <span className="text-xs font-bold text-gray-900 block truncate">
-                    {solicitud.solicitado_por}
-                  </span>
+              <div className="flex flex-col items-center justify-end px-1">
+                <div className="w-full flex items-end gap-1.5 mb-2">
+                  <span className="text-sm font-bold text-gray-900 leading-none shrink-0">F.</span>
+                  <div className="flex-1 border-b border-gray-900 h-7"></div>
                 </div>
-                <span className="text-2xs font-black tracking-wider uppercase text-gray-900">
+                <span className="text-xs font-bold text-gray-900 block truncate max-w-full">
+                  {solicitud.solicitado_por}
+                </span>
+                <span className="text-2xs font-black tracking-wider uppercase text-gray-900 mt-0.5">
                   {config.pdfFirma1Titulo}
                 </span>
                 <span className="text-3xs text-gray-500 uppercase mt-0.5">
@@ -399,22 +450,24 @@ export default function CompraPdfPreviewModal({
                 <div />
               )}
 
-              {/* Firma 2: Autorización */}
-              <div className="flex flex-col items-center">
-                <div className="w-full border-b border-black pb-1 mb-1 min-h-[20px] flex items-center justify-center">
-                  {solicitud.autorizado_por ? (
-                    <span className="text-xs font-bold text-green-900 block truncate">
-                      {solicitud.autorizado_por}
+              {/* Firma 2: Administración / Oficina Central */}
+              <div className="flex flex-col items-center justify-end px-1">
+                <div className="w-full flex items-end gap-1.5 mb-2">
+                  <span className="text-sm font-bold text-gray-900 leading-none shrink-0">F.</span>
+                  <div className="flex-1 border-b border-gray-900 h-7"></div>
+                </div>
+                <div className="w-full text-left text-[11px] text-gray-900 leading-tight mb-1 flex items-end gap-1">
+                  <span className="font-semibold shrink-0">Nombre y Apellido:</span>
+                  {nombreAdminFirma ? (
+                    <span className="font-bold border-b border-gray-400 flex-1 truncate pb-0.5 text-center">
+                      {nombreAdminFirma}
                     </span>
                   ) : (
-                    <span className="text-3xs text-gray-400 italic">Pendiente de autorización</span>
+                    <span className="border-b border-gray-400 flex-1 h-3.5"></span>
                   )}
                 </div>
-                <span className="text-2xs font-black tracking-wider uppercase text-gray-900">
-                  {config.pdfFirma2Titulo}
-                </span>
-                <span className="text-3xs text-gray-500 uppercase mt-0.5">
-                  {config.pdfFirma2Subtitulo}
+                <span className="text-[10px] font-bold text-gray-700 uppercase tracking-wide mt-0.5 text-center leading-tight">
+                  Oficina Central de Cruz Verde Salvadoreña
                 </span>
               </div>
             </div>

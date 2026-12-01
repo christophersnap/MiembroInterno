@@ -24,6 +24,7 @@ import SmartStorageImage from '../components/common/SmartStorageImage';
 import PdfWatermarkOverlay from '../components/common/PdfWatermarkOverlay';
 import { formatFechaHoraSV, formatFechaSV } from '../utils/dateUtils';
 import { isSolicitudFinalizada } from '../utils/solicitudLimite';
+import { extractSolicitudMilestoneDates } from '../utils/solicitudHistorial';
 
 export default function PublicSolicitudPdf() {
   const { tipo, folio } = useParams<{ tipo: string; folio: string }>();
@@ -291,13 +292,22 @@ export default function PublicSolicitudPdf() {
             (combustibleConfig.mostrarTipoGasolina && Boolean(solicitudCombustible.tipo_combustible)) ||
             (combustibleConfig.mostrarGalones && solicitudCombustible.galones_solicitados !== undefined && solicitudCombustible.galones_solicitados !== null && String(solicitudCombustible.galones_solicitados).trim() !== '') ||
             (combustibleConfig.mostrarCantidadDinero && solicitudCombustible.cantidad_dinero !== undefined && solicitudCombustible.cantidad_dinero !== null && String(solicitudCombustible.cantidad_dinero).trim() !== '');
-          const nombreJefatura = (combustibleConfig.pdfNombreJefaturaOperaciones || solicitudCombustible.autorizado_por || '').trim();
-          const cargoJefatura = (combustibleConfig.pdfLabelFirmaAdmin || 'Jefatura de Operaciones').trim();
+          const nombreAdminFirma = (
+            combustibleConfig.pdfNombreJefaturaOperaciones ||
+            solicitudCombustible.aprobado_por ||
+            solicitudCombustible.finalizado_por ||
+            solicitudCombustible.autorizado_por ||
+            ''
+          ).trim();
           const labelFirmaSolicitante = (combustibleConfig.pdfLabelFirmaSolicitante || 'Firma del Solicitante').trim();
           const textoSello = (combustibleConfig.pdfTextoSelloInstitucional || 'Sello Institucional Oficial').trim();
 
           const esCombFinalizada = isSolicitudFinalizada(solicitudCombustible.estado);
-          const combFechaResRaw = solicitudCombustible.fecha_autorizacion || (esCombFinalizada ? solicitudCombustible.updated_at : null);
+          const combMilestones = extractSolicitudMilestoneDates(solicitudCombustible);
+          const combFechaResRaw =
+            combMilestones.fechaFinalizacionIso ||
+            solicitudCombustible.fecha_autorizacion ||
+            (esCombFinalizada ? solicitudCombustible.updated_at : null);
           const combFechaResTexto = combFechaResRaw ? formatFechaHoraSV(combFechaResRaw) : null;
 
           return (
@@ -332,54 +342,71 @@ export default function PublicSolicitudPdf() {
                   </div>
                 </div>
 
-                <div className="text-right shrink-0">
-                  <div className="text-3xs font-bold text-gray-400 uppercase tracking-widest">FOLIO OFICIAL</div>
-                  <div className="text-sm font-mono font-black text-emerald-900 border border-emerald-200 bg-emerald-50/50 px-2.5 py-1 rounded-md inline-block">
-                    {solicitudCombustible.folio}
+                <div className="text-right shrink-0 space-y-1.5">
+                  <div>
+                    <span className="text-3xs font-bold text-gray-400 uppercase tracking-widest mr-1.5">FOLIO</span>
+                    <span className="text-sm font-mono font-black text-emerald-900 border border-emerald-200 bg-emerald-50/50 px-2.5 py-0.5 rounded-md inline-block">
+                      {solicitudCombustible.folio}
+                    </span>
                   </div>
-                  <div className="text-3xs text-gray-700 font-mono font-semibold mt-1">
-                    Solicitud: {fechaHoraSV.completa}
-                  </div>
-                  {esCombFinalizada && combFechaResTexto && (
-                    <div className="text-3xs text-emerald-800 font-mono font-bold mt-0.5">
-                      Resolución: {combFechaResTexto}
+                  <div className="bg-gray-50/90 border border-gray-200 rounded-lg px-2.5 py-1.5 text-[10px] space-y-0.5 min-w-[215px]">
+                    <div className="flex items-center justify-between gap-2.5">
+                      <span className="text-gray-500 text-[9px] font-bold uppercase">Solicitud:</span>
+                      <span className="font-mono font-bold text-gray-900 tabular-nums">{fechaHoraSV.completa}</span>
                     </div>
-                  )}
-                  <div className="text-[10px] text-gray-500">
-                    (Hora de El Salvador)
+                    <div className="flex items-center justify-between gap-2.5">
+                      <span className="text-blue-700 text-[9px] font-bold uppercase">Aprobación:</span>
+                      <span className="font-mono font-bold text-gray-900 tabular-nums">
+                        {combMilestones.fechaAprobacionTexto || 'Pendiente'}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2.5">
+                      <span className="text-emerald-700 text-[9px] font-bold uppercase">Finalización:</span>
+                      <span className="font-mono font-bold text-emerald-950 tabular-nums">
+                        {combMilestones.fechaFinalizacionTexto || (esCombFinalizada && combFechaResTexto ? combFechaResTexto : 'Pendiente')}
+                      </span>
+                    </div>
                   </div>
                 </div>
               </div>
 
               {/* Estado Banner / Resolución Finalizada */}
               {esCombFinalizada ? (
-                <div className="rounded-lg border border-emerald-300 bg-emerald-50/80 p-3.5 grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                <div className="rounded-lg border border-emerald-300 bg-emerald-50/80 p-3.5 grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs">
                   <div>
                     <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-800 block">
                       Fecha de Solicitud
                     </span>
-                    <span className="font-bold font-mono text-gray-900 block mt-0.5">
+                    <span className="font-bold font-mono text-gray-900 block mt-0.5 text-[11px]">
                       {fechaHoraSV.completa}
                     </span>
                   </div>
                   <div>
                     <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-800 block">
-                      Fecha de Resolución
+                      Fecha de Aprobación
                     </span>
-                    <span className="font-bold font-mono text-emerald-950 block mt-0.5">
-                      {combFechaResTexto || 'Registrada al finalizar'}
+                    <span className="font-bold font-mono text-gray-900 block mt-0.5 text-[11px]">
+                      {combMilestones.fechaAprobacionTexto || 'No registrada'}
                     </span>
                   </div>
                   <div>
                     <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-800 block">
-                      Estado de la Solicitud
+                      Fecha de Finalización
+                    </span>
+                    <span className="font-bold font-mono text-emerald-950 block mt-0.5 text-[11px]">
+                      {combMilestones.fechaFinalizacionTexto || combFechaResTexto || 'Registrada al finalizar'}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-800 block">
+                      Estado Oficial
                     </span>
                     <span className="font-black uppercase tracking-wide text-emerald-900 block mt-0.5">
                       FINALIZADO
                     </span>
-                    {solicitudCombustible.autorizado_por && (
+                    {(combMilestones.finalizadoPor || solicitudCombustible.autorizado_por) && (
                       <span className="text-[10px] text-emerald-800 block">
-                        Por: <strong>{solicitudCombustible.autorizado_por}</strong>
+                        Por: <strong>{combMilestones.finalizadoPor || solicitudCombustible.autorizado_por}</strong>
                       </span>
                     )}
                   </div>
@@ -539,17 +566,24 @@ export default function PublicSolicitudPdf() {
                   )}
                 </div>
 
-                {/* Firma 2: Jefatura de Operaciones */}
+                {/* Firma 2: Administración / Oficina Central */}
                 <div className="flex flex-col items-center justify-end px-2">
                   <div className="w-full flex items-end gap-1.5 mb-2">
                     <span className="text-sm font-bold text-gray-900 leading-none shrink-0">F.</span>
                     <div className="flex-1 border-b border-gray-900 h-7"></div>
                   </div>
-                  <p className="text-xs font-bold text-gray-900 leading-tight">
-                    {nombreJefatura || cargoJefatura}
-                  </p>
-                  <p className="text-3xs text-gray-500 uppercase font-semibold mt-0.5">
-                    {nombreJefatura ? cargoJefatura : 'Autorización Institucional'}
+                  <div className="w-full text-left text-[11px] text-gray-900 leading-tight mb-1 flex items-end gap-1">
+                    <span className="font-semibold shrink-0">Nombre y Apellido:</span>
+                    {nombreAdminFirma ? (
+                      <span className="font-bold border-b border-gray-400 flex-1 truncate pb-0.5 text-center">
+                        {nombreAdminFirma}
+                      </span>
+                    ) : (
+                      <span className="border-b border-gray-400 flex-1 h-3.5"></span>
+                    )}
+                  </div>
+                  <p className="text-[10px] font-bold text-gray-700 uppercase tracking-wide mt-0.5 text-center leading-tight">
+                    Oficina Central de Cruz Verde Salvadoreña
                   </p>
                 </div>
               </div>
@@ -565,16 +599,26 @@ export default function PublicSolicitudPdf() {
 
         {!isComb && solicitudCompra && (() => {
           const esCompFinalizada = isSolicitudFinalizada(solicitudCompra.estado);
+          const compMilestones = extractSolicitudMilestoneDates(solicitudCompra);
           const compFechaSolicitudTexto = solicitudCompra.created_at
             ? formatFechaHoraSV(solicitudCompra.created_at)
             : `${formatFechaSV(solicitudCompra.fecha_solicitud)}${solicitudCompra.hora_solicitud ? ` · ${solicitudCompra.hora_solicitud}` : ''}`;
-          const compFechaResRaw = solicitudCompra.fecha_autorizacion || (esCompFinalizada ? solicitudCompra.updated_at : null);
+          const compFechaResRaw =
+            compMilestones.fechaFinalizacionIso ||
+            solicitudCompra.fecha_autorizacion ||
+            (esCompFinalizada ? solicitudCompra.updated_at : null);
           const compFechaResTexto = compFechaResRaw ? formatFechaHoraSV(compFechaResRaw) : null;
+          const compAdminFirma = (
+            solicitudCompra.aprobado_por ||
+            solicitudCompra.finalizado_por ||
+            solicitudCompra.autorizado_por ||
+            ''
+          ).trim();
 
           return (
           <div className="relative z-10 space-y-6 text-gray-900 font-sans">
             {/* Encabezado */}
-            <div className="flex items-center justify-between border-b-2 border-slate-900 pb-4">
+            <div className="flex items-center justify-between border-b-2 border-slate-900 pb-4 gap-4">
               <div className="flex items-center space-x-4">
                 <img 
                   src={compraConfig.pdfLogoUrl || "https://upload.wikimedia.org/wikipedia/commons/thumb/c/c2/Cruz_Verde_Salvadore%C3%B1a.png/120px-Cruz_Verde_Salvadore%C3%B1a.png"} 
@@ -595,51 +639,71 @@ export default function PublicSolicitudPdf() {
                 </div>
               </div>
 
-              <div className="text-right">
-                <div className="text-3xs font-bold text-gray-400 uppercase tracking-widest">FOLIO OFICIAL</div>
-                <div className="text-sm font-mono font-black text-gray-900 border border-slate-300 bg-slate-50 px-2.5 py-1 rounded-md inline-block">
-                  {solicitudCompra.folio}
+              <div className="text-right shrink-0 space-y-1.5">
+                <div>
+                  <span className="text-3xs font-bold text-gray-400 uppercase tracking-widest mr-1.5">FOLIO</span>
+                  <span className="text-sm font-mono font-black text-gray-900 border border-slate-300 bg-slate-50 px-2.5 py-0.5 rounded-md inline-block">
+                    {solicitudCompra.folio}
+                  </span>
                 </div>
-                <div className="text-3xs text-gray-700 font-mono font-semibold mt-1">
-                  Solicitud: {compFechaSolicitudTexto}
-                </div>
-                {esCompFinalizada && compFechaResTexto && (
-                  <div className="text-3xs text-emerald-800 font-mono font-bold mt-0.5">
-                    Resolución: {compFechaResTexto}
+                <div className="bg-gray-50/90 border border-gray-200 rounded-lg px-2.5 py-1.5 text-[10px] space-y-0.5 min-w-[215px]">
+                  <div className="flex items-center justify-between gap-2.5">
+                    <span className="text-gray-500 text-[9px] font-bold uppercase">Solicitud:</span>
+                    <span className="font-mono font-bold text-gray-900 tabular-nums">{compFechaSolicitudTexto}</span>
                   </div>
-                )}
+                  <div className="flex items-center justify-between gap-2.5">
+                    <span className="text-blue-700 text-[9px] font-bold uppercase">Aprobación:</span>
+                    <span className="font-mono font-bold text-gray-900 tabular-nums">
+                      {compMilestones.fechaAprobacionTexto || 'Pendiente'}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2.5">
+                    <span className="text-emerald-700 text-[9px] font-bold uppercase">Finalización:</span>
+                    <span className="font-mono font-bold text-emerald-950 tabular-nums">
+                      {compMilestones.fechaFinalizacionTexto || (esCompFinalizada && compFechaResTexto ? compFechaResTexto : 'Pendiente')}
+                    </span>
+                  </div>
+                </div>
               </div>
             </div>
 
             {/* Estado Banner / Resolución Finalizada */}
             {esCompFinalizada ? (
-              <div className="rounded-lg border border-emerald-300 bg-emerald-50/80 p-3.5 grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+              <div className="rounded-lg border border-emerald-300 bg-emerald-50/80 p-3.5 grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs">
                 <div>
                   <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-800 block">
                     Fecha de Solicitud
                   </span>
-                  <span className="font-bold font-mono text-gray-900 block mt-0.5">
+                  <span className="font-bold font-mono text-gray-900 block mt-0.5 text-[11px]">
                     {compFechaSolicitudTexto}
                   </span>
                 </div>
                 <div>
                   <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-800 block">
-                    Fecha de Resolución
+                    Fecha de Aprobación
                   </span>
-                  <span className="font-bold font-mono text-emerald-950 block mt-0.5">
-                    {compFechaResTexto || 'Registrada al finalizar'}
+                  <span className="font-bold font-mono text-gray-900 block mt-0.5 text-[11px]">
+                    {compMilestones.fechaAprobacionTexto || 'No registrada'}
                   </span>
                 </div>
                 <div>
                   <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-800 block">
-                    Estado de la Solicitud
+                    Fecha de Finalización
+                  </span>
+                  <span className="font-bold font-mono text-emerald-950 block mt-0.5 text-[11px]">
+                    {compMilestones.fechaFinalizacionTexto || compFechaResTexto || 'Registrada al finalizar'}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-800 block">
+                    Estado Oficial
                   </span>
                   <span className="font-black uppercase tracking-wide text-emerald-900 block mt-0.5">
                     FINALIZADO
                   </span>
-                  {solicitudCompra.autorizado_por && (
+                  {(compMilestones.finalizadoPor || solicitudCompra.autorizado_por) && (
                     <span className="text-[10px] text-emerald-800 block">
-                      Por: <strong>{solicitudCompra.autorizado_por}</strong>
+                      Por: <strong>{compMilestones.finalizadoPor || solicitudCompra.autorizado_por}</strong>
                     </span>
                   )}
                 </div>
@@ -714,11 +778,14 @@ export default function PublicSolicitudPdf() {
             </div>
 
             {/* Firmas y Sellos */}
-            <div className="pt-8 grid grid-cols-3 gap-6 text-center border-t border-gray-200">
-              <div className="border-t border-gray-400 pt-2">
-                <div className="h-10"></div>
-                <p className="text-xs font-bold text-gray-900">{solicitudCompra.solicitado_por}</p>
-                <p className="text-3xs text-gray-500 uppercase">{compraConfig.pdfFirma1Titulo || "Firma: Solicitante"}</p>
+            <div className="pt-10 grid grid-cols-3 gap-6 items-end text-center border-t border-gray-200">
+              <div className="flex flex-col items-center justify-end px-2">
+                <div className="w-full flex items-end gap-1.5 mb-2">
+                  <span className="text-sm font-bold text-gray-900 leading-none shrink-0">F.</span>
+                  <div className="flex-1 border-b border-gray-900 h-7"></div>
+                </div>
+                <p className="text-xs font-bold text-gray-900 leading-tight">{solicitudCompra.solicitado_por}</p>
+                <p className="text-3xs text-gray-500 uppercase font-semibold mt-0.5">{compraConfig.pdfFirma1Titulo || "Firma: Solicitante"}</p>
               </div>
 
               <div className="flex flex-col items-center justify-end">
@@ -730,17 +797,32 @@ export default function PublicSolicitudPdf() {
                     crossOrigin="anonymous" 
                   />
                 ) : (
-                  <div className="w-12 h-12 rounded-full border-2 border-dashed border-emerald-700 flex items-center justify-center text-emerald-800 text-3xs font-bold mb-1">
-                    SELLO
+                  <div className="w-36 h-24 rounded-md border border-dashed border-gray-300/60 flex items-center justify-center p-2 mb-1">
+                    <span className="text-[10px] text-gray-400/75 font-medium uppercase tracking-wider text-center leading-tight">
+                      Sello Institucional Oficial
+                    </span>
                   </div>
                 )}
-                <p className="text-3xs text-emerald-900 font-bold uppercase">Sello Institucional Oficial</p>
               </div>
 
-              <div className="border-t border-gray-400 pt-2">
-                <div className="h-10"></div>
-                <p className="text-xs font-bold text-gray-900">{solicitudCompra.autorizado_por || "Administración Central"}</p>
-                <p className="text-3xs text-gray-500 uppercase">{compraConfig.pdfFirma2Titulo || "Vo.Bo. Jefatura Administrativa"}</p>
+              <div className="flex flex-col items-center justify-end px-2">
+                <div className="w-full flex items-end gap-1.5 mb-2">
+                  <span className="text-sm font-bold text-gray-900 leading-none shrink-0">F.</span>
+                  <div className="flex-1 border-b border-gray-900 h-7"></div>
+                </div>
+                <div className="w-full text-left text-[11px] text-gray-900 leading-tight mb-1 flex items-end gap-1">
+                  <span className="font-semibold shrink-0">Nombre y Apellido:</span>
+                  {compAdminFirma ? (
+                    <span className="font-bold border-b border-gray-400 flex-1 truncate pb-0.5 text-center">
+                      {compAdminFirma}
+                    </span>
+                  ) : (
+                    <span className="border-b border-gray-400 flex-1 h-3.5"></span>
+                  )}
+                </div>
+                <p className="text-[10px] font-bold text-gray-700 uppercase tracking-wide mt-0.5 text-center leading-tight">
+                  Oficina Central de Cruz Verde Salvadoreña
+                </p>
               </div>
             </div>
 

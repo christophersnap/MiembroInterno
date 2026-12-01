@@ -39,6 +39,12 @@ import {
   fetchActiveSolicitudesForSeccional,
   isSolicitudFinalizada,
 } from '../utils/solicitudLimite';
+import {
+  buildStatusTransitionPayloads,
+  createInitialHistorialEntry,
+  isMissingAuditColumnError,
+} from '../utils/solicitudHistorial';
+import SolicitudHistorialProcesos from '../components/solicitudes/SolicitudHistorialProcesos';
 
 export default function SolicitudesCombustible() {
   const navigate = useNavigate();
@@ -56,6 +62,7 @@ export default function SolicitudesCombustible() {
   const hasNivelNacional = isAdmin || combustibleScope === 'global';
   const isSeccionalOnly = combustibleScope === 'seccional';
   const canApprove = isAdmin || permissions.edit_solicitudes_combustible === true || permissions.aprobar_solicitudes_combustible === true;
+  const canViewProcessHistory = canApprove || Boolean(permissions.ver_historial_procesos_solicitudes);
   const canViewHistorial = isAdmin || Boolean(permissions.view_combustible_historial);
   const canViewPlantillas = isAdmin || Boolean(permissions.view_combustible_plantillas);
   const canPreviewPdf = isAdmin || (permissions.ver_previsualizacion_pdf ?? true);
@@ -418,6 +425,12 @@ NOTIFY pgrst, 'reload schema';`;
         correos_notificados: correosUnicos.join(', '),
         created_at: svTime.isoTimestamp,
         updated_at: svTime.isoTimestamp,
+        historial_estados: createInitialHistorialEntry({
+          usuarioNombre: formData.nombre_solicitante.trim() || userName || 'Solicitante',
+          usuarioEmail: formData.correo_electronico.trim() || user?.email || null,
+          usuarioId: user?.id || null,
+          fechaIso: svTime.isoTimestamp,
+        }),
       };
 
       let newRecord: SolicitudCombustible;
@@ -437,7 +450,7 @@ NOTIFY pgrst, 'reload schema';`;
           .select()
           .single();
 
-        // Si alguna columna opcional aún no existe en Supabase (antes de migración 58), reintentar con columnas base
+        // Si alguna columna opcional aún no existe en Supabase (antes de migraciones 58/63), reintentar con columnas base
         if (insertRes.error && /column .* does not exist|schema cache/i.test(insertRes.error.message || '')) {
           const {
             vehiculo_marca: _vm,
@@ -446,6 +459,7 @@ NOTIFY pgrst, 'reload schema';`;
             tipo_combustible: _tc,
             galones_solicitados: _gs,
             cantidad_dinero: _cd,
+            historial_estados: _he,
             ...basePayload
           } = payload;
           insertRes = await supabase
@@ -623,32 +637,52 @@ NOTIFY pgrst, 'reload schema';`;
     if (!selectedSolicitud) return;
     setUpdatingStatus(true);
     try {
-      const payload: any = {
-        estado: newStatus,
-        updated_at: getElSalvadorIsoTimestamp()
-      };
-
-      if (newStatus === 'Aprobada' || newStatus === 'Finalizada' || newStatus === 'Entregada') {
-        payload.autorizado_por = userName || user?.email || 'Administración Central';
-        payload.fecha_autorizacion = getElSalvadorIsoTimestamp();
-        payload.motivo_rechazo = null;
-      } else if (newStatus === 'Rechazada') {
-        payload.motivo_rechazo = motivoRechazo.trim() || 'No especificado';
-      } else if (newStatus === 'Pendiente') {
-        payload.autorizado_por = null;
-        payload.fecha_autorizacion = null;
-        payload.motivo_rechazo = null;
-      }
+      const { fullPayload, legacyPayload } = buildStatusTransitionPayloads({
+        current: {
+          estado: selectedSolicitud.estado,
+          historial_estados: selectedSolicitud.historial_estados,
+          created_at: selectedSolicitud.created_at,
+          fecha_solicitud: selectedSolicitud.fecha_solicitud,
+          hora_solicitud: selectedSolicitud.hora_solicitud,
+          fecha_envio_completa: selectedSolicitud.fecha_envio_completa,
+          fecha_aprobacion: selectedSolicitud.fecha_aprobacion,
+          aprobado_por: selectedSolicitud.aprobado_por,
+          fecha_finalizacion: selectedSolicitud.fecha_finalizacion,
+          finalizado_por: selectedSolicitud.finalizado_por,
+          fecha_autorizacion: selectedSolicitud.fecha_autorizacion,
+          autorizado_por: selectedSolicitud.autorizado_por,
+          motivo_rechazo: selectedSolicitud.motivo_rechazo,
+          solicitante_nombre: selectedSolicitud.nombre_solicitante,
+          solicitante_email: selectedSolicitud.correo_electronico,
+        },
+        newStatus,
+        actor: {
+          id: user?.id || null,
+          nombre: userName || user?.email || 'Administración Central',
+          email: user?.email || null,
+        },
+        motivoRechazo,
+      });
 
       if (dbTableMissing) {
-        const updated = solicitudes.map(s => s.id === selectedSolicitud.id ? { ...s, ...payload } : s);
+        const updated = solicitudes.map(s => s.id === selectedSolicitud.id ? { ...s, ...fullPayload } : s);
         setSolicitudes(updated);
         sessionStorage.setItem('cruz_verde_solicitudes_combustible', JSON.stringify(updated));
       } else {
-        await supabase
+        let { error: updErr } = await supabase
           .from('solicitudes_combustible')
-          .update(payload)
+          .update(fullPayload)
           .eq('id', selectedSolicitud.id);
+
+        if (updErr && isMissingAuditColumnError(updErr)) {
+          const retry = await supabase
+            .from('solicitudes_combustible')
+            .update(legacyPayload)
+            .eq('id', selectedSolicitud.id);
+          updErr = retry.error;
+        }
+
+        if (updErr) throw updErr;
         await fetchData();
       }
 
@@ -1216,11 +1250,11 @@ NOTIFY pgrst, 'reload schema';`;
         </div>
       )}
 
-      {/* MODAL 4: GESTIÓN DE ESTADO / AUTORIZACIÓN (SOLO ADMIN) */}
+      {/* MODAL 4: GESTIÓN DE ESTADO / AUTORIZACIÓN (SOLO GESTIONADORES) */}
       {showStatusModal && selectedSolicitud && (
         <div className="fixed inset-0 z-50 overflow-y-auto bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-md w-full shadow-2xl overflow-hidden animate-in fade-in">
-            <div className="p-4 bg-purple-50 border-b border-purple-100 flex items-center justify-between">
+          <div className="bg-white rounded-2xl max-w-lg w-full max-h-[90vh] flex flex-col shadow-2xl overflow-hidden animate-in fade-in">
+            <div className="p-4 bg-purple-50 border-b border-purple-100 flex items-center justify-between shrink-0">
               <div className="flex items-center space-x-2">
                 <Shield className="w-5 h-5 text-purple-700" />
                 <h3 className="font-bold text-gray-900 text-sm">
@@ -1229,13 +1263,13 @@ NOTIFY pgrst, 'reload schema';`;
               </div>
               <button
                 onClick={() => setShowStatusModal(false)}
-                className="p-1 text-gray-400 hover:text-gray-600 rounded-lg"
+                className="p-1 text-gray-400 hover:text-gray-600 rounded-lg cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <div className="p-6 space-y-4 text-xs">
+            <div className="p-5 space-y-4 text-xs overflow-y-auto flex-1">
               <div>
                 <span className="font-bold text-gray-500 uppercase block text-3xs">Solicitud:</span>
                 <span className="font-bold text-gray-900 text-sm">
@@ -1252,11 +1286,12 @@ NOTIFY pgrst, 'reload schema';`;
                   onChange={(e) => setNewStatus(e.target.value as any)}
                   className="w-full px-3 py-2 text-xs border border-gray-300 rounded-lg outline-none bg-white font-medium"
                 >
-                  <option value="Pendiente">🟡 Pendiente de Revisión</option>
-                  <option value="Aprobada">🟢 Aprobada (Autorizada para dotación)</option>
-                  <option value="En Proceso">🔵 En Proceso de Despacho</option>
-                  <option value="Rechazada">🔴 Rechazada</option>
-                  <option value="Entregada">⚪ Entregada / Finalizada</option>
+                  <option value="Pendiente">Pendiente de Revisión</option>
+                  <option value="Aprobada">Aprobada (Autorizada para dotación)</option>
+                  <option value="En Proceso">En Proceso de Despacho</option>
+                  <option value="Finalizada">Finalizada</option>
+                  <option value="Entregada">Entregada / Finalizada</option>
+                  <option value="Rechazada">Rechazada</option>
                 </select>
               </div>
 
@@ -1275,11 +1310,35 @@ NOTIFY pgrst, 'reload schema';`;
                 </div>
               )}
 
+              {canViewProcessHistory && (
+                <SolicitudHistorialProcesos
+                  compact
+                  solicitud={{
+                    estado: selectedSolicitud.estado,
+                    historial_estados: selectedSolicitud.historial_estados,
+                    created_at: selectedSolicitud.created_at,
+                    fecha_solicitud: selectedSolicitud.fecha_solicitud,
+                    hora_solicitud: selectedSolicitud.hora_solicitud,
+                    fecha_envio_completa: selectedSolicitud.fecha_envio_completa,
+                    fecha_aprobacion: selectedSolicitud.fecha_aprobacion,
+                    aprobado_por: selectedSolicitud.aprobado_por,
+                    fecha_finalizacion: selectedSolicitud.fecha_finalizacion,
+                    finalizado_por: selectedSolicitud.finalizado_por,
+                    fecha_autorizacion: selectedSolicitud.fecha_autorizacion,
+                    autorizado_por: selectedSolicitud.autorizado_por,
+                    motivo_rechazo: selectedSolicitud.motivo_rechazo,
+                    updated_at: selectedSolicitud.updated_at,
+                    solicitante_nombre: selectedSolicitud.nombre_solicitante,
+                    solicitante_email: selectedSolicitud.correo_electronico,
+                  }}
+                />
+              )}
+
               <div className="flex items-center justify-end space-x-2 pt-3 border-t border-gray-200">
                 <button
                   type="button"
                   onClick={() => setShowStatusModal(false)}
-                  className="px-4 py-2 border border-gray-300 text-gray-700 rounded-lg text-xs font-medium hover:bg-gray-50"
+                  className="px-4 py-2 border border-gray-300 text-gray-700 rounded-lg text-xs font-medium hover:bg-gray-50 cursor-pointer"
                 >
                   Cancelar
                 </button>
@@ -1287,7 +1346,7 @@ NOTIFY pgrst, 'reload schema';`;
                   type="button"
                   disabled={updatingStatus}
                   onClick={handleUpdateStatus}
-                  className="inline-flex items-center px-5 py-2 rounded-lg bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold shadow-xs transition disabled:opacity-50"
+                  className="inline-flex items-center px-5 py-2 rounded-lg bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold shadow-xs transition disabled:opacity-50 cursor-pointer"
                 >
                   {updatingStatus ? 'Guardando...' : 'Confirmar Estado'}
                 </button>

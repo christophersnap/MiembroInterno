@@ -182,6 +182,11 @@ const PERMISSION_DESCRIPTIONS: Record<string, PermissionMeta> = {
     desc: 'Visualizar e imprimir hojas oficiales en PDF de solicitudes.',
     category: 'Solicitudes y Flota',
   },
+  ver_historial_procesos_solicitudes: {
+    label: 'Trazabilidad de Procesos en Solicitudes',
+    desc: 'Ver fechas, horas y usuarios que realizaron cambios de estado en solicitudes de combustible y compra.',
+    category: 'Solicitudes y Flota',
+  },
   view_solicitudes_carnet: {
     label: 'Solicitudes de Carnet (Solo ver)',
     desc: 'Ver solicitudes de carnetización y sus observaciones sin realizar correcciones.',

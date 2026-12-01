@@ -27,9 +27,14 @@ export interface SolicitudCombustible {
   fecha_solicitud: string;
   hora_solicitud?: string;
   fecha_envio_completa?: string;
-  estado: 'Pendiente' | 'Aprobada' | 'Rechazada' | 'En Proceso' | 'Entregada' | string;
+  estado: 'Pendiente' | 'Aprobada' | 'Rechazada' | 'En Proceso' | 'Entregada' | 'Finalizada' | string;
   autorizado_por?: string | null;
   fecha_autorizacion?: string | null;
+  fecha_aprobacion?: string | null;
+  aprobado_por?: string | null;
+  fecha_finalizacion?: string | null;
+  finalizado_por?: string | null;
+  historial_estados?: import('../utils/solicitudHistorial').SolicitudEstadoHistorialEntry[];
   motivo_rechazo?: string | null;
   correo_enviado?: boolean;
   correos_notificados?: string;

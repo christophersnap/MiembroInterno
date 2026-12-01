@@ -38,6 +38,13 @@ import {
   fetchActiveSolicitudesForSeccional,
   isSolicitudFinalizada,
 } from '../utils/solicitudLimite';
+import {
+  SolicitudEstadoHistorialEntry,
+  buildStatusTransitionPayloads,
+  createInitialHistorialEntry,
+  isMissingAuditColumnError,
+} from '../utils/solicitudHistorial';
+import SolicitudHistorialProcesos from '../components/solicitudes/SolicitudHistorialProcesos';
 
 export interface SolicitudCompra {
   id: number;
@@ -63,6 +70,11 @@ export interface SolicitudCompra {
   estado: 'Pendiente' | 'Aprobada' | 'En Proceso de Compra' | 'Rechazada' | 'Finalizada';
   autorizado_por?: string;
   fecha_autorizacion?: string;
+  fecha_aprobacion?: string;
+  aprobado_por?: string;
+  fecha_finalizacion?: string;
+  finalizado_por?: string;
+  historial_estados?: SolicitudEstadoHistorialEntry[];
   motivo_rechazo?: string;
   correo_enviado?: boolean;
   correos_notificados?: string;
@@ -111,6 +123,7 @@ export default function SolicitudesCompra() {
   const hasNivelNacional = isAdmin || compraScope === 'global';
   const isSeccionalOnly = compraScope === 'seccional';
   const canApprove = isAdmin || permissions.edit_solicitudes_compra === true || permissions.aprobar_solicitudes_compra === true;
+  const canViewProcessHistory = canApprove || Boolean(permissions.ver_historial_procesos_solicitudes);
   const canViewHistorial = isAdmin || Boolean(permissions.view_compra_historial);
   const canViewPlantillas = isAdmin || Boolean(permissions.view_compra_plantillas);
   const canPreviewPdf = isAdmin || (permissions.ver_previsualizacion_pdf ?? true);
@@ -965,7 +978,13 @@ NOTIFY pgrst, 'reload schema';`;
         estado: 'Pendiente' as const,
         correo_enviado: true,
         correos_notificados: correosArr.join(', '),
-        cotizaciones_archivos: payloadData.cotizaciones_archivos || []
+        cotizaciones_archivos: payloadData.cotizaciones_archivos || [],
+        historial_estados: createInitialHistorialEntry({
+          usuarioNombre: payloadData.solicitado_por.trim() || userName || 'Solicitante',
+          usuarioEmail: user?.email || null,
+          usuarioId: user?.id || null,
+          fechaIso: getElSalvadorIsoTimestamp(),
+        }),
       };
 
       if (dbTableMissing) {
@@ -982,11 +1001,11 @@ NOTIFY pgrst, 'reload schema';`;
           .from('solicitudes_compra')
           .insert([payload]);
 
-        // Si la columna cotizaciones_archivos aún no ha sido creada con el script SQL en Supabase, reintentar sin ella para no fallar
-        if (insErr && (insErr.message?.includes('cotizaciones_archivos') || insErr.code === '42703')) {
-          console.warn('Columna cotizaciones_archivos no detectada en Supabase, guardando campos principales...');
-          const { cotizaciones_archivos, ...payloadSinAdjuntos } = payload;
-          const retry = await supabase.from('solicitudes_compra').insert([payloadSinAdjuntos]);
+        // Si cotizaciones_archivos o historial_estados aún no existen en Supabase, reintentar sin columnas opcionales
+        if (insErr && (insErr.message?.includes('cotizaciones_archivos') || isMissingAuditColumnError(insErr))) {
+          console.warn('Columnas opcionales no detectadas en Supabase, guardando campos principales...');
+          const { cotizaciones_archivos: _ca, historial_estados: _he, ...payloadBase } = payload;
+          const retry = await supabase.from('solicitudes_compra').insert([payloadBase]);
           insErr = retry.error;
         }
 
@@ -1218,35 +1237,52 @@ Cruz Verde Salvadoreña`;
 
     setUpdatingStatus(true);
     try {
-      const payload: any = {
-        estado: newStatus,
-        updated_at: getElSalvadorIsoTimestamp()
-      };
-
-      if (newStatus === 'Aprobada' || newStatus === 'Finalizada') {
-        payload.autorizado_por = userName || user?.email || 'Departamento Administrativo';
-        payload.fecha_autorizacion = getElSalvadorIsoTimestamp();
-        payload.motivo_rechazo = null;
-      } else if (newStatus === 'Rechazada') {
-        payload.motivo_rechazo = motivoRechazo.trim() || 'No especificado';
-      } else if (newStatus === 'Pendiente') {
-        payload.autorizado_por = null;
-        payload.fecha_autorizacion = null;
-        payload.motivo_rechazo = null;
-      }
+      const { fullPayload, legacyPayload } = buildStatusTransitionPayloads({
+        current: {
+          estado: selectedSolicitud.estado,
+          historial_estados: selectedSolicitud.historial_estados,
+          created_at: selectedSolicitud.created_at,
+          fecha_solicitud: selectedSolicitud.fecha_solicitud,
+          hora_solicitud: selectedSolicitud.hora_solicitud,
+          fecha_aprobacion: selectedSolicitud.fecha_aprobacion,
+          aprobado_por: selectedSolicitud.aprobado_por,
+          fecha_finalizacion: selectedSolicitud.fecha_finalizacion,
+          finalizado_por: selectedSolicitud.finalizado_por,
+          fecha_autorizacion: selectedSolicitud.fecha_autorizacion,
+          autorizado_por: selectedSolicitud.autorizado_por,
+          motivo_rechazo: selectedSolicitud.motivo_rechazo,
+          solicitante_nombre: selectedSolicitud.solicitado_por,
+          solicitante_email: selectedSolicitud.user_email,
+        },
+        newStatus,
+        actor: {
+          id: user?.id || null,
+          nombre: userName || user?.email || 'Departamento Administrativo',
+          email: user?.email || null,
+        },
+        motivoRechazo,
+      });
 
       if (dbTableMissing) {
         const updatedSols = solicitudes.map(s => s.id === selectedSolicitud.id ? {
           ...s,
-          ...payload
+          ...fullPayload
         } : s);
         setSolicitudes(updatedSols);
         sessionStorage.setItem('cruz_verde_solicitudes_compra', JSON.stringify(updatedSols));
       } else {
-        const { error: updErr } = await supabase
+        let { error: updErr } = await supabase
           .from('solicitudes_compra')
-          .update(payload)
+          .update(fullPayload)
           .eq('id', selectedSolicitud.id);
+
+        if (updErr && isMissingAuditColumnError(updErr)) {
+          const retry = await supabase
+            .from('solicitudes_compra')
+            .update(legacyPayload)
+            .eq('id', selectedSolicitud.id);
+          updErr = retry.error;
+        }
 
         if (updErr) throw updErr;
         await fetchData();
@@ -1254,7 +1290,7 @@ Cruz Verde Salvadoreña`;
 
       await logActivity(`Cambió estado de solicitud a ${newStatus}`, 'SolicitudCompra', selectedSolicitud.folio, {
         estado: newStatus,
-        autorizado_por: payload.autorizado_por
+        autorizado_por: fullPayload.autorizado_por
       });
 
       window.dispatchEvent(new Event('solicitudes_updated'));
@@ -2191,6 +2227,28 @@ Cruz Verde Salvadoreña`;
                     {selectedSolicitud.motivo_rechazo}
                   </span>
                 </div>
+              )}
+
+              {canViewProcessHistory && (
+                <SolicitudHistorialProcesos
+                  solicitud={{
+                    estado: selectedSolicitud.estado,
+                    historial_estados: selectedSolicitud.historial_estados,
+                    created_at: selectedSolicitud.created_at,
+                    fecha_solicitud: selectedSolicitud.fecha_solicitud,
+                    hora_solicitud: selectedSolicitud.hora_solicitud,
+                    fecha_aprobacion: selectedSolicitud.fecha_aprobacion,
+                    aprobado_por: selectedSolicitud.aprobado_por,
+                    fecha_finalizacion: selectedSolicitud.fecha_finalizacion,
+                    finalizado_por: selectedSolicitud.finalizado_por,
+                    fecha_autorizacion: selectedSolicitud.fecha_autorizacion,
+                    autorizado_por: selectedSolicitud.autorizado_por,
+                    motivo_rechazo: selectedSolicitud.motivo_rechazo,
+                    updated_at: selectedSolicitud.updated_at,
+                    solicitante_nombre: selectedSolicitud.solicitado_por,
+                    solicitante_email: selectedSolicitud.user_email,
+                  }}
+                />
               )}
 
               {selectedSolicitud.correos_notificados && (
