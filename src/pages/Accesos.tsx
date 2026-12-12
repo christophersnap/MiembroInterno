@@ -1,22 +1,28 @@
 import React, { useState, useEffect } from 'react';
+import { Link } from 'react-router-dom';
 import { 
   Shield, Save, Check, X, UserPlus, Trash2, Globe, 
   Building2, KeyRound, CheckCircle2, 
   AlertTriangle, Eye, Mail, Copy,
   Sliders, Database, Search, Pencil, ChevronDown, Plus,
-  Lock, Unlock
+  Lock, Unlock, IdCard, UserCheck, ArrowLeftRight
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { createClient } from '@supabase/supabase-js';
 import { logActivity } from '../lib/logger';
 import { useSettings } from '../contexts/SettingsContext';
 import SolicitudesRegistroTab from '../components/accesos/SolicitudesRegistroTab';
+import CambiosPerfilTab from '../components/accesos/CambiosPerfilTab';
 import ResetPasswordModal from '../components/accesos/ResetPasswordModal';
 import PermisosIndividualesModal from '../components/accesos/PermisosIndividualesModal';
 import BloqueoLoginDetalleModal, {
   LoginSecurityRecord,
   isRecordActivelyLocked,
 } from '../components/accesos/BloqueoLoginDetalleModal';
+import {
+  SolicitudCambioPerfil,
+  isSocorristaAccountUser,
+} from '../utils/socorristaPerfilCambios';
 import {
   generarTextoCorreoAprobacion,
   generarTextoCorreoCreacionUsuario,
@@ -32,7 +38,7 @@ import { getElSalvadorIsoTimestamp } from '../utils/dateUtils';
 
 export default function Accesos() {
   const { refreshSettings } = useSettings();
-  const [activeTab, setActiveTab] = useState<'usuarios' | 'solicitudes' | 'roles' | 'ajustes'>('usuarios');
+  const [activeTab, setActiveTab] = useState<'usuarios' | 'socorristas' | 'cambios_perfil' | 'solicitudes' | 'roles' | 'ajustes'>('usuarios');
   const [loading, setLoading] = useState(true);
   
   // Usuarios state
@@ -44,6 +50,17 @@ export default function Accesos() {
   const [userSearch, setUserSearch] = useState<string>('');
   const [editingUserNameId, setEditingUserNameId] = useState<string | null>(null);
   const [editingUserNameValue, setEditingUserNameValue] = useState<string>('');
+
+  // Filtros exclusivos de la pestaña Usuarios Socorristas
+  const [socSearch, setSocSearch] = useState<string>('');
+  const [socSeccionalFilter, setSocSeccionalFilter] = useState<string>('todas');
+  const [socRoleFilter, setSocRoleFilter] = useState<string>('todos');
+  const [socOnlyLockedFilter, setSocOnlyLockedFilter] = useState<boolean>(false);
+
+  // Solicitudes de cambio de perfil de socorristas
+  const [cambiosPerfil, setCambiosPerfil] = useState<SolicitudCambioPerfil[]>([]);
+  const [cambiosPerfilTableMissing, setCambiosPerfilTableMissing] = useState<boolean>(false);
+  const [newUserAccountType, setNewUserAccountType] = useState<'sistema' | 'socorrista'>('sistema');
   
   // Solicitudes state
   const [solicitudes, setSolicitudes] = useState<any[]>([]);
@@ -264,6 +281,7 @@ export default function Accesos() {
         .select(`
           id,
           role,
+          tipo_cuenta,
           socorrista_id,
           nombre_completo,
           nombre_usuario,
@@ -273,36 +291,71 @@ export default function Accesos() {
           custom_permissions,
           requires_password_reset,
           socorristas (
+            id,
             primer_nombre, 
+            segundo_nombre,
             primer_apellido, 
+            segundo_apellido,
             carnet,
+            foto_url,
+            cargo_institucional,
+            estado,
             seccional_id,
             seccionales (id, nombre)
           )
         `);
 
       if (resCustom.error) {
-        // Fallback without custom_permissions or nombre_usuario column
-        const resFallback = await supabase
+        const resMid = await supabase
           .from('user_roles')
           .select(`
             id,
             role,
             socorrista_id,
+            nombre_completo,
+            nombre_usuario,
             activo,
             estado,
             can_upload_files,
+            custom_permissions,
             requires_password_reset,
             socorristas (
+              id,
               primer_nombre, 
               primer_apellido, 
               carnet,
+              foto_url,
+              cargo_institucional,
               seccional_id,
               seccionales (id, nombre)
             )
           `);
-        usersData = resFallback.data;
-        usersError = resFallback.error;
+
+        if (resMid.error) {
+          const resFallback = await supabase
+            .from('user_roles')
+            .select(`
+              id,
+              role,
+              socorrista_id,
+              activo,
+              estado,
+              can_upload_files,
+              requires_password_reset,
+              socorristas (
+                primer_nombre, 
+                primer_apellido, 
+                carnet,
+                seccional_id,
+                seccionales (id, nombre)
+              )
+            `);
+          usersData = resFallback.data;
+          usersError = resFallback.error;
+        } else {
+          usersData = resMid.data;
+          usersError = resMid.error;
+        }
       } else {
         usersData = resCustom.data;
         usersError = resCustom.error;
@@ -326,6 +379,7 @@ export default function Accesos() {
               : '');
           return {
             ...u,
+            tipo_cuenta: u.tipo_cuenta || dirUser?.tipo_cuenta || undefined,
             email: dirUser?.email || 'Email no disponible',
             view_nombre: viewName,
             email_confirmed_at: dirUser?.email_confirmed_at || dirUser?.confirmed_at || null,
@@ -339,6 +393,28 @@ export default function Accesos() {
 
       // 1b. Consultar reporte de bloqueos e intentos fallidos de inicio de sesión (Migración 61)
       await fetchLoginSecurityReport();
+
+      // 1c. Consultar solicitudes de cambio de perfil de socorristas (Migración 64)
+      try {
+        const { data: cambiosData, error: cambiosErr } = await supabase
+          .from('solicitudes_cambio_perfil')
+          .select('*')
+          .order('fecha_solicitud', { ascending: false })
+          .limit(200);
+
+        if (cambiosErr) {
+          const msg = String(cambiosErr.message || '').toLowerCase();
+          if (msg.includes('does not exist') || msg.includes('schema cache') || cambiosErr.code === '42P01') {
+            setCambiosPerfilTableMissing(true);
+          }
+          setCambiosPerfil([]);
+        } else {
+          setCambiosPerfilTableMissing(false);
+          setCambiosPerfil((cambiosData || []) as SolicitudCambioPerfil[]);
+        }
+      } catch {
+        setCambiosPerfil([]);
+      }
 
       // 2. Fetch role permissions
       const { data: rolesData, error: rolesError } = await supabase
@@ -895,6 +971,20 @@ export default function Accesos() {
 
       if (!newUserId) {
         throw new Error('No se pudo completar la creación del usuario.');
+      }
+
+      // Asignar tipo_cuenta explícitamente (socorrista vs sistema) para clasificar en la pestaña correcta
+      const resolvedTipoCuenta: 'sistema' | 'socorrista' =
+        newUserAccountType === 'socorrista' || (newUserType === 'cruz_verde' && newUserRole === 'socorrista')
+          ? 'socorrista'
+          : 'sistema';
+      try {
+        await supabase
+          .from('user_roles')
+          .update({ tipo_cuenta: resolvedTipoCuenta })
+          .eq('id', newUserId);
+      } catch {
+        // Silencioso si Migración 64 aún no se ejecuta
       }
 
       // 2. Enviar correo de bienvenida / confirmación en TEXTO PLANO vía notificaciones@cruzverdesv.org
@@ -2373,17 +2463,20 @@ NOTIFY pgrst, 'reload schema';`;
     setTimeout(() => setSql51Copied(false), 3000);
   };
 
-  const lockedUsersCount = usuarios.filter((u) => {
+  const usuariosSistema = usuarios.filter((u) => !isSocorristaAccountUser(u));
+  const usuariosSocorristas = usuarios.filter((u) => isSocorristaAccountUser(u));
+
+  const lockedUsersCount = usuariosSistema.filter((u) => {
     const rec = loginSecurityMap[(u.email || '').trim().toLowerCase()];
     return isRecordActivelyLocked(rec);
   }).length;
 
-  const flaggedSecurityUsersCount = usuarios.filter((u) => {
+  const flaggedSecurityUsersCount = usuariosSistema.filter((u) => {
     const rec = loginSecurityMap[(u.email || '').trim().toLowerCase()];
     return isRecordActivelyLocked(rec) || Boolean(rec && rec.failed_attempts > 0);
   }).length;
 
-  const filteredUsuarios = usuarios.filter((u) => {
+  const filteredUsuarios = usuariosSistema.filter((u) => {
     const matchesRole = roleFilter === 'todos' || u.role === roleFilter;
     if (!matchesRole) return false;
     if (onlyLockedFilter) {
@@ -2403,10 +2496,80 @@ NOTIFY pgrst, 'reload schema';`;
     );
   });
 
+  const socLockedUsersCount = usuariosSocorristas.filter((u) => {
+    const rec = loginSecurityMap[(u.email || '').trim().toLowerCase()];
+    return isRecordActivelyLocked(rec);
+  }).length;
+
+  const socFlaggedSecurityUsersCount = usuariosSocorristas.filter((u) => {
+    const rec = loginSecurityMap[(u.email || '').trim().toLowerCase()];
+    return isRecordActivelyLocked(rec) || Boolean(rec && rec.failed_attempts > 0);
+  }).length;
+
+  const filteredSocorristas = usuariosSocorristas.filter((u) => {
+    if (socRoleFilter !== 'todos' && u.role !== socRoleFilter) return false;
+    if (socSeccionalFilter !== 'todas') {
+      const secId = u.socorristas?.seccional_id ?? u.seccional_id;
+      if (String(secId || '') !== socSeccionalFilter) return false;
+    }
+    if (socOnlyLockedFilter) {
+      const rec = loginSecurityMap[(u.email || '').trim().toLowerCase()];
+      const isFlagged = isRecordActivelyLocked(rec) || Boolean(rec && rec.failed_attempts > 0);
+      if (!isFlagged) return false;
+    }
+    const q = socSearch.trim().toLowerCase();
+    if (!q) return true;
+    const display = getUserDisplayName(u).toLowerCase();
+    return (
+      display.includes(q) ||
+      (u.email || '').toLowerCase().includes(q) ||
+      (u.socorristas?.carnet || '').toLowerCase().includes(q) ||
+      (u.socorristas?.seccionales?.nombre || '').toLowerCase().includes(q) ||
+      (u.role || '').toLowerCase().includes(q)
+    );
+  });
+
   const pendingSolicitudesCount = solicitudes.filter(s => s.estado === 'pendiente').length;
+  const pendingCambiosPerfilCount = cambiosPerfil.filter((c) => c.estado === 'pendiente').length;
+  const pendingCambiosBySocId = cambiosPerfil.reduce<Record<number, number>>((acc, item) => {
+    if (item.estado === 'pendiente' && item.socorrista_id) {
+      acc[item.socorrista_id] = (acc[item.socorrista_id] || 0) + 1;
+    }
+    return acc;
+  }, {});
+
+  const handleSwitchAccountType = async (targetUser: any, nextType: 'sistema' | 'socorrista') => {
+    try {
+      const { error } = await supabase
+        .from('user_roles')
+        .update({ tipo_cuenta: nextType })
+        .eq('id', targetUser.id);
+      if (error) throw error;
+      setUsuarios((prev) =>
+        prev.map((u) => (u.id === targetUser.id ? { ...u, tipo_cuenta: nextType } : u))
+      );
+      await logActivity('Cambió tipo de cuenta de usuario', 'Acceso', targetUser.id, {
+        usuario: targetUser.email,
+        tipo_cuenta: nextType,
+      });
+      notifyStatus(
+        nextType === 'socorrista'
+          ? 'Usuario movido a la pestaña de Usuarios Socorristas.'
+          : 'Usuario movido a la pestaña de Usuarios del Sistema.',
+        'success'
+      );
+    } catch (err: any) {
+      notifyStatus(
+        err?.message || 'No se pudo cambiar el tipo de cuenta. Verifica que la Migración SQL 64 esté aplicada.',
+        'error'
+      );
+    }
+  };
 
   const permissionLabels: Record<string, string> = {
     ver_todas_seccionales: 'Ver y gestionar todas las seccionales (Nivel Nacional)',
+    view_mi_perfil: 'Ver y solicitar cambios en Mi Perfil de Socorrista',
+    aprobar_cambios_perfil_socorrista: 'Aprobar o rechazar cambios de perfil solicitados por socorristas',
     view_dashboard: 'Ver Panel Principal',
     view_socorristas: 'Ver listado de Socorristas',
     add_socorristas: 'Registrar nuevos Socorristas',
@@ -2478,6 +2641,8 @@ NOTIFY pgrst, 'reload schema';`;
       title: 'Socorristas y Ficha «Conoce a tu Socorrista»',
       keys: [
         'ver_todas_seccionales',
+        'view_mi_perfil',
+        'aprobar_cambios_perfil_socorrista',
         'view_socorristas',
         'add_socorristas',
         'edit_socorristas',
@@ -2706,14 +2871,24 @@ NOTIFY pgrst, 'reload schema';`;
           </p>
         </div>
 
-        {activeTab === 'usuarios' && (
+        {(activeTab === 'usuarios' || activeTab === 'socorristas') && (
           <button
             type="button"
-            onClick={() => setShowNewUserModal(true)}
+            onClick={() => {
+              if (activeTab === 'socorristas') {
+                setNewUserAccountType('socorrista');
+                setNewUserType('cruz_verde');
+                setNewUserRole('socorrista');
+              } else {
+                setNewUserAccountType('sistema');
+                setNewUserType(null);
+              }
+              setShowNewUserModal(true);
+            }}
             className="inline-flex items-center justify-center gap-1.5 px-4 py-2 bg-slate-900 hover:bg-black text-white text-xs font-semibold rounded-xl shadow-xs transition-colors cursor-pointer whitespace-nowrap shrink-0 self-start sm:self-auto"
           >
             <UserPlus className="h-3.5 w-3.5" />
-            <span>Nuevo Usuario</span>
+            <span>{activeTab === 'socorristas' ? 'Nuevo Socorrista' : 'Nuevo Usuario'}</span>
           </button>
         )}
       </div>
@@ -2739,7 +2914,7 @@ NOTIFY pgrst, 'reload schema';`;
       )}
 
       {/* Control Segmentado Estilo Apple iOS */}
-      <div className="bg-slate-200/70 p-1 rounded-2xl grid grid-cols-2 sm:grid-cols-4 gap-1 max-w-2xl">
+      <div className="bg-slate-200/70 p-1 rounded-2xl flex flex-wrap sm:inline-flex items-center gap-1">
         <button
           type="button"
           onClick={() => setActiveTab('usuarios')}
@@ -2749,7 +2924,38 @@ NOTIFY pgrst, 'reload schema';`;
               : 'text-slate-600 hover:text-slate-900'
           }`}
         >
-          Usuarios ({usuarios.length})
+          Usuarios ({usuariosSistema.length})
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('socorristas')}
+          className={`px-3.5 py-2 rounded-xl text-xs font-semibold transition-all inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 tabular-nums ${
+            activeTab === 'socorristas'
+              ? 'bg-white text-slate-900 shadow-xs'
+              : 'text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          <IdCard className="w-3.5 h-3.5" />
+          <span>Socorristas ({usuariosSocorristas.length})</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('cambios_perfil')}
+          className={`px-3.5 py-2 rounded-xl text-xs font-semibold transition-all inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 tabular-nums ${
+            activeTab === 'cambios_perfil'
+              ? 'bg-white text-slate-900 shadow-xs'
+              : 'text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          <UserCheck className="w-3.5 h-3.5" />
+          <span>Cambios Perfil</span>
+          {pendingCambiosPerfilCount > 0 && (
+            <span className="px-1.5 py-0.5 text-[10px] font-bold bg-amber-600 text-white rounded-full leading-none">
+              {pendingCambiosPerfilCount}
+            </span>
+          )}
         </button>
 
         <button
@@ -2827,7 +3033,7 @@ NOTIFY pgrst, 'reload schema';`;
         </div>
       )}
 
-      {/* TAB 1: USUARIOS */}
+      {/* TAB 1: USUARIOS DEL SISTEMA */}
       {activeTab === 'usuarios' && (
         <div className="bg-white rounded-2xl border border-slate-200/80 overflow-hidden">
           {/* Barra limpia de búsqueda y filtro */}
@@ -2850,9 +3056,10 @@ NOTIFY pgrst, 'reload schema';`;
                 aria-label="Filtrar por rol"
                 className="bg-slate-100/80 border border-transparent focus:bg-white focus:border-slate-300 rounded-xl px-3 py-1.5 text-xs font-medium text-slate-700 outline-none cursor-pointer tabular-nums"
               >
-                <option value="todos">Todos los roles ({usuarios.length})</option>
+                <option value="todos">Todos los roles ({usuariosSistema.length})</option>
                 {availableFilterRoles.map((r) => {
-                  const count = usuarios.filter((u) => u.role === r).length;
+                  const count = usuariosSistema.filter((u) => u.role === r).length;
+                  if (count === 0) return null;
                   return (
                     <option key={r} value={r}>
                       {r} ({count})
@@ -2901,7 +3108,7 @@ NOTIFY pgrst, 'reload schema';`;
             </div>
 
             <span className="text-xs text-slate-400 tabular-nums whitespace-nowrap shrink-0">
-              {filteredUsuarios.length} de {usuarios.length}
+              {filteredUsuarios.length} de {usuariosSistema.length}
             </span>
           </div>
 
@@ -3322,7 +3529,402 @@ NOTIFY pgrst, 'reload schema';`;
         </div>
       )}
 
-      {/* TAB 2: SOLICITUDES DE REGISTRO */}
+      {/* TAB 2: USUARIOS SOCORRISTAS (EXCLUSIVO POR CARNET) */}
+      {activeTab === 'socorristas' && (
+        <div className="bg-white rounded-2xl border border-slate-200/80 overflow-hidden">
+          <div className="px-4 sm:px-5 py-3.5 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div className="flex flex-wrap items-center gap-2 flex-1">
+              <div className="relative flex-1 min-w-[210px] max-w-sm">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
+                <input
+                  type="text"
+                  value={socSearch}
+                  onChange={(e) => setSocSearch(e.target.value)}
+                  placeholder="Buscar socorrista por carnet, nombre o correo..."
+                  className="w-full pl-8 pr-3 py-1.5 text-xs bg-slate-100/80 border border-transparent focus:bg-white focus:border-slate-300 rounded-xl outline-none transition-colors"
+                />
+              </div>
+
+              <select
+                value={socSeccionalFilter}
+                onChange={(e) => setSocSeccionalFilter(e.target.value)}
+                aria-label="Filtrar por seccional"
+                className="bg-slate-100/80 border border-transparent focus:bg-white focus:border-slate-300 rounded-xl px-3 py-1.5 text-xs font-medium text-slate-700 outline-none cursor-pointer"
+              >
+                <option value="todas">Todas las seccionales</option>
+                {seccionales.map((s) => (
+                  <option key={s.id} value={String(s.id)}>
+                    {s.nombre}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                value={socRoleFilter}
+                onChange={(e) => setSocRoleFilter(e.target.value)}
+                aria-label="Filtrar por nivel de acceso"
+                className="bg-slate-100/80 border border-transparent focus:bg-white focus:border-slate-300 rounded-xl px-3 py-1.5 text-xs font-medium text-slate-700 outline-none cursor-pointer tabular-nums"
+              >
+                <option value="todos">Todos los niveles ({usuariosSocorristas.length})</option>
+                {availableFilterRoles.map((r) => {
+                  const count = usuariosSocorristas.filter((u) => u.role === r).length;
+                  if (count === 0) return null;
+                  return (
+                    <option key={r} value={r}>
+                      {r} ({count})
+                    </option>
+                  );
+                })}
+              </select>
+
+              <button
+                type="button"
+                onClick={() => setSocOnlyLockedFilter((prev) => !prev)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 tabular-nums border ${
+                  socOnlyLockedFilter
+                    ? 'bg-rose-600 text-white border-rose-600 shadow-2xs'
+                    : socLockedUsersCount > 0
+                    ? 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100'
+                    : socFlaggedSecurityUsersCount > 0
+                    ? 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100'
+                    : 'bg-slate-100/80 text-slate-600 border-transparent hover:bg-slate-200/70'
+                }`}
+              >
+                <Lock className="w-3.5 h-3.5" />
+                <span>
+                  {socLockedUsersCount > 0
+                    ? `Bloqueados (${socLockedUsersCount})`
+                    : socFlaggedSecurityUsersCount > 0
+                    ? `Intentos (${socFlaggedSecurityUsersCount})`
+                    : 'Bloqueos (0)'}
+                </span>
+              </button>
+
+              {(socRoleFilter !== 'todos' || socSeccionalFilter !== 'todas' || socSearch.trim() !== '' || socOnlyLockedFilter) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSocRoleFilter('todos');
+                    setSocSeccionalFilter('todas');
+                    setSocSearch('');
+                    setSocOnlyLockedFilter(false);
+                  }}
+                  className="px-2.5 py-1.5 text-xs font-medium text-slate-500 hover:text-slate-900 cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  Limpiar
+                </button>
+              )}
+            </div>
+
+            <span className="text-xs text-slate-400 tabular-nums whitespace-nowrap shrink-0">
+              {filteredSocorristas.length} de {usuariosSocorristas.length}
+            </span>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="min-w-full divide-y divide-slate-100 text-left">
+              <thead className="bg-slate-50/70 text-[11px] font-semibold text-slate-500">
+                <tr>
+                  <th className="px-5 py-3">Socorrista y Carnet</th>
+                  <th className="px-4 py-3">Seccional</th>
+                  <th className="px-4 py-3">Nivel de Acceso</th>
+                  <th className="px-4 py-3">Estado</th>
+                  <th className="px-4 py-3">Intentos / Bloqueo</th>
+                  <th className="px-5 py-3 text-right">Acciones</th>
+                </tr>
+              </thead>
+              <tbody className="bg-white divide-y divide-slate-100 text-xs">
+                {filteredSocorristas.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="px-5 py-12 text-center text-slate-400">
+                      {usuariosSocorristas.length === 0
+                        ? 'Aún no hay cuentas personales de socorristas registradas. Los socorristas aprobados desde Solicitudes o creados con carnet aparecerán aquí.'
+                        : 'No se encontraron socorristas con ese criterio de búsqueda.'}
+                    </td>
+                  </tr>
+                ) : (
+                  filteredSocorristas.map((user) => {
+                    const isInactive =
+                      user.role === 'inactivo' ||
+                      user.activo === false ||
+                      user.estado === 'inactivo' ||
+                      inactiveUserIds.includes(user.id);
+                    const isPending = user.role === 'pendiente' || user.estado === 'pendiente';
+                    const displayName = getUserDisplayName(user);
+                    const scopeInfo = getUserScopeSummary(user);
+                    const secRecord = loginSecurityMap[(user.email || '').trim().toLowerCase()];
+                    const isLoginLocked = isRecordActivelyLocked(secRecord);
+                    const failedAttemptsCount = secRecord?.failed_attempts || 0;
+                    const pendingChangesForSoc = user.socorrista_id
+                      ? pendingCambiosBySocId[Number(user.socorrista_id)] || 0
+                      : 0;
+                    const initials =
+                      displayName
+                        .split(' ')
+                        .filter(Boolean)
+                        .slice(0, 2)
+                        .map((p: string) => p[0]?.toUpperCase())
+                        .join('') || 'S';
+
+                    return (
+                      <tr
+                        key={user.id}
+                        className={`transition-colors ${
+                          isInactive ? 'bg-slate-50/70 opacity-75' : 'hover:bg-slate-50/60'
+                        }`}
+                      >
+                        {/* 1. Socorrista y Carnet */}
+                        <td className="px-5 py-3.5">
+                          <div className="flex items-center gap-3 min-w-[230px]">
+                            {user.socorristas?.foto_url ? (
+                              <img
+                                src={user.socorristas.foto_url}
+                                alt={displayName}
+                                referrerPolicy="no-referrer"
+                                className="w-9 h-9 rounded-xl object-cover border border-slate-200 shrink-0"
+                              />
+                            ) : (
+                              <div className="w-9 h-9 rounded-xl bg-emerald-50 border border-emerald-200/70 text-emerald-800 font-semibold text-xs flex items-center justify-center shrink-0">
+                                {initials}
+                              </div>
+                            )}
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5">
+                                <span className="font-semibold text-slate-900 truncate">
+                                  {displayName}
+                                </span>
+                                {pendingChangesForSoc > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setActiveTab('cambios_perfil')}
+                                    className="text-[11px] font-semibold text-amber-700 hover:underline cursor-pointer shrink-0"
+                                    title="Tiene cambios de perfil pendientes de aprobación"
+                                  >
+                                    · {pendingChangesForSoc} cambio pendiente
+                                  </button>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-1.5 text-[11px] text-slate-500 mt-0.5">
+                                <span className="font-mono font-semibold text-emerald-700 tabular-nums">
+                                  {user.socorristas?.carnet || 'Sin carnet'}
+                                </span>
+                                <span aria-hidden="true">·</span>
+                                <span className="truncate">{user.email}</span>
+                              </div>
+                            </div>
+                          </div>
+                        </td>
+
+                        {/* 2. Seccional y cargo */}
+                        <td className="px-4 py-3.5 whitespace-nowrap">
+                          <div className="text-xs font-medium text-slate-800">
+                            {user.socorristas?.seccionales?.nombre || 'Sin seccional'}
+                          </div>
+                          <div className="text-[11px] text-slate-400 mt-0.5">
+                            {user.socorristas?.cargo_institucional || 'Socorrista'}
+                          </div>
+                        </td>
+
+                        {/* 3. Nivel de acceso y permisos */}
+                        <td className="px-4 py-3.5 whitespace-nowrap">
+                          <div className="space-y-1">
+                            <select
+                              value={user.role}
+                              onChange={(e) => handleRoleChange(user.id, e.target.value)}
+                              className="px-2.5 py-1 text-xs border border-slate-200 rounded-lg bg-slate-50/70 hover:bg-white focus:bg-white outline-none font-medium text-slate-800 cursor-pointer"
+                            >
+                              {roles?.map((r) => (
+                                <option key={r} value={r}>
+                                  {r}
+                                </option>
+                              ))}
+                              {!roles?.includes('socorrista') && (
+                                <option value="socorrista">socorrista</option>
+                              )}
+                              {!roles?.includes('inactivo') && (
+                                <option value="inactivo">inactivo</option>
+                              )}
+                              {!roles?.includes('pendiente') && (
+                                <option value="pendiente">pendiente</option>
+                              )}
+                            </select>
+                            <button
+                              type="button"
+                              onClick={() => setSelectedUserForPermisos(user)}
+                              className="block text-[11px] text-slate-500 hover:text-emerald-700 cursor-pointer"
+                            >
+                              {scopeInfo.primary} · <span className="underline">Configurar accesos</span>
+                            </button>
+                          </div>
+                        </td>
+
+                        {/* 4. Estado */}
+                        <td className="px-4 py-3.5 whitespace-nowrap">
+                          <div className="flex items-center gap-2.5">
+                            <button
+                              type="button"
+                              role="switch"
+                              aria-checked={!isInactive}
+                              onClick={() => handleToggleUserActive(user)}
+                              title={isInactive ? 'Activar cuenta' : 'Desactivar cuenta'}
+                              className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-150 ${
+                                isInactive
+                                  ? 'bg-slate-200'
+                                  : isPending
+                                  ? 'bg-amber-500'
+                                  : 'bg-emerald-500'
+                              }`}
+                            >
+                              <span
+                                className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform duration-150 ${
+                                  isInactive ? 'translate-x-0' : 'translate-x-4'
+                                }`}
+                              />
+                            </button>
+                            <span
+                              className={`text-xs font-medium ${
+                                isInactive
+                                  ? 'text-slate-400'
+                                  : isPending
+                                  ? 'text-amber-700'
+                                  : 'text-slate-700'
+                              }`}
+                            >
+                              {isInactive ? 'Inactivo' : isPending ? 'Pendiente' : 'Activo'}
+                            </span>
+                          </div>
+                        </td>
+
+                        {/* 5. Intentos / Bloqueo */}
+                        <td className="px-4 py-3.5 whitespace-nowrap">
+                          {(() => {
+                            const fallbackRecord: LoginSecurityRecord = secRecord || {
+                              email: user.email || '',
+                              failed_attempts: 0,
+                              is_locked: false,
+                              attempts: [],
+                            };
+                            if (isLoginLocked) {
+                              return (
+                                <button
+                                  type="button"
+                                  onClick={() => setSelectedSecurityUser({ user, record: fallbackRecord })}
+                                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 border border-rose-200 text-[11px] font-semibold text-rose-700 cursor-pointer tabular-nums"
+                                >
+                                  <Lock className="w-3 h-3 shrink-0" />
+                                  <span>Bloqueado · {failedAttemptsCount} int.</span>
+                                </button>
+                              );
+                            }
+                            if (failedAttemptsCount > 0) {
+                              return (
+                                <button
+                                  type="button"
+                                  onClick={() => setSelectedSecurityUser({ user, record: fallbackRecord })}
+                                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-200 text-[11px] font-semibold text-amber-800 cursor-pointer tabular-nums"
+                                >
+                                  <AlertTriangle className="w-3 h-3 shrink-0" />
+                                  <span>{failedAttemptsCount} int.</span>
+                                </button>
+                              );
+                            }
+                            return (
+                              <button
+                                type="button"
+                                onClick={() => setSelectedSecurityUser({ user, record: fallbackRecord })}
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-50 hover:bg-slate-100 border border-slate-200/80 text-[11px] font-medium text-slate-600 cursor-pointer"
+                              >
+                                <Shield className="w-3 h-3 text-emerald-600 shrink-0" />
+                                <span>Sin bloqueos</span>
+                              </button>
+                            );
+                          })()}
+                        </td>
+
+                        {/* 6. Acciones */}
+                        <td className="px-5 py-3.5 whitespace-nowrap text-right">
+                          <div className="inline-flex items-center justify-end gap-1.5">
+                            {isLoginLocked && secRecord && (
+                              <button
+                                type="button"
+                                onClick={() => setSelectedSecurityUser({ user, record: secRecord })}
+                                className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+                              >
+                                <Unlock className="h-3.5 w-3.5" />
+                                <span>Levantar</span>
+                              </button>
+                            )}
+
+                            {user.socorrista_id && (
+                              <Link
+                                to={`/socorristas/${user.socorrista_id}`}
+                                className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-slate-700 hover:bg-slate-100 inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0"
+                                title="Ver expediente completo del socorrista"
+                              >
+                                <Eye className="h-3.5 w-3.5 text-slate-500" />
+                                <span>Ficha</span>
+                              </Link>
+                            )}
+
+                            <button
+                              type="button"
+                              onClick={() => setSelectedUserForPermisos(user)}
+                              className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200/80 inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                            >
+                              <Sliders className="h-3.5 w-3.5 text-slate-600" />
+                              <span>Accesos</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => setSelectedUserForReset(user)}
+                              className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-slate-700 hover:bg-slate-100 inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                              title="Restablecer contraseña"
+                            >
+                              <KeyRound className="h-3.5 w-3.5 text-slate-500" />
+                              <span>Clave</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => handleSwitchAccountType(user, 'sistema')}
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-800 hover:bg-slate-100 transition-colors cursor-pointer shrink-0"
+                              title="Mover a Usuarios del Sistema"
+                            >
+                              <ArrowLeftRight className="h-3.5 w-3.5" />
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteUser(user.id)}
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer shrink-0"
+                              title="Eliminar usuario"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 3: CAMBIOS DE PERFIL SOLICITADOS POR SOCORRISTAS */}
+      {activeTab === 'cambios_perfil' && (
+        <CambiosPerfilTab
+          cambios={cambiosPerfil}
+          tableMissing={cambiosPerfilTableMissing}
+          onRefresh={fetchData}
+          onNotify={notifyStatus}
+        />
+      )}
+
+      {/* TAB 4: SOLICITUDES DE REGISTRO */}
       {activeTab === 'solicitudes' && (
         <div className="bg-white rounded-2xl border border-slate-200/80 p-5 sm:p-6">
           <SolicitudesRegistroTab

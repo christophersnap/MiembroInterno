@@ -1,25 +1,55 @@
-import React, { useState, useEffect } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
-import { Shield, Mail, Lock, User, Phone, MapPin, Building2, CheckCircle2, Clock, AlertCircle, ArrowLeft, Eye, EyeOff } from 'lucide-react';
+import React, { useState } from 'react';
+import { Link } from 'react-router-dom';
+import {
+  Shield,
+  Mail,
+  Lock,
+  User,
+  Phone,
+  CheckCircle2,
+  Clock,
+  AlertCircle,
+  ArrowLeft,
+  Eye,
+  EyeOff,
+  IdCard,
+  Calendar,
+  KeyRound,
+  ArrowRight,
+  RotateCcw,
+} from 'lucide-react';
 import { createClient } from '@supabase/supabase-js';
 import { supabase } from '../lib/supabase';
 import { useSettings } from '../contexts/SettingsContext';
 import { getApiUrl } from '../lib/api';
 import { getElSalvadorIsoTimestamp } from '../utils/dateUtils';
+import { normalizeCarnetInput } from '../utils/socorristaPerfilCambios';
 
-interface SeccionalOption {
-  id: number;
-  nombre: string;
+interface VerifiedCarnetInfo {
+  socorrista_id: number;
+  carnet: string;
+  iniciales: string;
+  seccional_id: number | null;
+  seccional_nombre: string;
+  tiene_dui: boolean;
+  estado_socorrista: string;
 }
 
 export default function Registro() {
-  const navigate = useNavigate();
   const { logos } = useSettings();
 
-  // Form state - Nombres y Apellidos
+  // Paso 1: Verificación por carnet + fecha de nacimiento + últimos 4 dígitos del DUI (si tiene)
+  const [step, setStep] = useState<1 | 2>(1);
+  const [carnet, setCarnet] = useState('');
+  const [fechaNacimiento, setFechaNacimiento] = useState('');
+  const [duiUltimos4, setDuiUltimos4] = useState('');
+  const [duiRequiredHint, setDuiRequiredHint] = useState(false);
+  const [verifying, setVerifying] = useState(false);
+  const [verifiedInfo, setVerifiedInfo] = useState<VerifiedCarnetInfo | null>(null);
+
+  // Paso 2: Datos de la cuenta
   const [primerNombre, setPrimerNombre] = useState('');
   const [segundoNombre, setSegundoNombre] = useState('');
-  const [tercerNombre, setTercerNombre] = useState('');
   const [primerApellido, setPrimerApellido] = useState('');
   const [segundoApellido, setSegundoApellido] = useState('');
   const [nombreCompletoRegistrado, setNombreCompletoRegistrado] = useState('');
@@ -29,83 +59,27 @@ export default function Registro() {
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [telefono, setTelefono] = useState('');
-  const [seccionalId, setSeccionalId] = useState<number | ''>('');
-  // Tipo de vínculo fijado a 'socorrista' por defecto sin mostrarse en el formulario
-  const tipoUsuario = 'socorrista';
-  const [carnet, setCarnet] = useState('');
   const [motivo, setMotivo] = useState('');
 
-  // Máscara que solo acepte letras y espacios y convierte a MAYÚSCULAS automáticamente
-  const soloTexto = (val: string) => {
-    return val.replace(/[^a-zA-ZáéíóúÁÉÍÓÚñÑüÜ\s]/g, '').toUpperCase();
-  };
-
-  // Auxiliary state
-  const [seccionales, setSeccionales] = useState<SeccionalOption[]>([]);
-  const [loadingSeccionales, setLoadingSeccionales] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [registroExitoso, setRegistroExitoso] = useState(false);
 
-  // Cargar seccionales desde la base de datos
-  useEffect(() => {
-    const fetchSeccionales = async () => {
-      try {
-        const { data, error } = await supabase
-          .from('seccionales')
-          .select('id, nombre')
-          .order('nombre');
+  const soloTexto = (val: string) =>
+    val.replace(/[^a-zA-ZáéíóúÁÉÍÓÚñÑüÜ\s]/g, '').toUpperCase();
 
-        if (!error && data && data.length > 0) {
-          setSeccionales(data);
-          setSeccionalId(data[0].id);
-        } else {
-          // Lista de respaldo institucional de Cruz Verde Salvadoreña
-          const defaultSecs = [
-            { id: 1, nombre: 'Aguilares' },
-            { id: 2, nombre: 'Antiguo Cuscatlán' },
-            { id: 3, nombre: 'Apopa' },
-            { id: 4, nombre: 'Chalatenango' },
-            { id: 5, nombre: 'Cojutepeque' },
-            { id: 6, nombre: 'El Congo' },
-            { id: 7, nombre: 'Ilopango' },
-            { id: 8, nombre: 'La Libertad' },
-            { id: 9, nombre: 'Mejicanos' },
-            { id: 10, nombre: 'San Martín' },
-            { id: 11, nombre: 'San Salvador (Sede Central)' },
-            { id: 12, nombre: 'Santa Ana' },
-            { id: 13, nombre: 'Santa Tecla' },
-            { id: 14, nombre: 'Sensuntepeque' },
-            { id: 15, nombre: 'Soyapango' },
-            { id: 16, nombre: 'Usulután' },
-            { id: 17, nombre: 'Zacatecoluca' }
-          ];
-          setSeccionales(defaultSecs);
-          setSeccionalId(defaultSecs[0].id);
-        }
-      } catch (err) {
-        console.error('Error cargando seccionales:', err);
-      } finally {
-        setLoadingSeccionales(false);
-      }
-    };
-
-    fetchSeccionales();
-  }, []);
-
-  // Formatear carnet si lo ingresa
   const handleCarnetChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    let val = e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '');
-    if (val.startsWith('CVS')) {
-      val = val.substring(3);
-    }
-    let formatted = 'CVS';
-    if (val.length > 0) formatted += '-' + val.substring(0, 4);
-    if (val.length > 4) formatted += '-' + val.substring(4, 6);
-    setCarnet(formatted);
+    setCarnet(normalizeCarnetInput(e.target.value));
+    setError(null);
+    setDuiRequiredHint(false);
   };
 
-  // Teléfono con máscara 0000-0000 (solo números, 8 dígitos formato 0000-0000)
+  const handleDui4Change = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const raw = e.target.value.replace(/\D/g, '').slice(0, 4);
+    setDuiUltimos4(raw);
+    setError(null);
+  };
+
   const handleTelefonoChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const raw = e.target.value.replace(/\D/g, '').slice(0, 8);
     if (raw.length <= 4) {
@@ -115,11 +89,110 @@ export default function Registro() {
     }
   };
 
+  const handleVerifyCarnet = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setDuiRequiredHint(false);
+
+    const cleanCarnet = normalizeCarnetInput(carnet);
+    if (!cleanCarnet || cleanCarnet === 'CVS') {
+      setError('Ingresa tu número de carnet institucional (ej. CVS-0001-24).');
+      return;
+    }
+    if (!fechaNacimiento) {
+      setError('Ingresa tu fecha de nacimiento para verificar tu identidad.');
+      return;
+    }
+    if (duiUltimos4.trim() !== '' && duiUltimos4.trim().length !== 4) {
+      setError('Si ingresas los últimos dígitos de tu DUI, deben ser exactamente 4 números.');
+      return;
+    }
+
+    setVerifying(true);
+    try {
+      const { data, error: rpcErr } = await supabase.rpc('validar_carnet_para_registro', {
+        p_carnet: cleanCarnet,
+        p_fecha_nacimiento: fechaNacimiento,
+        p_dui_ultimos4: duiUltimos4.trim() || null,
+      });
+
+      if (rpcErr) {
+        const msg = String(rpcErr.message || '').toLowerCase();
+        if (msg.includes('could not find the function') || msg.includes('does not exist') || rpcErr.code === 'PGRST202') {
+          throw new Error(
+            'El servicio de verificación por carnet aún no está activado en la base de datos. Solicita al administrador ejecutar la Migración SQL 64.'
+          );
+        }
+        throw rpcErr;
+      }
+
+      if (!data?.ok) {
+        if (data?.code === 'DUI_REQUERIDO') {
+          setDuiRequiredHint(true);
+        }
+        setError(data?.error || 'No se pudo validar tu número de carnet.');
+        return;
+      }
+
+      setVerifiedInfo({
+        socorrista_id: Number(data.socorrista_id),
+        carnet: String(data.carnet || cleanCarnet),
+        iniciales: String(data.iniciales || ''),
+        seccional_id: data.seccional_id ? Number(data.seccional_id) : null,
+        seccional_nombre: String(data.seccional_nombre || 'Cruz Verde Salvadoreña'),
+        tiene_dui: Boolean(data.tiene_dui),
+        estado_socorrista: String(data.estado_socorrista || 'Activo'),
+      });
+      setCarnet(String(data.carnet || cleanCarnet));
+      setStep(2);
+    } catch (err: any) {
+      setError(err?.message || 'Ocurrió un error verificando tu carnet. Intenta nuevamente.');
+    } finally {
+      setVerifying(false);
+    }
+  };
+
+  const guardarEnRespaldo = async (solicitud: any) => {
+    try {
+      const { data: configRows } = await supabase
+        .from('configuracion')
+        .select('*')
+        .eq('clave', 'solicitudes_registro_store')
+        .maybeSingle();
+
+      let listaExistente: any[] = [];
+      if (configRows?.valor) {
+        try {
+          listaExistente = JSON.parse(configRows.valor);
+        } catch {
+          listaExistente = [];
+        }
+      }
+
+      listaExistente = listaExistente.filter(
+        (s) => s.email !== solicitud.email && s.carnet !== solicitud.carnet
+      );
+      listaExistente.unshift(solicitud);
+
+      await supabase.from('configuracion').upsert({
+        clave: 'solicitudes_registro_store',
+        valor: JSON.stringify(listaExistente),
+      });
+    } catch (fallbackError) {
+      console.error('Error guardando en respaldo de configuracion:', fallbackError);
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
 
-    // Validaciones de Nombres y Apellidos
+    if (!verifiedInfo) {
+      setStep(1);
+      setError('Primero debes verificar tu número de carnet.');
+      return;
+    }
+
     if (!primerNombre.trim()) {
       setError('Por favor, ingresa tu primer nombre.');
       return;
@@ -132,10 +205,11 @@ export default function Registro() {
     const nombreCompleto = [
       primerNombre.trim(),
       segundoNombre.trim(),
-      tercerNombre.trim(),
       primerApellido.trim(),
-      segundoApellido.trim()
-    ].filter(Boolean).join(' ');
+      segundoApellido.trim(),
+    ]
+      .filter(Boolean)
+      .join(' ');
 
     if (!email.trim() || !email.includes('@')) {
       setError('Por favor, ingresa un correo electrónico válido.');
@@ -151,7 +225,7 @@ export default function Registro() {
     }
     const telefonoDigitos = telefono.replace(/\D/g, '');
     if (telefonoDigitos.length !== 8) {
-      setError('Por favor, ingresa un número de teléfono de 8 dígitos con formato 0000-0000.');
+      setError('Ingresa un número de teléfono de 8 dígitos con formato 0000-0000.');
       return;
     }
 
@@ -159,7 +233,6 @@ export default function Registro() {
 
     try {
       // 1. Crear el usuario en Supabase Auth mediante cliente secundario aislado
-      // Esto evita que cierre o altere la sesión actual del navegador
       const secondarySupabase = createClient(
         import.meta.env.VITE_SUPABASE_URL || '',
         import.meta.env.VITE_SUPABASE_ANON_KEY || '',
@@ -173,80 +246,106 @@ export default function Registro() {
       );
 
       const { data: authData, error: authError } = await secondarySupabase.auth.signUp({
-        email: email.trim(),
-        password: password,
+        email: email.trim().toLowerCase(),
+        password,
         options: {
           data: {
             nombre_completo: nombreCompleto,
             primer_nombre: primerNombre.trim(),
             segundo_nombre: segundoNombre.trim() || null,
-            tercer_nombre: tercerNombre.trim() || null,
             primer_apellido: primerApellido.trim(),
             segundo_apellido: segundoApellido.trim() || null,
             telefono: telefono.trim(),
-            seccional_id: seccionalId,
-            carnet: carnet.trim() || null,
-            tipo_usuario: 'socorrista'
-          }
-        }
+            seccional_id: verifiedInfo.seccional_id,
+            socorrista_id: verifiedInfo.socorrista_id,
+            carnet: verifiedInfo.carnet,
+            tipo_usuario: 'socorrista',
+            tipo_cuenta: 'socorrista',
+          },
+        },
       });
 
       let newUserId: string | undefined = authData.user?.id;
       if (authError) {
         const msg = String(authError.message || '');
         if (msg.includes('already registered') || msg.includes('User already registered')) {
-          throw new Error('Este correo electrónico ya se encuentra registrado en el sistema. Puedes intentar iniciar sesión o recuperar tu contraseña.');
+          throw new Error(
+            'Este correo electrónico ya se encuentra registrado en el sistema. Puedes iniciar sesión o recuperar tu contraseña.'
+          );
         }
-        // Si Supabase Auth alcanzó su límite gratuito de correos (2/hora), guardamos igualmente la solicitud pendiente
-        // para que el administrador la apruebe y cree/notifique la cuenta vía notificaciones@cruzverdesv.org
         if (msg.toLowerCase().includes('rate limit')) {
-          console.warn('Supabase signUp rate limit alcanzado; registrando solicitud pendiente para aprobación administrativa.');
           newUserId = undefined;
         } else {
           throw authError;
         }
       }
 
-      // 2. Insertar rol inicial en user_roles en estado PENDIENTE / INACTIVO
+      // 2. Insertar rol inicial PENDIENTE vinculado al socorrista y marcado como cuenta socorrista
       if (newUserId) {
         try {
-          const { error: roleErr } = await supabase
-            .from('user_roles')
-            .upsert({
+          const { error: roleErr } = await supabase.from('user_roles').upsert({
+            id: newUserId,
+            role: 'pendiente',
+            tipo_cuenta: 'socorrista',
+            socorrista_id: verifiedInfo.socorrista_id,
+            nombre_completo: nombreCompleto,
+            nombre_usuario: nombreCompleto,
+            telefono: telefono.trim(),
+            seccional_id: verifiedInfo.seccional_id,
+            activo: false,
+            estado: 'pendiente',
+            requires_password_reset: false,
+          });
+          if (roleErr) {
+            await supabase.from('user_roles').upsert({
               id: newUserId,
               role: 'pendiente',
-              requires_password_reset: false
+              socorrista_id: verifiedInfo.socorrista_id,
+              requires_password_reset: false,
             });
-          if (roleErr) console.warn('Aviso al insertar en user_roles:', roleErr);
+          }
         } catch (rErr) {
           console.warn('Error no crítico asignando rol inicial:', rErr);
         }
       }
 
-      // 3. Registrar la solicitud en solicitudes_registro (con fallback resiliente)
-      const selectedSeccionalNombre = seccionales.find(s => s.id === Number(seccionalId))?.nombre || '';
+      // 3. Registrar la solicitud de cuenta con el vínculo verificado del socorrista
+      const validacionPayload = {
+        verificado_en_registro: true,
+        fecha_verificacion: getElSalvadorIsoTimestamp(),
+        socorrista_id: verifiedInfo.socorrista_id,
+        carnet: verifiedInfo.carnet,
+        tiene_dui: verifiedInfo.tiene_dui,
+        dui_validado: verifiedInfo.tiene_dui,
+        fecha_nacimiento_validada: true,
+        seccional_oficial: verifiedInfo.seccional_nombre,
+        estado_socorrista: verifiedInfo.estado_socorrista,
+      };
 
-      const nuevaSolicitud = {
+      const nuevaSolicitud: Record<string, any> = {
         id: crypto.randomUUID ? crypto.randomUUID() : `sol-${Date.now()}`,
         auth_user_id: newUserId || null,
+        socorrista_id: verifiedInfo.socorrista_id,
         nombre_completo: nombreCompleto,
         email: email.trim().toLowerCase(),
         telefono: telefono.trim(),
-        seccional_id: seccionalId ? Number(seccionalId) : null,
-        seccional_nombre: selectedSeccionalNombre,
-        carnet: carnet.trim() || null,
+        seccional_id: verifiedInfo.seccional_id,
+        seccional_nombre: verifiedInfo.seccional_nombre,
+        carnet: verifiedInfo.carnet,
         tipo_usuario: 'socorrista',
-        motivo: motivo.trim() || 'Solicitud de acceso al sistema institucional',
+        motivo: motivo.trim() || 'Registro de portal personal de socorrista',
         estado: 'pendiente',
-        fecha_solicitud: getElSalvadorIsoTimestamp()
+        fecha_solicitud: getElSalvadorIsoTimestamp(),
+        fecha_nacimiento_verificada: fechaNacimiento,
+        dui_ultimos4_verificado: verifiedInfo.tiene_dui ? duiUltimos4.trim() : null,
+        validacion_carnet: validacionPayload,
       };
 
-      // 3. Registrar la solicitud en la API backend y en Supabase (Garantía absoluta)
       try {
         await fetch(getApiUrl('/api/solicitudes-registro'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(nuevaSolicitud)
+          body: JSON.stringify(nuevaSolicitud),
         });
       } catch (apiErr) {
         console.warn('Aviso guardando solicitud en backend:', apiErr);
@@ -258,472 +357,476 @@ export default function Registro() {
           .insert([nuevaSolicitud]);
 
         if (tableError) {
-          console.warn('Tabla solicitudes_registro no disponible directamente, guardando en respaldo:', tableError);
-          await guardarEnRespaldo(nuevaSolicitud);
+          // Fallback si aún no existen las columnas nuevas de migración 64 en solicitudes_registro
+          const {
+            socorrista_id: _s,
+            fecha_nacimiento_verificada: _f,
+            dui_ultimos4_verificado: _d,
+            validacion_carnet: _v,
+            ...legacySolicitud
+          } = nuevaSolicitud;
+          const { error: legacyErr } = await supabase
+            .from('solicitudes_registro')
+            .insert([legacySolicitud]);
+          if (legacyErr) {
+            await guardarEnRespaldo(nuevaSolicitud);
+          }
         }
-      } catch (dbErr) {
-        console.warn('Fallback de solicitudes activado:', dbErr);
+      } catch {
         await guardarEnRespaldo(nuevaSolicitud);
       }
 
-      // 4. Mostrar pantalla de éxito con el mensaje exacto solicitado
       setNombreCompletoRegistrado(nombreCompleto);
       setRegistroExitoso(true);
-
     } catch (err: any) {
       console.error('Error registrando cuenta:', err);
-      setError(err.message || 'Ocurrió un error al procesar tu solicitud. Por favor intenta de nuevo.');
+      setError(
+        err?.message || 'Ocurrió un error al procesar tu solicitud. Por favor intenta de nuevo.'
+      );
     } finally {
       setSubmitting(false);
     }
   };
 
-  // Guardado de respaldo si la tabla de Supabase aún no ha sido migrada con SQL
-  const guardarEnRespaldo = async (solicitud: any) => {
-    try {
-      // Intentar leer lista existente de respaldo
-      const { data: configRows } = await supabase
-        .from('configuracion')
-        .select('*')
-        .eq('clave', 'solicitudes_registro_store')
-        .single();
-
-      let listaExistente: any[] = [];
-      if (configRows && configRows.valor) {
-        try {
-          listaExistente = JSON.parse(configRows.valor);
-        } catch (e) {
-          listaExistente = [];
-        }
-      }
-
-      // Agregar nueva solicitud evitando duplicados por correo
-      listaExistente = listaExistente.filter(s => s.email !== solicitud.email);
-      listaExistente.unshift(solicitud);
-
-      await supabase
-        .from('configuracion')
-        .upsert({
-          clave: 'solicitudes_registro_store',
-          valor: JSON.stringify(listaExistente)
-        });
-    } catch (fallbackError) {
-      console.error('Error guardando en respaldo de configuracion:', fallbackError);
-    }
-  };
-
-  // Pantalla de Confirmación de Solicitud Pendiente
   if (registroExitoso) {
     return (
-      <div className="min-h-screen bg-linear-to-b from-gray-50 to-gray-100 flex flex-col justify-center py-12 px-4 sm:px-6 lg:px-8">
+      <div className="min-h-screen bg-slate-50 flex flex-col justify-center py-12 px-4 sm:px-6 lg:px-8">
         <div className="sm:mx-auto sm:w-full sm:max-w-lg">
-          <div className="bg-white py-10 px-6 sm:px-10 shadow-xl rounded-2xl border border-gray-200 text-center">
-            
-            {/* Icono de Reloj y Estado Pendiente */}
-            <div className="mx-auto flex items-center justify-center h-20 w-20 rounded-full bg-amber-50 border-4 border-amber-200 mb-6 shadow-xs">
-              <Clock className="h-10 w-10 text-amber-600 animate-pulse" />
+          <div className="bg-white py-9 px-6 sm:px-9 rounded-2xl border border-slate-200/90 shadow-xs text-center">
+            <div className="mx-auto flex items-center justify-center h-16 w-16 rounded-2xl bg-amber-50 border border-amber-200 mb-5">
+              <Clock className="h-8 w-8 text-amber-600" />
             </div>
 
-            <div className="inline-flex items-center px-3 py-1 rounded-full text-xs font-bold bg-amber-100 text-amber-800 uppercase tracking-wider mb-4">
-              Estado: Pendiente de Aprobación
-            </div>
-
-            <h2 className="text-2xl sm:text-3xl font-extrabold text-gray-900 mb-4">
+            <p className="text-xs font-semibold text-amber-700 mb-1.5">
+              Estado · Pendiente de aprobación administrativa
+            </p>
+            <h2 className="text-2xl font-bold tracking-tight text-slate-900">
               Solicitud de Registro Enviada
             </h2>
 
-            {/* MENSAJE OBLIGATORIO SOLICITADO */}
-            <div className="bg-amber-50/80 border-l-4 border-amber-500 p-5 rounded-r-xl text-left my-6 shadow-2xs">
-              <div className="flex items-start">
-                <AlertCircle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5 mr-3" />
-                <p className="text-base font-bold text-amber-900 leading-snug">
+            <div className="mt-5 rounded-xl bg-amber-50/70 border border-amber-200/90 p-4 text-left">
+              <div className="flex items-start gap-2.5">
+                <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <p className="text-sm font-medium text-amber-950 leading-snug">
                   Su usuario está pendiente de que sea aceptado en el sistema, mientras tanto no podrá ingresar.
                 </p>
               </div>
             </div>
 
-            <div className="space-y-3 text-sm text-gray-600 mb-8 text-left bg-gray-50 p-4 rounded-xl border border-gray-200/80">
-              <div className="flex justify-between border-b border-gray-200 pb-2">
-                <span className="text-gray-500 font-medium">Solicitante:</span>
-                <span className="font-semibold text-gray-900">{nombreCompletoRegistrado}</span>
-              </div>
-              <div className="flex justify-between border-b border-gray-200 pb-2">
-                <span className="text-gray-500 font-medium">Correo registrado:</span>
-                <span className="font-semibold text-gray-900">{email}</span>
-              </div>
-              <div className="flex justify-between border-b border-gray-200 pb-2">
-                <span className="text-gray-500 font-medium">Seccional:</span>
-                <span className="font-semibold text-gray-900">
-                  {seccionales.find(s => s.id === Number(seccionalId))?.nombre || 'General'}
+            <div className="mt-5 divide-y divide-slate-100 text-sm text-left bg-slate-50/80 rounded-xl border border-slate-200/80 px-4">
+              <div className="flex justify-between py-2.5 gap-3">
+                <span className="text-slate-500">Carnet verificado</span>
+                <span className="font-mono font-semibold text-slate-900 tabular-nums">
+                  {verifiedInfo?.carnet || carnet}
                 </span>
               </div>
-              <div className="flex justify-between pt-1">
-                <span className="text-gray-500 font-medium">Teléfono:</span>
-                <span className="font-semibold text-gray-900">{telefono}</span>
+              <div className="flex justify-between py-2.5 gap-3">
+                <span className="text-slate-500">Solicitante</span>
+                <span className="font-semibold text-slate-900 text-right">
+                  {nombreCompletoRegistrado}
+                </span>
+              </div>
+              <div className="flex justify-between py-2.5 gap-3">
+                <span className="text-slate-500">Seccional</span>
+                <span className="font-semibold text-slate-900 text-right">
+                  {verifiedInfo?.seccional_nombre || 'Cruz Verde Salvadoreña'}
+                </span>
+              </div>
+              <div className="flex justify-between py-2.5 gap-3">
+                <span className="text-slate-500">Correo electrónico</span>
+                <span className="font-medium text-slate-900 text-right break-all">{email}</span>
+              </div>
+              <div className="flex justify-between py-2.5 gap-3">
+                <span className="text-slate-500">Teléfono</span>
+                <span className="font-mono font-medium text-slate-900 tabular-nums">{telefono}</span>
               </div>
             </div>
 
-            <p className="text-xs text-gray-500 mb-8 leading-relaxed">
-              Un administrador institucional de <strong>Cruz Verde Salvadoreña</strong> revisará tus datos. Cuando tu cuenta sea aprobada y activada, recibirás una notificación por correo electrónico confirmando que ya tienes autorización para iniciar sesión.
+            <p className="mt-5 text-xs text-slate-500 leading-relaxed">
+              Un administrador de <strong>Cruz Verde Salvadoreña</strong> comprobará tu carnet y habilitará tu cuenta. Una vez aprobada, podrás ingresar al sistema usando tu número de carnet <span className="font-mono font-semibold text-slate-700">{verifiedInfo?.carnet}</span> y tu contraseña.
             </p>
 
             <Link
               to="/login"
-              className="w-full inline-flex justify-center items-center py-3 px-6 border border-transparent rounded-xl shadow-md text-base font-bold text-white bg-primary hover:bg-emerald-800 transition-all focus:outline-hidden"
+              className="mt-6 w-full inline-flex justify-center items-center gap-2 py-2.5 px-5 rounded-xl text-sm font-semibold text-white bg-primary hover:bg-emerald-800 transition-colors"
             >
-              <ArrowLeft className="w-5 h-5 mr-2" />
-              Volver a la Pantalla de Inicio de Sesión
+              <ArrowLeft className="w-4 h-4" />
+              <span>Volver a Iniciar Sesión</span>
             </Link>
-
           </div>
         </div>
       </div>
     );
   }
 
-  // Formulario de Registro
   return (
-    <div className="min-h-screen bg-linear-to-b from-gray-50 to-gray-100 flex flex-col justify-center py-10 px-4 sm:px-6 lg:px-8">
+    <div className="min-h-screen bg-slate-50 flex flex-col justify-center py-10 px-4 sm:px-6 lg:px-8">
       <div className="sm:mx-auto sm:w-full sm:max-w-xl">
-        
-        {/* Encabezado e Imagen Institucional */}
         <div className="flex justify-center">
-          <div className="h-20 w-20 bg-white rounded-full flex items-center justify-center shadow-lg border-4 border-primary">
-            <img src={logos?.login || "/logo.png"} alt="Cruz Verde Salvadoreña" className="h-14 w-14 object-contain" />
+          <div className="h-20 w-20 bg-white rounded-full flex items-center justify-center shadow-sm border-2 border-primary">
+            <img
+              src={logos?.login || '/logo.png'}
+              alt="Cruz Verde Salvadoreña"
+              className="h-14 w-14 object-contain"
+            />
           </div>
         </div>
 
-        <h2 className="mt-4 text-center text-3xl font-extrabold text-gray-900">
-          Registrar Nueva Cuenta
-        </h2>
-        <p className="mt-2 text-center text-sm text-gray-600">
-          Solicitud de acceso al Sistema de Cruz Verde Salvadoreña
+        <h1 className="mt-4 text-center text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">
+          Registro de Socorristas
+        </h1>
+        <p className="mt-1.5 text-center text-sm text-slate-500">
+          Cruz Verde Salvadoreña · Verificación por carnet institucional
         </p>
 
-        <div className="mt-3 text-center">
-          <span className="inline-flex items-center px-3 py-1 rounded-full text-2xs font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200">
-            <Shield className="w-3 h-3 mr-1 text-emerald-600" />
-            Acceso regulado por administración
-          </span>
+        {/* Indicador limpio de pasos */}
+        <div className="mt-5 flex items-center justify-center gap-3 text-xs font-medium">
+          <div className={`flex items-center gap-1.5 ${step === 1 ? 'text-slate-900 font-semibold' : 'text-emerald-700'}`}>
+            <span
+              className={`w-5 h-5 rounded-full flex items-center justify-center text-[11px] font-bold tabular-nums ${
+                step === 1
+                  ? 'bg-slate-900 text-white'
+                  : 'bg-emerald-600 text-white'
+              }`}
+            >
+              {step === 2 ? <CheckCircle2 className="w-3.5 h-3.5" /> : '1'}
+            </span>
+            <span>Verificar carnet</span>
+          </div>
+          <span className="w-8 h-px bg-slate-300" aria-hidden="true" />
+          <div className={`flex items-center gap-1.5 ${step === 2 ? 'text-slate-900 font-semibold' : 'text-slate-400'}`}>
+            <span
+              className={`w-5 h-5 rounded-full flex items-center justify-center text-[11px] font-bold tabular-nums ${
+                step === 2
+                  ? 'bg-slate-900 text-white'
+                  : 'bg-slate-200 text-slate-600'
+              }`}
+            >
+              2
+            </span>
+            <span>Crear credenciales</span>
+          </div>
         </div>
       </div>
 
       <div className="mt-6 sm:mx-auto sm:w-full sm:max-w-xl">
-        <div className="bg-white py-8 px-6 shadow-xl sm:rounded-2xl sm:px-10 border border-gray-200">
-          
-          {/* Banner explicativo del proceso de aprobación */}
-          <div className="bg-blue-50/80 border border-blue-200 rounded-xl p-3.5 mb-6 text-xs text-blue-900 flex items-start space-x-2.5">
-            <Clock className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
-            <div>
-              <span className="font-bold block text-blue-950">Proceso de Aprobación Institucional:</span>
-              Al registrarte, tu usuario se creará en espera de revisión. Podrás ingresar al sistema una vez que un usuario administrador acepte tu solicitud.
-            </div>
-          </div>
-
+        <div className="bg-white py-7 px-6 sm:px-9 rounded-2xl border border-slate-200/90 shadow-xs">
           {error && (
-            <div className="bg-red-50 border-l-4 border-red-500 p-4 mb-6 rounded-r-lg">
-              <div className="flex items-center">
-                <AlertCircle className="w-5 h-5 text-red-600 mr-2 shrink-0" />
-                <p className="text-sm font-medium text-red-700">{error}</p>
-              </div>
+            <div className="mb-5 rounded-xl bg-rose-50 border border-rose-200 p-3.5 flex items-start gap-2.5">
+              <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+              <p className="text-xs sm:text-sm font-medium text-rose-800 leading-snug">{error}</p>
             </div>
           )}
 
-          <form className="space-y-5" onSubmit={handleSubmit}>
-            
-            {/* Sección de Nombres */}
-            <div>
-              <label className="block text-sm font-semibold text-gray-700 mb-1">
-                Nombres <span className="text-red-500">*</span>
-              </label>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          {step === 1 ? (
+            <form className="space-y-5" onSubmit={handleVerifyCarnet}>
+              <div className="rounded-xl bg-slate-50 border border-slate-200/80 p-3.5 text-xs text-slate-600 flex items-start gap-2.5">
+                <Shield className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
                 <div>
-                  <label htmlFor="primerNombre" className="block text-xs font-medium text-gray-600 mb-1">
-                    Primer Nombre <span className="text-red-500">*</span>
+                  <p className="font-semibold text-slate-800">Comprobación de identidad institucional</p>
+                  <p className="mt-0.5 leading-relaxed">
+                    Ingresa tu número de carnet, fecha de nacimiento y los últimos 4 dígitos de tu DUI (si ya tienes DUI registrado) para validar que perteneces a la institución.
+                  </p>
+                </div>
+              </div>
+
+              <div>
+                <label htmlFor="carnet" className="block text-xs font-semibold text-slate-700 mb-1.5">
+                  Número de Carnet <span className="text-rose-500">*</span>
+                </label>
+                <div className="relative">
+                  <IdCard className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
+                  <input
+                    id="carnet"
+                    type="text"
+                    required
+                    value={carnet}
+                    onChange={handleCarnetChange}
+                    placeholder="CVS-0001-24"
+                    className="w-full pl-9 pr-3 py-2.5 text-sm font-mono uppercase bg-white border border-slate-300 rounded-xl focus:border-primary focus:ring-2 focus:ring-primary/15 outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label htmlFor="fechaNacimiento" className="block text-xs font-semibold text-slate-700 mb-1.5">
+                    Fecha de Nacimiento <span className="text-rose-500">*</span>
                   </label>
-                  <div className="relative rounded-lg shadow-2xs">
-                    <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
-                      <User className="h-4 w-4 text-gray-400" />
-                    </div>
+                  <div className="relative">
+                    <Calendar className="w-4 h-4 text-slate-400 absolute left-3 top-3 pointer-events-none" />
+                    <input
+                      id="fechaNacimiento"
+                      type="date"
+                      required
+                      value={fechaNacimiento}
+                      onChange={(e) => {
+                        setFechaNacimiento(e.target.value);
+                        setError(null);
+                      }}
+                      className="w-full pl-9 pr-3 py-2.5 text-sm bg-white border border-slate-300 rounded-xl focus:border-primary focus:ring-2 focus:ring-primary/15 outline-none tabular-nums"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label htmlFor="duiUltimos4" className="block text-xs font-semibold text-slate-700 mb-1.5">
+                    Últimos 4 dígitos del DUI{' '}
+                    <span className="text-slate-400 font-normal">
+                      {duiRequiredHint ? '(Requerido)' : '(Si tienes DUI)'}
+                    </span>
+                  </label>
+                  <div className="relative">
+                    <KeyRound className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
+                    <input
+                      id="duiUltimos4"
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={4}
+                      value={duiUltimos4}
+                      onChange={handleDui4Change}
+                      placeholder="Ej. 4821"
+                      className={`w-full pl-9 pr-3 py-2.5 text-sm font-mono bg-white border rounded-xl focus:ring-2 outline-none tabular-nums ${
+                        duiRequiredHint
+                          ? 'border-amber-500 focus:border-amber-600 focus:ring-amber-500/20'
+                          : 'border-slate-300 focus:border-primary focus:ring-primary/15'
+                      }`}
+                    />
+                  </div>
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    Si aún no cuentas con DUI (ej. juvenil), puedes dejar este campo vacío.
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={verifying}
+                className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-primary hover:bg-emerald-800 text-white text-sm font-semibold transition-colors disabled:opacity-60 cursor-pointer"
+              >
+                {verifying ? (
+                  <span>Verificando carnet...</span>
+                ) : (
+                  <>
+                    <span>Verificar Carnet y Continuar</span>
+                    <ArrowRight className="w-4 h-4" />
+                  </>
+                )}
+              </button>
+            </form>
+          ) : (
+            <form className="space-y-5" onSubmit={handleSubmit}>
+              {/* Resumen del carnet verificado */}
+              <div className="rounded-xl bg-emerald-50/70 border border-emerald-200 p-3.5 flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-emerald-900">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                    <span>Carnet verificado</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-mono tabular-nums">{verifiedInfo?.carnet}</span>
+                  </div>
+                  <p className="mt-1 text-xs text-emerald-800 truncate">
+                    Iniciales: <strong>{verifiedInfo?.iniciales || 'Confirmado'}</strong> · Seccional:{' '}
+                    <strong>{verifiedInfo?.seccional_nombre}</strong>
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStep(1);
+                    setError(null);
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-emerald-800 hover:bg-emerald-100 transition-colors cursor-pointer shrink-0"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Cambiar</span>
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div>
+                  <label htmlFor="primerNombre" className="block text-xs font-semibold text-slate-700 mb-1">
+                    Primer Nombre <span className="text-rose-500">*</span>
+                  </label>
+                  <div className="relative">
+                    <User className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
                     <input
                       id="primerNombre"
-                      name="primerNombre"
                       type="text"
                       required
                       value={primerNombre}
                       onChange={(e) => setPrimerNombre(soloTexto(e.target.value))}
-                      className="focus:ring-primary focus:border-primary block w-full pl-9 sm:text-sm border-gray-300 rounded-lg py-2.5 border uppercase"
-                      placeholder="Ej. JUAN"
+                      placeholder="EJ. JUAN"
+                      className="w-full pl-9 pr-3 py-2 text-sm border border-slate-300 rounded-xl uppercase focus:border-primary focus:ring-2 focus:ring-primary/15 outline-none"
                     />
                   </div>
                 </div>
 
                 <div>
-                  <label htmlFor="segundoNombre" className="block text-xs font-medium text-gray-600 mb-1">
-                    Segundo Nombre <span className="text-gray-400 font-normal">(Opcional)</span>
+                  <label htmlFor="segundoNombre" className="block text-xs font-semibold text-slate-700 mb-1">
+                    Segundo Nombre <span className="text-slate-400 font-normal">(Opcional)</span>
                   </label>
                   <input
                     id="segundoNombre"
-                    name="segundoNombre"
                     type="text"
                     value={segundoNombre}
                     onChange={(e) => setSegundoNombre(soloTexto(e.target.value))}
-                    className="focus:ring-primary focus:border-primary block w-full px-3 sm:text-sm border-gray-300 rounded-lg py-2.5 border uppercase"
-                    placeholder="Ej. CARLOS"
+                    placeholder="EJ. CARLOS"
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-xl uppercase focus:border-primary focus:ring-2 focus:ring-primary/15 outline-none"
                   />
                 </div>
 
                 <div>
-                  <label htmlFor="tercerNombre" className="block text-xs font-medium text-gray-600 mb-1">
-                    Tercer Nombre <span className="text-gray-400 font-normal">(Opcional)</span>
+                  <label htmlFor="primerApellido" className="block text-xs font-semibold text-slate-700 mb-1">
+                    Primer Apellido <span className="text-rose-500">*</span>
                   </label>
                   <input
-                    id="tercerNombre"
-                    name="tercerNombre"
+                    id="primerApellido"
                     type="text"
-                    value={tercerNombre}
-                    onChange={(e) => setTercerNombre(soloTexto(e.target.value))}
-                    className="focus:ring-primary focus:border-primary block w-full px-3 sm:text-sm border-gray-300 rounded-lg py-2.5 border uppercase"
-                    placeholder="OPCIONAL"
+                    required
+                    value={primerApellido}
+                    onChange={(e) => setPrimerApellido(soloTexto(e.target.value))}
+                    placeholder="EJ. RAMÍREZ"
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-xl uppercase focus:border-primary focus:ring-2 focus:ring-primary/15 outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label htmlFor="segundoApellido" className="block text-xs font-semibold text-slate-700 mb-1">
+                    Segundo Apellido <span className="text-slate-400 font-normal">(Opcional)</span>
+                  </label>
+                  <input
+                    id="segundoApellido"
+                    type="text"
+                    value={segundoApellido}
+                    onChange={(e) => setSegundoApellido(soloTexto(e.target.value))}
+                    placeholder="EJ. LÓPEZ"
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-xl uppercase focus:border-primary focus:ring-2 focus:ring-primary/15 outline-none"
                   />
                 </div>
               </div>
-            </div>
 
-            {/* Sección de Apellidos */}
-            <div>
-              <label className="block text-sm font-semibold text-gray-700 mb-1">
-                Apellidos <span className="text-red-500">*</span>
-              </label>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                 <div>
-                  <label htmlFor="primerApellido" className="block text-xs font-medium text-gray-600 mb-1">
-                    Primer Apellido <span className="text-red-500">*</span>
+                  <label htmlFor="email" className="block text-xs font-semibold text-slate-700 mb-1">
+                    Correo Electrónico <span className="text-rose-500">*</span>
                   </label>
-                  <div className="relative rounded-lg shadow-2xs">
-                    <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
-                      <User className="h-4 w-4 text-gray-400" />
-                    </div>
+                  <div className="relative">
+                    <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
                     <input
-                      id="primerApellido"
-                      name="primerApellido"
-                      type="text"
+                      id="email"
+                      type="email"
                       required
-                      value={primerApellido}
-                      onChange={(e) => setPrimerApellido(soloTexto(e.target.value))}
-                      className="focus:ring-primary focus:border-primary block w-full pl-9 sm:text-sm border-gray-300 rounded-lg py-2.5 border uppercase"
-                      placeholder="Ej. RAMÍREZ"
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder="correo@ejemplo.com"
+                      className="w-full pl-9 pr-3 py-2 text-sm border border-slate-300 rounded-xl focus:border-primary focus:ring-2 focus:ring-primary/15 outline-none"
                     />
                   </div>
                 </div>
 
                 <div>
-                  <label htmlFor="segundoApellido" className="block text-xs font-medium text-gray-600 mb-1">
-                    Segundo Apellido <span className="text-gray-400 font-normal">(Opcional)</span>
+                  <label htmlFor="telefono" className="block text-xs font-semibold text-slate-700 mb-1">
+                    Teléfono <span className="text-rose-500">*</span>
                   </label>
-                  <input
-                    id="segundoApellido"
-                    name="segundoApellido"
-                    type="text"
-                    value={segundoApellido}
-                    onChange={(e) => setSegundoApellido(soloTexto(e.target.value))}
-                    className="focus:ring-primary focus:border-primary block w-full px-3 sm:text-sm border-gray-300 rounded-lg py-2.5 border uppercase"
-                    placeholder="Ej. PÉREZ"
-                  />
+                  <div className="relative">
+                    <Phone className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                    <input
+                      id="telefono"
+                      type="tel"
+                      required
+                      value={telefono}
+                      onChange={handleTelefonoChange}
+                      placeholder="0000-0000"
+                      maxLength={9}
+                      className="w-full pl-9 pr-3 py-2 text-sm font-mono border border-slate-300 rounded-xl focus:border-primary focus:ring-2 focus:ring-primary/15 outline-none tabular-nums"
+                    />
+                  </div>
                 </div>
               </div>
-            </div>
 
-            {/* Correo Electrónico */}
-            <div>
-              <label htmlFor="email" className="block text-sm font-semibold text-gray-700">
-                Correo Electrónico <span className="text-red-500">*</span>
-              </label>
-              <div className="mt-1 relative rounded-lg shadow-2xs">
-                <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
-                  <Mail className="h-5 w-5 text-gray-400" />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div>
+                  <label htmlFor="password" className="block text-xs font-semibold text-slate-700 mb-1">
+                    Contraseña <span className="text-rose-500">*</span>
+                  </label>
+                  <div className="relative">
+                    <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                    <input
+                      id="password"
+                      type={showPassword ? 'text' : 'password'}
+                      required
+                      minLength={6}
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder="Mínimo 6 caracteres"
+                      className="w-full pl-9 pr-9 py-2 text-sm border border-slate-300 rounded-xl focus:border-primary focus:ring-2 focus:ring-primary/15 outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((prev) => !prev)}
+                      className="absolute right-2.5 top-2.5 text-slate-400 hover:text-slate-600 cursor-pointer"
+                      aria-label="Mostrar u ocultar contraseña"
+                    >
+                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
                 </div>
+
+                <div>
+                  <label htmlFor="confirmPassword" className="block text-xs font-semibold text-slate-700 mb-1">
+                    Confirmar Contraseña <span className="text-rose-500">*</span>
+                  </label>
+                  <div className="relative">
+                    <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                    <input
+                      id="confirmPassword"
+                      type={showPassword ? 'text' : 'password'}
+                      required
+                      minLength={6}
+                      value={confirmPassword}
+                      onChange={(e) => setConfirmPassword(e.target.value)}
+                      placeholder="Repite tu contraseña"
+                      className="w-full pl-9 pr-3 py-2 text-sm border border-slate-300 rounded-xl focus:border-primary focus:ring-2 focus:ring-primary/15 outline-none"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <label htmlFor="motivo" className="block text-xs font-semibold text-slate-700 mb-1">
+                  Observación o comentario <span className="text-slate-400 font-normal">(Opcional)</span>
+                </label>
                 <input
-                  id="email"
-                  name="email"
-                  type="email"
-                  autoComplete="email"
-                  required
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  className="focus:ring-primary focus:border-primary block w-full pl-10 sm:text-sm border-gray-300 rounded-lg py-2.5 border"
-                  placeholder="ejemplo@cruzverdesv.org"
+                  id="motivo"
+                  type="text"
+                  value={motivo}
+                  onChange={(e) => setMotivo(e.target.value)}
+                  placeholder="Ej. Acceso para consulta y actualización de mi perfil"
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-xl focus:border-primary focus:ring-2 focus:ring-primary/15 outline-none"
                 />
               </div>
-              <p className="text-2xs text-gray-500 mt-1">Ejemplo: ejemplo@cruzverdesv.org</p>
-            </div>
 
-            {/* Fila Contraseña y Confirmación */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <label htmlFor="password" className="block text-sm font-semibold text-gray-700">
-                  Contraseña <span className="text-red-500">*</span>
-                </label>
-                <div className="mt-1 relative rounded-lg shadow-2xs">
-                  <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
-                    <Lock className="h-5 w-5 text-gray-400" />
-                  </div>
-                  <input
-                    id="password"
-                    name="password"
-                    type={showPassword ? 'text' : 'password'}
-                    required
-                    minLength={6}
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    className="focus:ring-primary focus:border-primary block w-full pl-10 pr-10 sm:text-sm border-gray-300 rounded-lg py-2.5 border"
-                    placeholder="Mínimo 6 caracteres"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPassword(!showPassword)}
-                    className="absolute inset-y-0 right-0 pr-3 flex items-center text-gray-400 hover:text-gray-600"
-                  >
-                    {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                  </button>
-                </div>
-              </div>
-
-              <div>
-                <label htmlFor="confirmPassword" className="block text-sm font-semibold text-gray-700">
-                  Confirmar Contraseña <span className="text-red-500">*</span>
-                </label>
-                <div className="mt-1 relative rounded-lg shadow-2xs">
-                  <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
-                    <Lock className="h-5 w-5 text-gray-400" />
-                  </div>
-                  <input
-                    id="confirmPassword"
-                    name="confirmPassword"
-                    type={showPassword ? 'text' : 'password'}
-                    required
-                    minLength={6}
-                    value={confirmPassword}
-                    onChange={(e) => setConfirmPassword(e.target.value)}
-                    className="focus:ring-primary focus:border-primary block w-full pl-10 sm:text-sm border-gray-300 rounded-lg py-2.5 border"
-                    placeholder="Repite la contraseña"
-                  />
-                </div>
-              </div>
-            </div>
-
-            {/* Fila Teléfono y Seccional */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <label htmlFor="telefono" className="block text-sm font-semibold text-gray-700">
-                  Teléfono de Contacto <span className="text-red-500">*</span>
-                </label>
-                <div className="mt-1 relative rounded-lg shadow-2xs">
-                  <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
-                    <Phone className="h-5 w-5 text-gray-400" />
-                  </div>
-                  <input
-                    id="telefono"
-                    name="telefono"
-                    type="tel"
-                    required
-                    maxLength={9}
-                    value={telefono}
-                    onChange={handleTelefonoChange}
-                    className="focus:ring-primary focus:border-primary block w-full pl-10 sm:text-sm border-gray-300 rounded-lg py-2.5 border"
-                    placeholder="0000-0000"
-                  />
-                </div>
-                <p className="text-2xs text-gray-500 mt-1">Formato: 0000-0000 (8 dígitos numéricos)</p>
-              </div>
-
-              <div>
-                <label htmlFor="seccional" className="block text-sm font-semibold text-gray-700">
-                  Seccional a la que pertenece <span className="text-red-500">*</span>
-                </label>
-                <div className="mt-1 relative rounded-lg shadow-2xs">
-                  <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
-                    <Building2 className="h-5 w-5 text-gray-400" />
-                  </div>
-                  <select
-                    id="seccional"
-                    name="seccional"
-                    required
-                    value={seccionalId}
-                    onChange={(e) => setSeccionalId(e.target.value ? Number(e.target.value) : '')}
-                    className="focus:ring-primary focus:border-primary block w-full pl-10 sm:text-sm border-gray-300 rounded-lg py-2.5 border bg-white"
-                  >
-                    {seccionales.map((sec) => (
-                      <option key={sec.id} value={sec.id}>
-                        {sec.nombre}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-            </div>
-
-            {/* Número de Carnet CVS Opcional (el tipo de vínculo se envía por defecto como socorrista) */}
-            <div>
-              <label htmlFor="carnet" className="block text-sm font-semibold text-gray-700">
-                Número de Carnet CVS <span className="text-xs font-normal text-gray-400">(Opcional)</span>
-              </label>
-              <input
-                id="carnet"
-                name="carnet"
-                type="text"
-                value={carnet}
-                onChange={handleCarnetChange}
-                className="mt-1 focus:ring-primary focus:border-primary block w-full sm:text-sm border-gray-300 rounded-lg py-2.5 border"
-                placeholder="CVS-0000-AA"
-              />
-            </div>
-
-            {/* Motivo o Justificación */}
-            <div>
-              <label htmlFor="motivo" className="block text-sm font-semibold text-gray-700">
-                Motivo de Solicitud de Acceso <span className="text-xs font-normal text-gray-400">(Opcional)</span>
-              </label>
-              <textarea
-                id="motivo"
-                name="motivo"
-                rows={2}
-                value={motivo}
-                onChange={(e) => setMotivo(e.target.value)}
-                className="mt-1 focus:ring-primary focus:border-primary block w-full sm:text-sm border-gray-300 rounded-lg p-2.5 border"
-                placeholder="Indica el área o actividades que requieres gestionar en el sistema institucional..."
-              />
-            </div>
-
-            {/* Botón Enviar */}
-            <div className="pt-2">
               <button
                 type="submit"
                 disabled={submitting}
-                className="w-full flex justify-center py-3 px-4 border border-transparent rounded-xl shadow-md text-base font-bold text-white bg-primary hover:bg-emerald-800 transition-all focus:outline-hidden disabled:opacity-50 cursor-pointer"
+                className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-primary hover:bg-emerald-800 text-white text-sm font-semibold transition-colors disabled:opacity-60 cursor-pointer"
               >
-                {submitting ? 'Enviando Solicitud...' : 'Enviar Solicitud de Cuenta'}
+                {submitting ? 'Enviando solicitud...' : 'Enviar Solicitud de Registro'}
               </button>
-            </div>
+            </form>
+          )}
 
-            {/* Enlace de regreso al login */}
-            <div className="text-center pt-2">
-              <p className="text-sm text-gray-600">
-                ¿Ya tienes una cuenta activa?{' '}
-                <Link to="/login" className="font-semibold text-primary hover:text-emerald-800 hover:underline">
-                  Inicia sesión aquí
-                </Link>
-              </p>
-            </div>
-
-          </form>
-
+          <div className="mt-6 pt-5 border-t border-slate-100 text-center">
+            <Link
+              to="/login"
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 hover:text-slate-900 transition-colors"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>¿Ya tienes cuenta? Iniciar sesión con correo o carnet</span>
+            </Link>
+          </div>
         </div>
-
-        <div className="mt-8 text-center text-xs text-gray-500">
-          Cruz Verde Salvadoreña &copy; {new Date().getFullYear()} &bull; Sistema Interno de Gestión Institucional
-        </div>
-
       </div>
     </div>
   );

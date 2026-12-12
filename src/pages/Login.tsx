@@ -9,6 +9,7 @@ import { getOfficialLoginUrl } from '../utils/appUrl';
 import { logActivity } from '../lib/logger';
 import { getClientDeviceSummary } from '../utils/activityFormatter';
 import { formatHoraSV } from '../utils/dateUtils';
+import { looksLikeCarnet, normalizeCarnetInput } from '../utils/socorristaPerfilCambios';
 
 export default function Login() {
   const [email, setEmail] = useState('');
@@ -125,7 +126,31 @@ export default function Login() {
     setResetEmailSent(false);
 
     try {
-      const normalizedEmail = email.trim().toLowerCase();
+      const rawIdentifier = email.trim();
+      let normalizedEmail = rawIdentifier.toLowerCase();
+      let usedCarnetLogin = false;
+
+      if (!rawIdentifier.includes('@')) {
+        const cleanCarnet = looksLikeCarnet(rawIdentifier)
+          ? normalizeCarnetInput(rawIdentifier)
+          : rawIdentifier.toUpperCase().replace(/\s+/g, '');
+
+        const { data: resolvedCarnet, error: carnetRpcErr } = await supabase.rpc('resolver_email_por_carnet', {
+          p_carnet: cleanCarnet,
+        });
+
+        if (carnetRpcErr) {
+          throw new Error('No se pudo verificar el número de carnet. Verifica que la migración SQL 64 esté aplicada o intenta con tu correo.');
+        }
+
+        if (!resolvedCarnet?.ok || !resolvedCarnet?.email) {
+          throw new Error(resolvedCarnet?.error || 'No se encontró una cuenta vinculada a ese número de carnet.');
+        }
+
+        normalizedEmail = String(resolvedCarnet.email).trim().toLowerCase();
+        usedCarnetLogin = true;
+      }
+
       // Check if user is locked out
       const { data: lockStatus, error: lockError } = await supabase.rpc('check_login_status', { user_email: normalizedEmail });
       
@@ -149,7 +174,7 @@ export default function Login() {
           const { error: failRpcErr } = await supabase.rpc('handle_failed_login', {
             user_email: normalizedEmail,
             ...ctx,
-            p_reason: 'Credenciales incorrectas',
+            p_reason: usedCarnetLogin ? 'Credenciales incorrectas (Carnet)' : 'Credenciales incorrectas',
           });
           if (failRpcErr) {
             // Respaldo compatible si aún no se ha ejecutado la Migración 61 en Supabase
@@ -169,19 +194,32 @@ export default function Login() {
       // Reset successful login
       await supabase.rpc('reset_successful_login', { user_email: normalizedEmail });
 
-      // VERIFICAR ESTADO DEL USUARIO (PENDIENTE O INACTIVO)
+      // VERIFICAR ESTADO DEL USUARIO (PENDIENTE O INACTIVO) Y TIPO DE CUENTA
       const { data: { user: loggedInUser } } = await supabase.auth.getUser();
       let resolvedRole = loggedInUser?.email === 'christopher.snap@gmail.com' ? 'admin' : 'usuario';
+      let redirectTarget = '/';
       if (loggedInUser && loggedInUser.email !== 'christopher.snap@gmail.com') {
-        const { data: roleRow } = await supabase
+        let roleRow: any = null;
+        const primaryRes = await supabase
           .from('user_roles')
-          .select('role, requires_password_reset')
+          .select('role, tipo_cuenta, socorrista_id, requires_password_reset, activo, estado')
           .eq('id', loggedInUser.id)
           .single();
 
+        if (primaryRes.error) {
+          const fallbackRes = await supabase
+            .from('user_roles')
+            .select('role, socorrista_id, requires_password_reset')
+            .eq('id', loggedInUser.id)
+            .single();
+          roleRow = fallbackRes.data;
+        } else {
+          roleRow = primaryRes.data;
+        }
+
         if (roleRow?.role) resolvedRole = roleRow.role;
-        const isPending = roleRow?.role === 'pendiente';
-        const isInactive = roleRow?.role === 'inactivo';
+        const isPending = roleRow?.role === 'pendiente' || roleRow?.estado === 'pendiente';
+        const isInactive = roleRow?.role === 'inactivo' || roleRow?.activo === false || roleRow?.estado === 'inactivo';
 
         if (isPending) {
           await supabase.auth.signOut();
@@ -192,6 +230,10 @@ export default function Login() {
           await supabase.auth.signOut();
           throw new Error('Su cuenta ha sido desactivada por el administrador. No tiene acceso para ingresar al sistema.');
         }
+
+        if ((roleRow?.tipo_cuenta === 'socorrista' || roleRow?.role === 'socorrista') && roleRow?.socorrista_id) {
+          redirectTarget = '/mi-perfil';
+        }
       }
 
       // Registrar inicio de sesión en Actividad
@@ -200,7 +242,7 @@ export default function Login() {
           sessionStorage.setItem('cvs_last_login_logged_uid', loggedInUser.id);
           const { navegador, dispositivo } = getClientDeviceSummary();
           await logActivity('Inició sesión', 'Sesión', loggedInUser.id, {
-            metodo: 'Correo y contraseña',
+            metodo: usedCarnetLogin ? 'Carnet y contraseña' : 'Correo y contraseña',
             rol: resolvedRole,
             navegador,
             dispositivo,
@@ -208,7 +250,7 @@ export default function Login() {
         } catch {}
       }
 
-      navigate('/');
+      navigate(redirectTarget);
     } catch (err: any) {
       setError(err.message || 'Error al iniciar sesión. Verifica tus credenciales.');
     } finally {
@@ -367,7 +409,7 @@ export default function Login() {
 
             <div>
               <label htmlFor="email" className="block text-sm font-semibold text-gray-700">
-                Correo Electrónico
+                Correo Electrónico o Número de Carnet
               </label>
               <div className="mt-1 relative rounded-md shadow-2xs">
                 <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
@@ -376,15 +418,18 @@ export default function Login() {
                 <input
                   id="email"
                   name="email"
-                  type="email"
-                  autoComplete="email"
+                  type="text"
+                  autoComplete="username"
                   required
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   className="focus:ring-primary focus:border-primary block w-full pl-10 sm:text-sm border-gray-300 rounded-lg py-2.5 border"
-                  placeholder="usuario@cruzverdesv.org"
+                  placeholder="usuario@cruzverdesv.org o CVS-0001-24"
                 />
               </div>
+              <p className="mt-1 text-[11px] text-gray-500">
+                Si eres socorrista registrado, puedes ingresar directamente con tu carnet (ej. CVS-0001-24).
+              </p>
             </div>
 
             <div>

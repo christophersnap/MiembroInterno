@@ -534,7 +534,7 @@ export default function Layout() {
   const navigation: NavItem[] = [
     // Principal
     { name: 'Dashboard', href: '/', icon: LayoutDashboard, show: permissions.view_dashboard, category: 'principal' },
-    { name: 'Mi Perfil', href: `/socorristas/${socorristaId}`, icon: UserIcon, show: !!socorristaId, category: 'principal' },
+    { name: 'Mi Perfil', href: '/mi-perfil', icon: UserIcon, show: !!socorristaId, category: 'principal' },
     { name: 'Noticias', href: '/noticias', icon: Newspaper, show: Boolean(role === 'admin' || permissions.view_noticias_ajustes || permissions.edit_noticias_banner), category: 'principal' },
     { name: 'Anuncios', href: '/anuncios', icon: Megaphone, show: Boolean(role === 'admin' || permissions.view_anuncios), category: 'principal' },
     { name: 'Archivos', href: '/archivos', icon: FolderDown, show: permissions.view_archivos ?? true, category: 'principal' },

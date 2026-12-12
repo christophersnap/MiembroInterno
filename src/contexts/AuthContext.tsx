@@ -66,7 +66,9 @@ interface AuthContextType {
   user: User | null;
   userName: string | null;
   role: string | null;
+  tipoCuenta: 'sistema' | 'socorrista';
   socorristaId: number | null;
+  socorristaCarnet: string | null;
   permissions: Record<string, boolean>;
   customPermissions: Record<string, any>;
   moduleScopes: Record<ScopedModuleKey, ModuleScope>;
@@ -99,7 +101,9 @@ const AuthContext = createContext<AuthContextType>({
   user: null,
   userName: null,
   role: null,
+  tipoCuenta: 'sistema',
   socorristaId: null,
+  socorristaCarnet: null,
   permissions: {},
   customPermissions: {},
   moduleScopes: DEFAULT_MODULE_SCOPES,
@@ -134,7 +138,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [user, setUser] = useState<User | null>(null);
   const [userName, setUserName] = useState<string | null>(null);
   const [role, setRole] = useState<string | null>(null);
+  const [tipoCuenta, setTipoCuenta] = useState<'sistema' | 'socorrista'>('sistema');
   const [socorristaId, setSocorristaId] = useState<number | null>(null);
+  const [socorristaCarnet, setSocorristaCarnet] = useState<string | null>(null);
   const [permissions, setPermissions] = useState<Record<string, boolean>>({});
   const [customPermissions, setCustomPermissions] = useState<Record<string, any>>({});
   const [moduleScopes, setModuleScopes] = useState<Record<ScopedModuleKey, ModuleScope>>(DEFAULT_MODULE_SCOPES);
@@ -213,7 +219,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         } catch {}
         setUserName(null);
         setRole(null);
+        setTipoCuenta('sistema');
         setSocorristaId(null);
+        setSocorristaCarnet(null);
         setPermissions({});
         setCustomPermissions({});
         setModuleScopes(DEFAULT_MODULE_SCOPES);
@@ -244,13 +252,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         .from('user_roles')
         .select(`
           role, 
+          tipo_cuenta,
           socorrista_id,
           nombre_completo,
           nombre_usuario,
           can_upload_files,
           custom_permissions,
           requires_password_reset,
-          socorristas (primer_nombre, primer_apellido, seccional_id)
+          socorristas (primer_nombre, primer_apellido, carnet, seccional_id)
         `)
         .eq('id', userId)
         .single();
@@ -261,14 +270,34 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           .select(`
             role, 
             socorrista_id,
+            nombre_completo,
+            nombre_usuario,
             can_upload_files,
+            custom_permissions,
             requires_password_reset,
-            socorristas (primer_nombre, primer_apellido, seccional_id)
+            socorristas (primer_nombre, primer_apellido, carnet, seccional_id)
           `)
           .eq('id', userId)
           .single();
-        roleData = resFallback.data;
-        roleError = resFallback.error;
+
+        if (resFallback.error) {
+          const resLegacy = await supabase
+            .from('user_roles')
+            .select(`
+              role, 
+              socorrista_id,
+              can_upload_files,
+              requires_password_reset,
+              socorristas (primer_nombre, primer_apellido, carnet, seccional_id)
+            `)
+            .eq('id', userId)
+            .single();
+          roleData = resLegacy.data;
+          roleError = resLegacy.error;
+        } else {
+          roleData = resFallback.data;
+          roleError = resFallback.error;
+        }
       } else {
         roleData = resWithCustom.data;
         roleError = resWithCustom.error;
@@ -317,21 +346,37 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         ).trim();
 
       if (!roleError && roleData) {
-        setSocorristaId(roleData.socorrista_id);
+        const resolvedTipoCuenta: 'sistema' | 'socorrista' =
+          isSuperAdmin
+            ? 'sistema'
+            : roleData.tipo_cuenta === 'socorrista'
+            ? 'socorrista'
+            : roleData.tipo_cuenta === 'sistema'
+            ? 'sistema'
+            : currentRole === 'socorrista' && Boolean(roleData.socorrista_id)
+            ? 'socorrista'
+            : 'sistema';
+
+        setTipoCuenta(resolvedTipoCuenta);
+        setSocorristaId(roleData.socorrista_id ?? null);
         setRequiresPasswordReset(!!roleData.requires_password_reset);
 
         const roleDisplayName = String(roleData.nombre_usuario || roleData.nombre_completo || '').trim();
         if (roleData.socorristas) {
           const socorrista = roleData.socorristas as any;
+          setSocorristaCarnet(socorrista.carnet || null);
           setUserName(roleDisplayName || `${socorrista.primer_nombre} ${socorrista.primer_apellido}`);
           if (socorrista.seccional_id) {
             detectedSeccionalId = socorrista.seccional_id;
           }
         } else {
+          setSocorristaCarnet(null);
           setUserName(roleDisplayName || metaDisplayName || user?.email || 'Usuario');
         }
       } else {
+        setTipoCuenta('sistema');
         setSocorristaId(null);
+        setSocorristaCarnet(null);
         setUserName(metaDisplayName || user?.email || 'Usuario');
       }
 
@@ -416,10 +461,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       let resolvedPerms: Record<string, boolean> = {};
 
       if (!permError && permData && permData.permissions) {
+        const isSocorristaBase = currentRole === 'socorrista';
+        const defaultOperational = !isSocorristaBase;
         resolvedPerms = {
           ...permData.permissions,
           ver_todas_seccionales: permData.permissions.ver_todas_seccionales ?? (currentRole === 'admin'),
-          view_directorio: permData.permissions.view_directorio ?? true,
+          view_mi_perfil: permData.permissions.view_mi_perfil ?? true,
+          aprobar_cambios_perfil_socorrista: permData.permissions.aprobar_cambios_perfil_socorrista ?? (currentRole === 'admin'),
+          view_dashboard: permData.permissions.view_dashboard ?? defaultOperational,
+          view_directorio: permData.permissions.view_directorio ?? defaultOperational,
           edit_directorio: permData.permissions.edit_directorio ?? (currentRole === 'admin'),
           edit_seccionales: permData.permissions.edit_seccionales ?? (currentRole === 'admin'),
           add_socorristas: permData.permissions.add_socorristas ?? permData.permissions.edit_socorristas ?? (currentRole === 'admin'),
@@ -429,23 +479,23 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           assign_jdn_cargos: permData.permissions.assign_jdn_cargos ?? (currentRole === 'admin'),
           descargar_excel_socorristas: permData.permissions.descargar_excel_socorristas ?? (currentRole === 'admin'),
           descargar_ficha_conoce_socorrista: permData.permissions.descargar_ficha_conoce_socorrista ?? (currentRole === 'admin'),
-          view_solicitar_carnet: permData.permissions.view_solicitar_carnet ?? true,
-          view_verificar_carnet: permData.permissions.view_verificar_carnet ?? true,
-          view_vehiculos: permData.permissions.view_vehiculos ?? true,
-          edit_vehiculos: permData.permissions.edit_vehiculos ?? canEditVehiculosDefault,
-          view_solicitudes_compra: permData.permissions.view_solicitudes_compra ?? true,
-          crear_solicitudes_compra: permData.permissions.crear_solicitudes_compra ?? true,
+          view_solicitar_carnet: permData.permissions.view_solicitar_carnet ?? defaultOperational,
+          view_verificar_carnet: permData.permissions.view_verificar_carnet ?? defaultOperational,
+          view_vehiculos: permData.permissions.view_vehiculos ?? defaultOperational,
+          edit_vehiculos: permData.permissions.edit_vehiculos ?? (defaultOperational ? canEditVehiculosDefault : false),
+          view_solicitudes_compra: permData.permissions.view_solicitudes_compra ?? defaultOperational,
+          crear_solicitudes_compra: permData.permissions.crear_solicitudes_compra ?? defaultOperational,
           aprobar_solicitudes_compra: permData.permissions.aprobar_solicitudes_compra ?? (currentRole === 'admin'),
           edit_solicitudes_compra: permData.permissions.edit_solicitudes_compra ?? permData.permissions.aprobar_solicitudes_compra ?? (currentRole === 'admin'),
-          view_compra_historial: permData.permissions.view_compra_historial ?? true,
+          view_compra_historial: permData.permissions.view_compra_historial ?? defaultOperational,
           view_compra_plantillas: permData.permissions.view_compra_plantillas ?? (currentRole === 'admin' || Boolean(permData.permissions.ver_todas_seccionales)),
-          view_solicitudes_combustible: permData.permissions.view_solicitudes_combustible ?? true,
-          crear_solicitudes_combustible: permData.permissions.crear_solicitudes_combustible ?? true,
+          view_solicitudes_combustible: permData.permissions.view_solicitudes_combustible ?? defaultOperational,
+          crear_solicitudes_combustible: permData.permissions.crear_solicitudes_combustible ?? defaultOperational,
           aprobar_solicitudes_combustible: permData.permissions.aprobar_solicitudes_combustible ?? (currentRole === 'admin'),
           edit_solicitudes_combustible: permData.permissions.edit_solicitudes_combustible ?? permData.permissions.aprobar_solicitudes_combustible ?? (currentRole === 'admin'),
-          view_combustible_historial: permData.permissions.view_combustible_historial ?? true,
+          view_combustible_historial: permData.permissions.view_combustible_historial ?? defaultOperational,
           view_combustible_plantillas: permData.permissions.view_combustible_plantillas ?? (currentRole === 'admin' || Boolean(permData.permissions.ver_todas_seccionales)),
-          ver_previsualizacion_pdf: permData.permissions.ver_previsualizacion_pdf ?? true,
+          ver_previsualizacion_pdf: permData.permissions.ver_previsualizacion_pdf ?? defaultOperational,
           ver_historial_procesos_solicitudes: permData.permissions.ver_historial_procesos_solicitudes ?? Boolean(
             currentRole === 'admin' ||
             permData.permissions.edit_solicitudes_combustible ||
@@ -460,19 +510,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           view_solicitudes_carnet: permData.permissions.view_solicitudes_carnet ?? (currentRole === 'admin'),
           corregir_solicitudes_carnet: permData.permissions.corregir_solicitudes_carnet ?? Boolean(permData.permissions.edit_solicitudes_carnet ?? (currentRole === 'admin')),
           edit_solicitudes_carnet: permData.permissions.edit_solicitudes_carnet ?? (currentRole === 'admin'),
-          view_archivos: permData.permissions.view_archivos ?? true,
+          view_archivos: permData.permissions.view_archivos ?? defaultOperational,
           subir_archivos: canUploadFiles,
           edit_archivos: permData.permissions.edit_archivos ?? canUploadFiles,
-          view_anuncios: canViewAnuncios,
+          view_anuncios: isSocorristaBase ? Boolean(permData.permissions.view_anuncios ?? false) : canViewAnuncios,
           crear_anuncios: canCreateAnuncios,
           edit_anuncios: permData.permissions.edit_anuncios ?? canCreateAnuncios,
           view_noticias_ajustes: permData.permissions.view_noticias_ajustes ?? (currentRole === 'admin'),
           edit_noticias_banner: permData.permissions.edit_noticias_banner ?? permData.permissions.view_noticias_ajustes ?? (currentRole === 'admin'),
-          view_formularios: canViewFormularios,
+          view_formularios: isSocorristaBase ? Boolean(permData.permissions.view_formularios ?? false) : canViewFormularios,
           crear_formularios: canCreateFormularios,
           edit_formularios: permData.permissions.edit_formularios ?? canCreateFormularios,
           ver_todos_formularios: canViewAllFormularios,
-          view_meritos: permData.permissions.view_meritos ?? true,
+          view_meritos: permData.permissions.view_meritos ?? defaultOperational,
           edit_meritos: permData.permissions.edit_meritos ?? (currentRole === 'admin' || currentRole === 'director'),
           view_soporte: permData.permissions.view_soporte ?? true,
           crear_soporte: permData.permissions.crear_soporte ?? true,
@@ -485,6 +535,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (currentRole === 'admin') {
           resolvedPerms = {
             ver_todas_seccionales: true,
+            view_mi_perfil: true,
+            aprobar_cambios_perfil_socorrista: true,
             view_dashboard: true, view_socorristas: true, add_socorristas: true, edit_socorristas: true,
             subir_expediente_socorrista: true, ver_expediente_socorrista: true, descargar_expediente_socorrista: true,
             view_carnet: true, view_cursos: true, view_seccionales: true, edit_seccionales: true,
@@ -509,6 +561,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         } else if (currentRole === 'instructor') {
           resolvedPerms = {
             ver_todas_seccionales: false,
+            view_mi_perfil: true,
+            aprobar_cambios_perfil_socorrista: false,
             view_dashboard: true, view_socorristas: false, add_socorristas: false, edit_socorristas: false,
             subir_expediente_socorrista: false, ver_expediente_socorrista: false, descargar_expediente_socorrista: false,
             view_carnet: false, view_cursos: true, view_seccionales: false, edit_seccionales: false,
@@ -533,6 +587,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         } else if (currentRole === 'director') {
           resolvedPerms = {
             ver_todas_seccionales: false,
+            view_mi_perfil: true,
+            aprobar_cambios_perfil_socorrista: false,
             view_dashboard: true, view_socorristas: true, add_socorristas: false, edit_socorristas: true,
             subir_expediente_socorrista: true, ver_expediente_socorrista: true, descargar_expediente_socorrista: true,
             view_carnet: false, view_cursos: false, view_seccionales: false, edit_seccionales: false,
@@ -557,23 +613,26 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         } else {
           resolvedPerms = {
             ver_todas_seccionales: false,
-            view_dashboard: true, view_socorristas: false, add_socorristas: false, edit_socorristas: false,
+            view_mi_perfil: true,
+            aprobar_cambios_perfil_socorrista: false,
+            view_dashboard: false, view_socorristas: false, add_socorristas: false, edit_socorristas: false,
             subir_expediente_socorrista: false, ver_expediente_socorrista: false, descargar_expediente_socorrista: false,
             view_carnet: false, view_cursos: false, view_seccionales: false, edit_seccionales: false,
             view_config: false, view_activity: false, view_accesos: false, ver_personas_conectadas: false,
-            view_directorio: true, edit_directorio: false, ver_imagenes_socorristas: false, descargar_carnet: false, cambiar_estado_socorrista: false, assign_jdn_cargos: false, descargar_excel_socorristas: false, descargar_ficha_conoce_socorrista: false,
-            view_vehiculos: true, edit_vehiculos: canEditVehiculosDefault,
-            view_solicitudes_compra: true, crear_solicitudes_compra: true, aprobar_solicitudes_compra: false, edit_solicitudes_compra: false,
-            view_compra_historial: true, view_compra_plantillas: false,
-            view_solicitudes_combustible: true, crear_solicitudes_combustible: true, aprobar_solicitudes_combustible: false, edit_solicitudes_combustible: false,
-            view_combustible_historial: true, view_combustible_plantillas: false,
-            ver_previsualizacion_pdf: true, ver_historial_procesos_solicitudes: false,
+            view_directorio: false, edit_directorio: false, ver_imagenes_socorristas: false, descargar_carnet: false, cambiar_estado_socorrista: false, assign_jdn_cargos: false, descargar_excel_socorristas: false, descargar_ficha_conoce_socorrista: false,
+            view_solicitar_carnet: false, view_verificar_carnet: false,
+            view_vehiculos: false, edit_vehiculos: false,
+            view_solicitudes_compra: false, crear_solicitudes_compra: false, aprobar_solicitudes_compra: false, edit_solicitudes_compra: false,
+            view_compra_historial: false, view_compra_plantillas: false,
+            view_solicitudes_combustible: false, crear_solicitudes_combustible: false, aprobar_solicitudes_combustible: false, edit_solicitudes_combustible: false,
+            view_combustible_historial: false, view_combustible_plantillas: false,
+            ver_previsualizacion_pdf: false, ver_historial_procesos_solicitudes: false,
             view_solicitudes_carnet: false, corregir_solicitudes_carnet: false, edit_solicitudes_carnet: false,
-            view_archivos: true, subir_archivos: canUploadFiles, edit_archivos: canUploadFiles,
-            view_anuncios: true, crear_anuncios: false, edit_anuncios: false,
+            view_archivos: false, subir_archivos: false, edit_archivos: false,
+            view_anuncios: false, crear_anuncios: false, edit_anuncios: false,
             view_noticias_ajustes: false, edit_noticias_banner: false,
-            view_formularios: true, crear_formularios: false, edit_formularios: false,
-            view_meritos: true, edit_meritos: false,
+            view_formularios: false, crear_formularios: false, edit_formularios: false,
+            view_meritos: false, edit_meritos: false,
             view_soporte: true, crear_soporte: true, view_soporte_seccional: false, view_soporte_historial: false, edit_soporte_estado: false,
             personalizar_colores: false
           };
@@ -894,7 +953,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       user, 
       userName, 
       role, 
+      tipoCuenta,
       socorristaId, 
+      socorristaCarnet,
       permissions, 
       customPermissions,
       moduleScopes,

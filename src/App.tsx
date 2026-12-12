@@ -17,6 +17,7 @@ const SolicitudCarnetLote = React.lazy(() => import('./pages/SolicitudCarnetLote
 const Dashboard = React.lazy(() => import('./pages/Dashboard'));
 const Socorristas = React.lazy(() => import('./pages/Socorristas'));
 const SocorristaProfile = React.lazy(() => import('./pages/SocorristaProfile'));
+const MiPerfilSocorrista = React.lazy(() => import('./pages/MiPerfilSocorrista'));
 const NewSocorrista = React.lazy(() => import('./pages/NewSocorrista'));
 const GenerarCarnet = React.lazy(() => import('./pages/GenerarCarnet'));
 const Cursos = React.lazy(() => import('./pages/Cursos'));
@@ -69,6 +70,18 @@ const ProtectedRoute = ({ children, requiredPermission, anyPermission }: { child
   return <>{children}</>;
 };
 
+const HomeIndexRoute = () => {
+  const { permissions, socorristaId, tipoCuenta, role, loading } = useAuth();
+  if (loading) {
+    return <div className="flex items-center justify-center h-screen"><div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary"></div></div>;
+  }
+  const isSocorristaOnly = (tipoCuenta === 'socorrista' || role === 'socorrista') && Boolean(socorristaId) && !permissions.view_dashboard;
+  if (isSocorristaOnly) {
+    return <Navigate to="/mi-perfil" replace />;
+  }
+  return <Dashboard />;
+};
+
 const getRouterBasename = () => {
   if (typeof window !== 'undefined') {
     const pathname = window.location.pathname;
@@ -103,7 +116,8 @@ export default function App() {
 
             {/* Authenticated/App Routes */}
             <Route path="/" element={<ProtectedRoute><Layout /></ProtectedRoute>}>
-              <Route index element={<Dashboard />} />
+              <Route index element={<HomeIndexRoute />} />
+              <Route path="mi-perfil" element={<MiPerfilSocorrista />} />
               <Route path="socorristas" element={<ProtectedRoute requiredPermission="view_socorristas"><Socorristas /></ProtectedRoute>} />
               <Route path="socorristas/nuevo" element={<ProtectedRoute anyPermission={['add_socorristas', 'edit_socorristas']}><NewSocorrista /></ProtectedRoute>} />
               <Route path="socorristas/:id" element={<SocorristaProfile />} />

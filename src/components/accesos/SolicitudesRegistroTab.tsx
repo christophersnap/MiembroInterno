@@ -13,6 +13,7 @@ import { formatFechaSV, getElSalvadorIsoTimestamp } from '../../utils/dateUtils'
 interface Solicitud {
   id: string;
   auth_user_id?: string;
+  socorrista_id?: number | null;
   nombre_completo: string;
   email: string;
   telefono?: string;
@@ -24,6 +25,9 @@ interface Solicitud {
   fecha_solicitud: string;
   fecha_revision?: string;
   notas_admin?: string;
+  fecha_nacimiento_verificada?: string | null;
+  dui_ultimos4_verificado?: string | null;
+  validacion_carnet?: Record<string, any> | null;
   seccionales?: { id: number; nombre: string };
 }
 
@@ -58,6 +62,9 @@ export default function SolicitudesRegistroTab({
   
   // Modal de Aprobación
   const [selectedSolicitud, setSelectedSolicitud] = useState<Solicitud | null>(null);
+  const [matchedSocorrista, setMatchedSocorrista] = useState<any | null>(null);
+  const [loadingMatchedSoc, setLoadingMatchedSoc] = useState(false);
+  const [assignedAccountType, setAssignedAccountType] = useState<'socorrista' | 'sistema'>('socorrista');
   const [assignedRole, setAssignedRole] = useState('socorrista');
   const [assignedSeccionalId, setAssignedSeccionalId] = useState<number | ''>('');
   const [sendNotificationEmail, setSendNotificationEmail] = useState(true);
@@ -81,12 +88,42 @@ export default function SolicitudesRegistroTab({
   const countAprobadas = localSolicitudes.filter(s => s.estado === 'aprobado').length;
   const countRechazadas = localSolicitudes.filter(s => s.estado === 'rechazado').length;
 
-  const handleOpenApprove = (solicitud: Solicitud) => {
+  const handleOpenApprove = async (solicitud: Solicitud) => {
     setSelectedSolicitud(solicitud);
+    setMatchedSocorrista(null);
     setAssignedRole(solicitud.tipo_usuario === 'director' ? 'director' : 'socorrista');
+    setAssignedAccountType(solicitud.carnet || solicitud.socorrista_id || solicitud.tipo_usuario === 'socorrista' ? 'socorrista' : 'sistema');
     setAssignedSeccionalId(solicitud.seccional_id || '');
     setSendNotificationEmail(true);
     setAdminNotes('');
+
+    // Cargar expediente oficial del socorrista para comprobación visual del administrador
+    if (solicitud.socorrista_id || solicitud.carnet) {
+      setLoadingMatchedSoc(true);
+      try {
+        let query = supabase
+          .from('socorristas')
+          .select('id, carnet, primer_nombre, segundo_nombre, primer_apellido, segundo_apellido, dui, fecha_nacimiento, foto_url, cargo_institucional, estado, seccional_id, seccionales(id, nombre)');
+
+        if (solicitud.socorrista_id) {
+          query = query.eq('id', solicitud.socorrista_id);
+        } else if (solicitud.carnet) {
+          query = query.ilike('carnet', solicitud.carnet.trim());
+        }
+
+        const { data: socMatch } = await query.maybeSingle();
+        if (socMatch) {
+          setMatchedSocorrista(socMatch);
+          if (socMatch.seccional_id) {
+            setAssignedSeccionalId(socMatch.seccional_id);
+          }
+        }
+      } catch (e) {
+        console.warn('No se pudo cargar expediente del socorrista:', e);
+      } finally {
+        setLoadingMatchedSoc(false);
+      }
+    }
   };
 
   const handleConfirmApproval = async () => {
@@ -130,6 +167,9 @@ export default function SolicitudesRegistroTab({
 
       let generatedTempPassword: string | undefined;
 
+      const resolvedSocorristaId: number | null =
+        matchedSocorrista?.id ?? selectedSolicitud.socorrista_id ?? null;
+
       // 3. Si la solicitud no tenía auth_user_id (ej. por rate limit en registro público), crearlo directo con admin_create_user
       if (!targetAuthId && solEmail) {
         const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -142,7 +182,7 @@ export default function SolicitudesRegistroTab({
           p_password: tempPass,
           p_nombre_usuario: solNombre || solEmail.split('@')[0],
           p_role: assignedRole,
-          p_socorrista_id: null,
+          p_socorrista_id: resolvedSocorristaId,
           p_can_upload_files: false,
           p_custom_permissions: {},
           p_requires_password_reset: true,
@@ -154,13 +194,15 @@ export default function SolicitudesRegistroTab({
         }
       }
 
-      // 4. Activar usuario y asignar rol + nombre en public.user_roles
+      // 4. Activar usuario y asignar rol + tipo_cuenta + socorrista_id + nombre en public.user_roles
       if (targetAuthId) {
         const { error: roleUpdateError } = await supabase
           .from('user_roles')
           .upsert({
             id: targetAuthId,
             role: assignedRole,
+            tipo_cuenta: assignedAccountType,
+            socorrista_id: resolvedSocorristaId,
             activo: true,
             estado: 'activo',
             nombre_completo: solNombre || null,
@@ -170,13 +212,18 @@ export default function SolicitudesRegistroTab({
           });
 
         if (roleUpdateError) {
-          console.warn('Fallo upsert en user_roles con columnas completas, reintentando básico:', roleUpdateError);
+          console.warn('Fallo upsert en user_roles con columnas completas, reintentando sin tipo_cuenta:', roleUpdateError);
           await supabase
             .from('user_roles')
             .upsert({
               id: targetAuthId,
               role: assignedRole,
+              socorrista_id: resolvedSocorristaId,
+              activo: true,
+              estado: 'activo',
               nombre_completo: solNombre || null,
+              nombre_usuario: solNombre || null,
+              seccional_id: assignedSeccionalId ? Number(assignedSeccionalId) : null,
             });
         }
 
@@ -692,28 +739,113 @@ export default function SolicitudesRegistroTab({
                   <p className="text-2xs text-gray-500 font-mono">{selectedSolicitud.email}</p>
                 </div>
                 {selectedSolicitud.carnet && (
-                  <span className="px-2.5 py-1 rounded-full text-3xs font-medium bg-emerald-50 text-emerald-800 border border-emerald-200/60 font-mono">
+                  <span className="px-2.5 py-1 rounded-lg text-3xs font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200/60 font-mono tabular-nums">
                     {selectedSolicitud.carnet}
                   </span>
                 )}
               </div>
 
-              <div>
-                <label className="block text-3xs font-medium text-gray-500 uppercase tracking-wider mb-1">Rol a Asignar</label>
-                <select
-                  value={assignedRole}
-                  onChange={(e) => setAssignedRole(e.target.value)}
-                  className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2.5 text-xs font-medium text-gray-800 focus:bg-white focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 outline-none transition-all cursor-pointer"
-                >
-                  {roles.map(r => (
-                    <option key={r} value={r}>{r}</option>
-                  ))}
-                  {!roles.includes('socorrista') && <option value="socorrista">socorrista</option>}
-                  {!roles.includes('director') && <option value="director">director</option>}
-                  {!roles.includes('instructor') && <option value="instructor">instructor</option>}
-                  {!roles.includes('administrativo') && <option value="administrativo">administrativo</option>}
-                  {!roles.includes('admin') && <option value="admin">admin</option>}
-                </select>
+              {/* Comprobación contra ficha oficial del socorrista */}
+              {loadingMatchedSoc ? (
+                <div className="rounded-2xl border border-slate-200 p-3 text-xs text-slate-400">
+                  Consultando expediente oficial del carnet...
+                </div>
+              ) : matchedSocorrista ? (
+                <div className="rounded-2xl border border-emerald-200 bg-emerald-50/50 p-3.5 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold text-emerald-900 flex items-center gap-1.5">
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                      <span>Expediente oficial encontrado</span>
+                    </span>
+                    <span className="text-[11px] font-mono text-emerald-800 tabular-nums">
+                      {matchedSocorrista.carnet}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-3">
+                    {matchedSocorrista.foto_url ? (
+                      <img
+                        src={matchedSocorrista.foto_url}
+                        alt="Foto oficial"
+                        referrerPolicy="no-referrer"
+                        className="w-11 h-11 rounded-xl object-cover border border-emerald-200 shrink-0"
+                      />
+                    ) : null}
+                    <div className="min-w-0 text-[11px] text-slate-700 space-y-0.5">
+                      <p className="font-semibold text-slate-900 truncate">
+                        {[
+                          matchedSocorrista.primer_nombre,
+                          matchedSocorrista.segundo_nombre,
+                          matchedSocorrista.primer_apellido,
+                          matchedSocorrista.segundo_apellido,
+                        ]
+                          .filter(Boolean)
+                          .join(' ')}
+                      </p>
+                      <p className="font-mono tabular-nums">
+                        DUI: {matchedSocorrista.dui || 'Sin DUI'} · Nac.:{' '}
+                        {matchedSocorrista.fecha_nacimiento
+                          ? formatFechaSV(matchedSocorrista.fecha_nacimiento)
+                          : 'N/A'}
+                      </p>
+                      <p>
+                        Seccional:{' '}
+                        <strong>
+                          {Array.isArray(matchedSocorrista.seccionales)
+                            ? matchedSocorrista.seccionales[0]?.nombre
+                            : matchedSocorrista.seccionales?.nombre || 'N/A'}
+                        </strong>{' '}
+                        · {matchedSocorrista.estado || 'Activo'}
+                      </p>
+                    </div>
+                  </div>
+                  {selectedSolicitud.validacion_carnet?.verificado_en_registro && (
+                    <p className="text-[11px] text-emerald-800 pt-1 border-t border-emerald-200/70">
+                      Identidad pre-verificada en registro (Carnet + Fecha de nacimiento
+                      {selectedSolicitud.validacion_carnet?.dui_validado ? ' + Últimos 4 dígitos DUI' : ''}).
+                    </p>
+                  )}
+                </div>
+              ) : selectedSolicitud.carnet ? (
+                <div className="rounded-2xl border border-amber-200 bg-amber-50/60 p-3 text-[11px] text-amber-900 flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  <span>
+                    No se encontró un expediente con el carnet <strong className="font-mono">{selectedSolicitud.carnet}</strong>. Verifica el número antes de aprobar.
+                  </span>
+                </div>
+              ) : null}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-3xs font-medium text-gray-500 uppercase tracking-wider mb-1">
+                    Tipo de Cuenta (Tabla en Accesos)
+                  </label>
+                  <select
+                    value={assignedAccountType}
+                    onChange={(e) => setAssignedAccountType(e.target.value as 'socorrista' | 'sistema')}
+                    className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2.5 text-xs font-medium text-gray-800 focus:bg-white focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 outline-none transition-all cursor-pointer"
+                  >
+                    <option value="socorrista">Usuario Socorrista (Carnet)</option>
+                    <option value="sistema">Usuario del Sistema (Admin/Gestión)</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-3xs font-medium text-gray-500 uppercase tracking-wider mb-1">Rol / Nivel de Acceso</label>
+                  <select
+                    value={assignedRole}
+                    onChange={(e) => setAssignedRole(e.target.value)}
+                    className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2.5 text-xs font-medium text-gray-800 focus:bg-white focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 outline-none transition-all cursor-pointer"
+                  >
+                    {roles.map(r => (
+                      <option key={r} value={r}>{r}</option>
+                    ))}
+                    {!roles.includes('socorrista') && <option value="socorrista">socorrista</option>}
+                    {!roles.includes('director') && <option value="director">director</option>}
+                    {!roles.includes('instructor') && <option value="instructor">instructor</option>}
+                    {!roles.includes('administrativo') && <option value="administrativo">administrativo</option>}
+                    {!roles.includes('admin') && <option value="admin">admin</option>}
+                  </select>
+                </div>
               </div>
 
               <div>
