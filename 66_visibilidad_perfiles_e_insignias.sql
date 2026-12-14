@@ -562,6 +562,8 @@ BEGIN
         'segundo_cargo_administrativo', CASE WHEN COALESCE((v_vis->>'cargo_administrativo')::boolean, TRUE) THEN to_jsonb(s)->>'segundo_cargo_administrativo' ELSE NULL END,
         'cargo_jdn', CASE WHEN COALESCE((v_vis->>'cargo_administrativo')::boolean, TRUE) THEN to_jsonb(s)->>'cargo_jdn' ELSE NULL END,
         'estado', CASE WHEN COALESCE((v_vis->>'estado')::boolean, TRUE) THEN to_jsonb(s)->>'estado' ELSE NULL END,
+        'fecha_ingreso', CASE WHEN COALESCE((v_vis->>'fecha_ingreso')::boolean, TRUE) THEN to_jsonb(s)->>'fecha_ingreso' ELSE NULL END,
+        'antiguedad_orden', s.antiguedad_orden,
         'telefono', CASE WHEN COALESCE((v_vis->>'telefono')::boolean, FALSE) THEN to_jsonb(s)->>'telefono' ELSE NULL END,
         'tipo_sangre', CASE WHEN COALESCE((v_vis->>'tipo_sangre')::boolean, TRUE) THEN to_jsonb(s)->>'tipo_sangre' ELSE NULL END,
         'motorista_autorizado', CASE WHEN COALESCE((v_vis->>'motorista_autorizado')::boolean, FALSE) THEN (to_jsonb(s)->'motorista_autorizado') ELSE NULL END,
@@ -578,11 +580,21 @@ BEGIN
     '[]'::jsonb
   )
   INTO v_rows
-  FROM public.socorristas s
-  LEFT JOIN public.seccionales sec ON sec.id = s.seccional_id
-  WHERE s.seccional_id = v_my_seccional_id
-    AND (v_my_socorrista_id IS NULL OR s.id <> v_my_socorrista_id)
-    AND lower(COALESCE(s.estado, 'activo')) = 'activo';
+  FROM (
+    SELECT
+      soc.*,
+      ROW_NUMBER() OVER (
+        ORDER BY
+          CASE WHEN NULLIF(trim(COALESCE(to_jsonb(soc)->>'fecha_ingreso', '')), '') IS NULL THEN 1 ELSE 0 END ASC,
+          NULLIF(trim(COALESCE(to_jsonb(soc)->>'fecha_ingreso', '')), '') ASC,
+          soc.id ASC
+      ) AS antiguedad_orden
+    FROM public.socorristas soc
+    WHERE soc.seccional_id = v_my_seccional_id
+      AND (v_my_socorrista_id IS NULL OR soc.id <> v_my_socorrista_id)
+      AND lower(COALESCE(soc.estado, 'activo')) = 'activo'
+  ) s
+  LEFT JOIN public.seccionales sec ON sec.id = s.seccional_id;
 
   RETURN jsonb_build_object('ok', true, 'items', v_rows);
 END;
@@ -628,7 +640,13 @@ BEGIN
     SELECT
       s.*,
       COALESCE(sec.nombre, 'Sin seccional') AS seccional_nombre,
-      public.resolve_badge_visibility_for_socorrista(s.id, v_catalog, v_ctx) AS bvis
+      public.resolve_badge_visibility_for_socorrista(s.id, v_catalog, v_ctx) AS bvis,
+      ROW_NUMBER() OVER (
+        ORDER BY
+          CASE WHEN NULLIF(trim(COALESCE(to_jsonb(s)->>'fecha_ingreso', '')), '') IS NULL THEN 1 ELSE 0 END ASC,
+          NULLIF(trim(COALESCE(to_jsonb(s)->>'fecha_ingreso', '')), '') ASC,
+          s.id ASC
+      ) AS antiguedad_orden
     FROM public.socorristas s
     LEFT JOIN public.seccionales sec ON sec.id = s.seccional_id
     WHERE lower(COALESCE(s.estado, 'activo')) = 'activo'
@@ -654,6 +672,8 @@ BEGIN
         'segundo_cargo_administrativo', CASE WHEN COALESCE((m.bvis->>'cargo_administrativo')::boolean, FALSE) THEN to_jsonb(m)->>'segundo_cargo_administrativo' ELSE NULL END,
         'cargo_jdn', CASE WHEN COALESCE((m.bvis->>'cargo_administrativo')::boolean, FALSE) THEN to_jsonb(m)->>'cargo_jdn' ELSE NULL END,
         'estado', CASE WHEN COALESCE((m.bvis->>'estado')::boolean, FALSE) THEN to_jsonb(m)->>'estado' ELSE NULL END,
+        'fecha_ingreso', CASE WHEN COALESCE((m.bvis->>'fecha_ingreso')::boolean, FALSE) THEN to_jsonb(m)->>'fecha_ingreso' ELSE NULL END,
+        'antiguedad_orden', m.antiguedad_orden,
         'telefono', CASE WHEN COALESCE((m.bvis->>'telefono')::boolean, FALSE) THEN to_jsonb(m)->>'telefono' ELSE NULL END,
         'tipo_sangre', CASE WHEN COALESCE((m.bvis->>'tipo_sangre')::boolean, FALSE) THEN to_jsonb(m)->>'tipo_sangre' ELSE NULL END,
         'motorista_autorizado', CASE WHEN COALESCE((m.bvis->>'motorista_autorizado')::boolean, FALSE) THEN (to_jsonb(m)->'motorista_autorizado') ELSE NULL END,

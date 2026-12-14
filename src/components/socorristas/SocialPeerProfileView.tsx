@@ -465,7 +465,7 @@ export default function SocialPeerProfileView({
 
         {/* Avatar + Identidad centrada */}
         <div className="px-5 sm:px-8 pb-6">
-          <div className="-mt-16 sm:-mt-20 flex flex-col items-center text-center">
+          <div className="relative z-10 -mt-16 sm:-mt-20 flex flex-col items-center text-center">
             {visibility.foto_perfil && peer.foto_url ? (
               <img
                 src={peer.foto_url}

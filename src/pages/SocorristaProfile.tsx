@@ -61,6 +61,11 @@ import {
 } from '../lib/perfilSocialConfig';
 import VerificationBadgesList, { BadgeGlyph } from '../components/socorristas/VerificationBadgesList';
 import SocialPeerProfileView from '../components/socorristas/SocialPeerProfileView';
+import {
+  CarnetEmisionRecord,
+  fetchHistorialEmisionesCarnet,
+  formatNumeroEmisionLabel,
+} from '../lib/carnetHistorial';
 
 export default function SocorristaProfile() {
   const { id } = useParams();
@@ -452,6 +457,7 @@ export default function SocorristaProfile() {
 
   const [fechaGeneracion, setFechaGeneracion] = useState<string | null>(null);
   const [carnetGeneradoUrl, setCarnetGeneradoUrl] = useState<string | null>(null);
+  const [carnetHistorial, setCarnetHistorial] = useState<CarnetEmisionRecord[]>([]);
 
   useEffect(() => {
     fetchProfile();
@@ -473,12 +479,17 @@ export default function SocorristaProfile() {
     const fetchBadges = async () => {
       if (!id) return;
       try {
-        const [settingsRes, socBadges] = await Promise.all([
+        const [settingsRes, socBadges, histCarnet] = await Promise.all([
           fetchSocorristaProfileSettings(),
           fetchSocorristaInsignias(Number(id)),
+          fetchHistorialEmisionesCarnet(Number(id)),
         ]);
         setBadgesCatalog(settingsRes.settings.insignias_catalog);
         setAssignedBadges(socBadges);
+        setCarnetHistorial(histCarnet);
+        if (histCarnet.length > 0 && histCarnet[0].generado_at) {
+          setFechaGeneracion((prev) => prev || histCarnet[0].generado_at);
+        }
       } catch {}
     };
     fetchBadges();
@@ -2049,32 +2060,88 @@ export default function SocorristaProfile() {
                 <dt className="text-sm font-medium text-gray-500">Fecha de Ingreso</dt>
                 <dd className="mt-1 text-sm text-gray-900 sm:mt-0 sm:col-span-2">{socorrista.fecha_ingreso}</dd>
               </div>
-              {carnetGeneradoUrl && (
+              {(carnetGeneradoUrl || carnetHistorial.length > 0) && (
                 <div className="py-4 sm:py-5 sm:grid sm:grid-cols-3 sm:gap-4 sm:px-6">
-                  <dt className="text-sm font-medium text-gray-500">Carnet Generado</dt>
-                  <dd className="mt-1 text-sm text-gray-900 sm:mt-0 sm:col-span-2">
-                    {(permissions.ver_imagenes_socorristas || role === 'admin') ? (
-                      <WatermarkImage src={carnetGeneradoUrl} alt="Carnet" className="max-w-xs shadow-md border border-gray-200" isRounded={false} />
-                    ) : (
-                      <span className="text-sm text-gray-500 italic">No tienes permiso para ver esta imagen.</span>
+                  <dt className="text-sm font-medium text-gray-500">
+                    <div>Carnet Generado</div>
+                    {(carnetHistorial.length > 0 || Number(socorrista.carnet_emisiones_count || 0) > 0) && (
+                      <span className="mt-1.5 inline-flex items-center px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200/80 text-xs font-semibold tabular-nums">
+                        {formatNumeroEmisionLabel(
+                          Math.max(
+                            carnetHistorial[0]?.numero_emision || 0,
+                            Number(socorrista.carnet_emisiones_count || 0),
+                            carnetGeneradoUrl ? 1 : 0
+                          )
+                        )}
+                      </span>
                     )}
-                    {fechaGeneracion && (
-                      <p className="mt-2 text-xs text-gray-500">
-                        Generado el: {formatFechaHoraSV(fechaGeneracion)}
-                      </p>
+                  </dt>
+                  <dd className="mt-1 text-sm text-gray-900 sm:mt-0 sm:col-span-2 space-y-3">
+                    {carnetGeneradoUrl && (
+                      <div>
+                        {(permissions.ver_imagenes_socorristas || role === 'admin') ? (
+                          <WatermarkImage src={carnetGeneradoUrl} alt="Carnet" className="max-w-xs shadow-md border border-gray-200" isRounded={false} />
+                        ) : (
+                          <span className="text-sm text-gray-500 italic">No tienes permiso para ver esta imagen.</span>
+                        )}
+                        {fechaGeneracion && (
+                          <p className="mt-2 text-xs text-gray-500 font-mono tabular-nums">
+                            Última emisión: {formatFechaHoraSV(fechaGeneracion)}
+                            {socorrista.carnet_ultima_emision_por
+                              ? ` · por ${socorrista.carnet_ultima_emision_por}`
+                              : ''}
+                          </p>
+                        )}
+                        <div className="mt-2 flex space-x-4">
+                          {(permissions.descargar_carnet || role === 'admin') && (
+                            <>
+                              <button onClick={() => downloadImageWithWatermark('png')} className="text-primary hover:text-primary-hover text-sm font-medium cursor-pointer">
+                                Descargar PNG
+                              </button>
+                              <button onClick={() => downloadImageWithWatermark('jpeg')} className="text-primary hover:text-primary-hover text-sm font-medium cursor-pointer">
+                                Descargar JPG
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </div>
                     )}
-                    <div className="mt-2 flex space-x-4">
-                      {(permissions.descargar_carnet || role === 'admin') && (
-                        <>
-                          <button onClick={() => downloadImageWithWatermark('png')} className="text-primary hover:text-primary-hover text-sm font-medium">
-                            Descargar PNG
-                          </button>
-                          <button onClick={() => downloadImageWithWatermark('jpeg')} className="text-primary hover:text-primary-hover text-sm font-medium">
-                            Descargar JPG
-                          </button>
-                        </>
-                      )}
-                    </div>
+
+                    {/* Historial consecutivo de emisiones (1er, 2do, 3er carnet...) */}
+                    {carnetHistorial.length > 0 && (
+                      <div className="rounded-xl border border-slate-200/90 bg-slate-50/70 p-3 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-bold uppercase tracking-wider text-slate-600">
+                            Historial de emisiones de carnet
+                          </span>
+                          <span className="text-[11px] font-semibold text-slate-500 tabular-nums">
+                            {carnetHistorial.length}{' '}
+                            {carnetHistorial.length === 1 ? 'emisión' : 'emisiones'}
+                          </span>
+                        </div>
+                        <div className="divide-y divide-slate-200/70">
+                          {carnetHistorial.map((em) => (
+                            <div
+                              key={em.id}
+                              className="py-2 first:pt-0.5 last:pb-0 flex flex-wrap items-center justify-between gap-2 text-xs"
+                            >
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-white border border-emerald-200 text-emerald-700 font-bold tabular-nums shrink-0">
+                                  {formatNumeroEmisionLabel(em.numero_emision)}
+                                </span>
+                                <span className="text-slate-700 font-medium truncate">
+                                  {em.motivo || 'Generación de Carnet Digital'}
+                                </span>
+                              </div>
+                              <div className="text-[11px] text-slate-500 font-mono tabular-nums">
+                                {formatFechaHoraSV(em.generado_at)}
+                                {em.generado_por_nombre ? ` · ${em.generado_por_nombre}` : ''}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
                   </dd>
                 </div>
               )}

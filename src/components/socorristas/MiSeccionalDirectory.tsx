@@ -4,7 +4,9 @@ import {
   Users,
   LayoutGrid,
   List,
+  ChevronLeft,
   ChevronRight,
+  ArrowUpDown,
   Phone,
   Droplets,
   ShieldCheck,
@@ -45,6 +47,8 @@ export interface SeccionalPeerItem {
   segundo_cargo_administrativo?: string | null;
   cargo_jdn?: string | null;
   estado?: string | null;
+  fecha_ingreso?: string | null;
+  antiguedad_orden?: number | null;
   telefono?: string | null;
   tipo_sangre?: string | null;
   motorista_autorizado?: boolean | null;
@@ -66,6 +70,29 @@ interface MiSeccionalDirectoryProps {
 
 type DirectoryView = 'cards' | 'list';
 type DirectoryScopeTab = 'mi_seccional' | 'referentes';
+type DirectorySortOption =
+  | 'nombre_asc'
+  | 'nombre_desc'
+  | 'apellido_asc'
+  | 'apellido_desc'
+  | 'foto_desc'
+  | 'foto_asc'
+  | 'antiguedad_desc'
+  | 'antiguedad_asc';
+
+const PAGE_SIZE = 10;
+
+function parseIngresoTimestamp(val?: string | null): number | null {
+  if (!val) return null;
+  const datePart = String(val).split('T')[0];
+  const parts = datePart.split('-');
+  if (parts.length === 3) {
+    const t = Date.UTC(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
+    return Number.isNaN(t) ? null : t;
+  }
+  const t = Date.parse(String(val));
+  return Number.isNaN(t) ? null : t;
+}
 
 export default function MiSeccionalDirectory({
   embedded = false,
@@ -91,6 +118,8 @@ export default function MiSeccionalDirectory({
   const [searchTerm, setSearchTerm] = useState('');
   const [cargoFilter, setCargoFilter] = useState('todos');
   const [badgeFilter, setBadgeFilter] = useState<string>('todas');
+  const [sortBy, setSortBy] = useState<DirectorySortOption>('nombre_asc');
+  const [currentPage, setCurrentPage] = useState(1);
 
   const [internalItems, setInternalItems] = useState<SeccionalPeerItem[]>([]);
   const [internalLoading, setInternalLoading] = useState(!preloadedItems);
@@ -165,7 +194,7 @@ export default function MiSeccionalDirectory({
         supabase
           .from('socorristas')
           .select(
-            'id, primer_nombre, segundo_nombre, primer_apellido, segundo_apellido, foto_url, carnet, seccional_id, cargo_institucional, cargo_administrativo, segundo_cargo_administrativo, estado, telefono, tipo_sangre, motorista_autorizado, seccionales(nombre)'
+            'id, primer_nombre, segundo_nombre, primer_apellido, segundo_apellido, foto_url, carnet, seccional_id, cargo_institucional, cargo_administrativo, segundo_cargo_administrativo, estado, fecha_ingreso, telefono, tipo_sangre, motorista_autorizado, seccionales(nombre)'
           )
           .eq('seccional_id', mySecId)
           .ilike('estado', 'activo')
@@ -182,6 +211,14 @@ export default function MiSeccionalDirectory({
         const secNm = Array.isArray(secRel) ? secRel[0]?.nombre : secRel?.nombre;
         if (secNm) setResolvedSeccionalName(secNm);
       }
+
+      const sortedAntiguedad = [...rawRows].sort((a: any, b: any) => {
+        const aDate = a.fecha_ingreso ? String(a.fecha_ingreso) : '9999-99-99';
+        const bDate = b.fecha_ingreso ? String(b.fecha_ingreso) : '9999-99-99';
+        return aDate.localeCompare(bDate) || Number(a.id) - Number(b.id);
+      });
+      const antiguedadRank = new Map<number, number>();
+      sortedAntiguedad.forEach((r: any, idx: number) => antiguedadRank.set(Number(r.id), idx + 1));
 
       setInternalItems(
         rawRows.map((r: any) => {
@@ -203,6 +240,8 @@ export default function MiSeccionalDirectory({
               ? r.segundo_cargo_administrativo
               : null,
             estado: vis.estado ? r.estado : null,
+            fecha_ingreso: vis.fecha_ingreso ? r.fecha_ingreso : null,
+            antiguedad_orden: antiguedadRank.get(Number(r.id)) ?? 999999,
             telefono: vis.telefono ? r.telefono : null,
             tipo_sangre: vis.tipo_sangre ? r.tipo_sangre : null,
             motorista_autorizado: vis.motorista_autorizado ? r.motorista_autorizado : null,
@@ -283,6 +322,66 @@ export default function MiSeccionalDirectory({
       );
     });
   }, [activeSourceList, scopeTab, badgeFilter, searchTerm, cargoFilter]);
+
+  const sortedItems = useMemo(() => {
+    const list = [...filteredItems];
+    const getNombre = (p: SeccionalPeerItem) =>
+      [p.primer_nombre, p.segundo_nombre, p.primer_apellido, p.segundo_apellido]
+        .filter(Boolean)
+        .join(' ')
+        .trim()
+        .toLowerCase();
+    const getApellido = (p: SeccionalPeerItem) =>
+      [p.primer_apellido, p.segundo_apellido, p.primer_nombre, p.segundo_nombre]
+        .filter(Boolean)
+        .join(' ')
+        .trim()
+        .toLowerCase();
+    const hasFoto = (p: SeccionalPeerItem) => (p.foto_url && String(p.foto_url).trim() !== '' ? 1 : 0);
+
+    list.sort((a, b) => {
+      if (sortBy === 'nombre_asc') return getNombre(a).localeCompare(getNombre(b), 'es');
+      if (sortBy === 'nombre_desc') return getNombre(b).localeCompare(getNombre(a), 'es');
+      if (sortBy === 'apellido_asc') return getApellido(a).localeCompare(getApellido(b), 'es');
+      if (sortBy === 'apellido_desc') return getApellido(b).localeCompare(getApellido(a), 'es');
+      if (sortBy === 'foto_desc') {
+        const diff = hasFoto(b) - hasFoto(a);
+        return diff !== 0 ? diff : getNombre(a).localeCompare(getNombre(b), 'es');
+      }
+      if (sortBy === 'foto_asc') {
+        const diff = hasFoto(a) - hasFoto(b);
+        return diff !== 0 ? diff : getNombre(a).localeCompare(getNombre(b), 'es');
+      }
+      if (sortBy === 'antiguedad_desc' || sortBy === 'antiguedad_asc') {
+        const aTs = parseIngresoTimestamp(a.fecha_ingreso);
+        const bTs = parseIngresoTimestamp(b.fecha_ingreso);
+        if (aTs !== null || bTs !== null) {
+          if (aTs === null) return 1;
+          if (bTs === null) return -1;
+          const diff = sortBy === 'antiguedad_desc' ? aTs - bTs : bTs - aTs;
+          return diff !== 0 ? diff : getNombre(a).localeCompare(getNombre(b), 'es');
+        }
+        const aOrd = a.antiguedad_orden ?? Number.MAX_SAFE_INTEGER;
+        const bOrd = b.antiguedad_orden ?? Number.MAX_SAFE_INTEGER;
+        if (aOrd !== bOrd) {
+          return sortBy === 'antiguedad_desc' ? aOrd - bOrd : bOrd - aOrd;
+        }
+        return getNombre(a).localeCompare(getNombre(b), 'es');
+      }
+      return 0;
+    });
+
+    return list;
+  }, [filteredItems, sortBy]);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [searchTerm, cargoFilter, badgeFilter, scopeTab, sortBy]);
+
+  const totalPages = Math.max(1, Math.ceil(sortedItems.length / PAGE_SIZE));
+  const safePage = Math.min(currentPage, totalPages);
+  const startIndex = (safePage - 1) * PAGE_SIZE;
+  const paginatedItems = sortedItems.slice(startIndex, startIndex + PAGE_SIZE);
 
   const handleOpenPeer = (peerId: number) => {
     if (onSelectPeer) {
@@ -519,7 +618,26 @@ export default function MiSeccionalDirectory({
           )}
         </div>
 
-        <div className="flex items-center gap-2 justify-between sm:justify-end">
+        <div className="flex flex-wrap items-center gap-2 justify-between sm:justify-end">
+          <div className="inline-flex items-center gap-1.5 bg-white border border-slate-200/80 rounded-2xl px-2.5 py-2 flex-1 sm:flex-none">
+            <ArrowUpDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+            <select
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value as DirectorySortOption)}
+              aria-label="Ordenar compañeros por"
+              className="w-full sm:w-auto text-xs font-semibold text-slate-700 bg-transparent outline-none cursor-pointer"
+            >
+              <option value="nombre_asc">Nombre (A–Z)</option>
+              <option value="nombre_desc">Nombre (Z–A)</option>
+              <option value="apellido_asc">Apellido (A–Z)</option>
+              <option value="apellido_desc">Apellido (Z–A)</option>
+              <option value="foto_desc">Con foto primero</option>
+              <option value="foto_asc">Sin foto primero</option>
+              <option value="antiguedad_desc">Mayor antigüedad</option>
+              <option value="antiguedad_asc">Menor antigüedad</option>
+            </select>
+          </div>
+
           {uniqueCargos.length > 1 && (
             <select
               value={cargoFilter}
@@ -604,7 +722,7 @@ export default function MiSeccionalDirectory({
             embedded ? 'sm:grid-cols-2' : 'sm:grid-cols-2 lg:grid-cols-3'
           } gap-3.5`}
         >
-          {filteredItems.map((peer) => {
+          {paginatedItems.map((peer) => {
             const effVis = getItemVisibility(peer);
             const pName = [
               peer.primer_nombre,
@@ -746,7 +864,7 @@ export default function MiSeccionalDirectory({
         /* MODO LISTA SENCILLA Y ORDENADA (Sin columnas administrativas)   */
         /* =============================================================== */
         <div className="bg-white rounded-3xl border border-slate-200/80 divide-y divide-slate-100 overflow-hidden">
-          {filteredItems.map((peer) => {
+          {paginatedItems.map((peer) => {
             const effVis = getItemVisibility(peer);
             const pName = [
               peer.primer_nombre,
@@ -836,6 +954,46 @@ export default function MiSeccionalDirectory({
               </div>
             );
           })}
+        </div>
+      )}
+
+      {/* Paginación de 10 elementos */}
+      {!loading && sortedItems.length > PAGE_SIZE && (
+        <div className="bg-white rounded-2xl border border-slate-200/80 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <p className="text-xs text-slate-500 text-center sm:text-left tabular-nums">
+            Mostrando{' '}
+            <span className="font-semibold text-slate-800">{startIndex + 1}</span>–
+            <span className="font-semibold text-slate-800">
+              {Math.min(startIndex + PAGE_SIZE, sortedItems.length)}
+            </span>{' '}
+            de <span className="font-semibold text-slate-800">{sortedItems.length}</span>
+          </p>
+
+          <div className="flex items-center justify-center gap-1.5">
+            <button
+              type="button"
+              disabled={safePage <= 1}
+              onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+            >
+              <ChevronLeft className="w-3.5 h-3.5" />
+              <span>Anterior</span>
+            </button>
+
+            <span className="px-2.5 text-xs font-semibold text-slate-700 tabular-nums">
+              Página {safePage} de {totalPages}
+            </span>
+
+            <button
+              type="button"
+              disabled={safePage >= totalPages}
+              onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+            >
+              <span>Siguiente</span>
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
       )}
     </div>

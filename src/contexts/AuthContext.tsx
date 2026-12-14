@@ -468,6 +468,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           ...permData.permissions,
           ver_todas_seccionales: permData.permissions.ver_todas_seccionales ?? (currentRole === 'admin'),
           view_mi_perfil: permData.permissions.view_mi_perfil ?? true,
+          ver_mi_carnet_digital: permData.permissions.ver_mi_carnet_digital ?? true,
+          descargar_mi_carnet_digital: permData.permissions.descargar_mi_carnet_digital ?? (currentRole === 'admin'),
           aprobar_cambios_perfil_socorrista: permData.permissions.aprobar_cambios_perfil_socorrista ?? (currentRole === 'admin'),
           view_dashboard: permData.permissions.view_dashboard ?? defaultOperational,
           view_directorio: permData.permissions.view_directorio ?? defaultOperational,
@@ -538,6 +540,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           resolvedPerms = {
             ver_todas_seccionales: true,
             view_mi_perfil: true,
+            ver_mi_carnet_digital: true,
+            descargar_mi_carnet_digital: true,
             aprobar_cambios_perfil_socorrista: true,
             view_dashboard: true, view_socorristas: true, add_socorristas: true, edit_socorristas: true,
             subir_expediente_socorrista: true, ver_expediente_socorrista: true, descargar_expediente_socorrista: true,
@@ -565,6 +569,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           resolvedPerms = {
             ver_todas_seccionales: false,
             view_mi_perfil: true,
+            ver_mi_carnet_digital: true,
+            descargar_mi_carnet_digital: false,
             aprobar_cambios_perfil_socorrista: false,
             view_dashboard: true, view_socorristas: false, add_socorristas: false, edit_socorristas: false,
             subir_expediente_socorrista: false, ver_expediente_socorrista: false, descargar_expediente_socorrista: false,
@@ -592,6 +598,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           resolvedPerms = {
             ver_todas_seccionales: false,
             view_mi_perfil: true,
+            ver_mi_carnet_digital: true,
+            descargar_mi_carnet_digital: false,
             aprobar_cambios_perfil_socorrista: false,
             view_dashboard: true, view_socorristas: true, add_socorristas: false, edit_socorristas: true,
             subir_expediente_socorrista: true, ver_expediente_socorrista: true, descargar_expediente_socorrista: true,
@@ -619,6 +627,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           resolvedPerms = {
             ver_todas_seccionales: false,
             view_mi_perfil: true,
+            ver_mi_carnet_digital: true,
+            descargar_mi_carnet_digital: false,
             aprobar_cambios_perfil_socorrista: false,
             view_dashboard: false, view_socorristas: false, add_socorristas: false, edit_socorristas: false,
             subir_expediente_socorrista: false, ver_expediente_socorrista: false, descargar_expediente_socorrista: false,

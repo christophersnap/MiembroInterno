@@ -2,6 +2,7 @@ import React from 'react';
 import { X, IdCard, Download, Calendar } from 'lucide-react';
 import WatermarkImage from '../WatermarkImage';
 import { formatFechaHoraSV } from '../../utils/dateUtils';
+import { formatNumeroEmisionLabel } from '../../lib/carnetHistorial';
 
 interface GeneratedCarnetModalProps {
   open: boolean;
@@ -10,6 +11,7 @@ interface GeneratedCarnetModalProps {
   carnetNumber?: string | null;
   fullName: string;
   fechaGeneracion?: string | null;
+  numeroEmision?: number | null;
   allowDownload?: boolean;
 }
 
@@ -20,6 +22,7 @@ export default function GeneratedCarnetModal({
   carnetNumber,
   fullName,
   fechaGeneracion,
+  numeroEmision,
   allowDownload = false,
 }: GeneratedCarnetModalProps) {
   if (!open) return null;
@@ -88,11 +91,20 @@ export default function GeneratedCarnetModal({
                 />
               </div>
 
-              {fechaGeneracion && (
-                <p className="mt-3 inline-flex items-center gap-1.5 text-[11px] font-mono text-slate-500 tabular-nums">
-                  <Calendar className="w-3.5 h-3.5 text-slate-400" />
-                  <span>Emitido el {formatFechaHoraSV(fechaGeneracion)}</span>
-                </p>
+              {(fechaGeneracion || (numeroEmision && numeroEmision > 0)) && (
+                <div className="mt-3 flex flex-wrap items-center justify-center gap-2 text-[11px] font-mono text-slate-500 tabular-nums">
+                  {numeroEmision && numeroEmision > 0 && (
+                    <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200/80 font-semibold">
+                      {formatNumeroEmisionLabel(numeroEmision)}
+                    </span>
+                  )}
+                  {fechaGeneracion && (
+                    <span className="inline-flex items-center gap-1.5">
+                      <Calendar className="w-3.5 h-3.5 text-slate-400" />
+                      <span>Emitido el {formatFechaHoraSV(fechaGeneracion)}</span>
+                    </span>
+                  )}
+                </div>
               )}
 
               {allowDownload && (

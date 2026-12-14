@@ -15,6 +15,7 @@ import { optimizeImageForUpload, getExtensionFromFile } from '../utils/imageOpti
 import { uploadCarnetPhotoWithFallback } from '../utils/solicitudesCarnet';
 import { loadImageSafelyAsDataUrl } from '../utils/carnetPhotoAnalyzer';
 import { formatFechaSV, getElSalvadorIsoTimestamp } from '../utils/dateUtils';
+import { formatNumeroEmisionLabel, registrarEmisionCarnet } from '../lib/carnetHistorial';
 
 export const VERIFICATION_FIELD_DEFINITIONS = [
   { id: 'foto', label: 'Fotografía Oficial' },
@@ -1329,7 +1330,19 @@ export default function GenerarCarnet() {
         }
       }
 
-      // Add to history
+      const emisionRes = await registrarEmisionCarnet({
+        socorristaId: Number(selectedSocorrista.id),
+        carnetUrl: publicUrl,
+        carnetNumero: selectedSocorrista.carnet || null,
+        motivo: selectedSocorrista.solicitud
+          ? 'Generación de Carnet por Solicitud'
+          : 'Generación de Carnet Digital',
+        generadoPorNombre: userName || 'Administración',
+        origen: 'generar_carnet',
+      });
+      const emisionLabel = formatNumeroEmisionLabel(emisionRes.numeroEmision);
+
+      // Add to history (tabla histórica legada historial_carnet)
       const { data: maxIdData } = await supabase
         .from('historial_carnet')
         .select('id')
@@ -1347,7 +1360,7 @@ export default function GenerarCarnet() {
           ...(nextId ? { id: nextId } : {}),
           socorrista_id: selectedSocorrista.id,
           carnet_nuevo: selectedSocorrista.carnet,
-          motivo: 'Generación de Carnet',
+          motivo: `Generación de Carnet (${emisionLabel})`,
         });
 
       if (historyError) {
@@ -1465,13 +1478,16 @@ export default function GenerarCarnet() {
         nombre: `${selectedSocorrista.primer_nombre} ${selectedSocorrista.primer_apellido}`,
         carnet: selectedSocorrista.carnet,
         url: publicUrl,
+        numero_emision: emisionRes.numeroEmision,
+        emision_etiqueta: emisionLabel,
+        generado_at: emisionRes.generadoAt,
         solicitud_estado: 'Completado',
       });
 
       window.dispatchEvent(new Event('solicitudes_updated'));
       setSaveFeedback({
         type: 'success',
-        text: `Carnet de ${selectedSocorrista.primer_nombre} ${selectedSocorrista.primer_apellido} generado y solicitud marcada como Completado.`,
+        text: `${emisionLabel} de ${selectedSocorrista.primer_nombre} ${selectedSocorrista.primer_apellido} generado correctamente y registrado en el historial.`,
       });
       setSelectedSocorrista(null);
       fetchData(); // Refresh accepted queue

@@ -57,6 +57,7 @@ import VerificationBadgesList from '../components/socorristas/VerificationBadges
 import GeneratedCarnetModal from '../components/socorristas/GeneratedCarnetModal';
 import SocialPeerProfileView from '../components/socorristas/SocialPeerProfileView';
 import MiSeccionalDirectory from '../components/socorristas/MiSeccionalDirectory';
+import { fetchHistorialEmisionesCarnet } from '../lib/carnetHistorial';
 
 const TIPOS_SANGRE = ['O+', 'O-', 'A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'Desconocido'];
 const CLASES_LICENCIA_VEHICULO = ['Particular', 'Liviana', 'Pesada', 'Pesada T', 'Juvenil'];
@@ -99,7 +100,15 @@ function computeYearsOfService(fechaIngreso?: string | null): string {
 }
 
 export default function MiPerfilSocorrista() {
-  const { user, socorristaId, socorristaCarnet, userName } = useAuth();
+  const { user, role, permissions, socorristaId, socorristaCarnet, userName } = useAuth();
+
+  const canViewOwnCarnet = Boolean(
+    role === 'admin' || role === 'superadmin' || permissions.ver_mi_carnet_digital
+  );
+  const canDownloadOwnCarnet = Boolean(
+    canViewOwnCarnet &&
+      (role === 'admin' || role === 'superadmin' || permissions.descargar_mi_carnet_digital)
+  );
 
   const [loading, setLoading] = useState(true);
   const [socorrista, setSocorrista] = useState<any>(null);
@@ -111,6 +120,7 @@ export default function MiPerfilSocorrista() {
   // Carnet oficial YA generado (no inventa uno nuevo)
   const [carnetGeneradoUrl, setCarnetGeneradoUrl] = useState<string | null>(null);
   const [fechaGeneracionCarnet, setFechaGeneracionCarnet] = useState<string | null>(null);
+  const [carnetEmisionNumero, setCarnetEmisionNumero] = useState<number | null>(null);
 
   // Insignias y configuración social de compañeros de seccional
   const [assignedBadges, setAssignedBadges] = useState<BadgeId[]>([]);
@@ -186,7 +196,7 @@ export default function MiPerfilSocorrista() {
           supabase
             .from('socorristas')
             .select(
-              'id, primer_nombre, segundo_nombre, primer_apellido, segundo_apellido, foto_url, carnet, seccional_id, cargo_institucional, cargo_administrativo, segundo_cargo_administrativo, cargo_jdn, estado, seccionales(nombre)'
+              'id, primer_nombre, segundo_nombre, primer_apellido, segundo_apellido, foto_url, carnet, seccional_id, cargo_institucional, cargo_administrativo, segundo_cargo_administrativo, cargo_jdn, estado, fecha_ingreso, seccionales(nombre)'
             )
             .eq('seccional_id', seccionalIdVal)
             .neq('id', socorristaId || 0)
@@ -198,6 +208,14 @@ export default function MiPerfilSocorrista() {
           const onlyActive = listRes.data.filter(
             (r: any) => String(r.estado || 'Activo').trim().toLowerCase() === 'activo'
           );
+          const sortedByAntiguedad = [...onlyActive].sort((a: any, b: any) => {
+            const aDate = a.fecha_ingreso ? String(a.fecha_ingreso) : '9999-99-99';
+            const bDate = b.fecha_ingreso ? String(b.fecha_ingreso) : '9999-99-99';
+            return aDate.localeCompare(bDate) || Number(a.id) - Number(b.id);
+          });
+          const antiguedadRank = new Map<number, number>();
+          sortedByAntiguedad.forEach((r: any, idx: number) => antiguedadRank.set(Number(r.id), idx + 1));
+
           setCompas(
             onlyActive.map((r: any) => ({
               id: r.id,
@@ -215,6 +233,8 @@ export default function MiPerfilSocorrista() {
                 : null,
               cargo_institucional: vis.cargo_institucional ? r.cargo_institucional : null,
               estado: vis.estado ? r.estado : null,
+              fecha_ingreso: vis.fecha_ingreso ? r.fecha_ingreso : null,
+              antiguedad_orden: antiguedadRank.get(Number(r.id)) ?? 999999,
               insignia_ids: vis.insignias ? mapRes.map[Number(r.id)] || [] : [],
             }))
           );
@@ -274,10 +294,20 @@ export default function MiPerfilSocorrista() {
         setSocorrista(formatted);
         populateEditForm(formatted);
 
-        // Resolver carnet oficial YA generado
-        const resolvedCarnet = await resolveGeneratedCarnetUrl(socRes.data);
+        // Resolver carnet oficial YA generado + número de emisión consecutivo
+        const [resolvedCarnet, histCarnet] = await Promise.all([
+          resolveGeneratedCarnetUrl(socRes.data),
+          fetchHistorialEmisionesCarnet(socorristaId),
+        ]);
         setCarnetGeneradoUrl(resolvedCarnet.url);
-        setFechaGeneracionCarnet(resolvedCarnet.fechaGeneracion);
+        setFechaGeneracionCarnet(
+          histCarnet[0]?.generado_at || resolvedCarnet.fechaGeneracion || null
+        );
+        const countFromRow = Number(socRes.data.carnet_emisiones_count || 0);
+        const countFromHist = histCarnet[0]?.numero_emision || 0;
+        setCarnetEmisionNumero(
+          Math.max(countFromRow, countFromHist) || (resolvedCarnet.url ? 1 : null)
+        );
       }
 
       if (!cursosRes.error && Array.isArray(cursosRes.data)) {
@@ -699,19 +729,21 @@ export default function MiPerfilSocorrista() {
             <span className="text-xs font-semibold tracking-tight">Cruz Verde Salvadoreña</span>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setShowCarnetModal(true)}
-            className="absolute top-3.5 right-3.5 sm:right-5 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-black/25 hover:bg-black/40 backdrop-blur-md text-white text-xs font-semibold border border-white/15 transition-colors cursor-pointer"
-          >
-            <IdCard className="w-3.5 h-3.5" />
-            <span>Mi Carnet</span>
-          </button>
+          {canViewOwnCarnet && (
+            <button
+              type="button"
+              onClick={() => setShowCarnetModal(true)}
+              className="absolute top-3.5 right-3.5 sm:right-5 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-black/25 hover:bg-black/40 backdrop-blur-md text-white text-xs font-semibold border border-white/15 transition-colors cursor-pointer"
+            >
+              <IdCard className="w-3.5 h-3.5" />
+              <span>Mi Carnet</span>
+            </button>
+          )}
         </div>
 
         {/* Avatar circular superpuesto + Identidad centrada */}
         <div className="px-5 sm:px-8 pb-6">
-          <div className="-mt-16 sm:-mt-20 flex flex-col items-center text-center">
+          <div className="relative z-10 -mt-16 sm:-mt-20 flex flex-col items-center text-center">
             <div className="relative">
               {socorrista.foto_url ? (
                 <img
@@ -806,7 +838,11 @@ export default function MiPerfilSocorrista() {
             </div>
 
             {/* Botonera principal */}
-            <div className="mt-5 w-full max-w-sm grid grid-cols-2 gap-2.5">
+            <div
+              className={`mt-5 w-full max-w-sm grid gap-2.5 ${
+                canViewOwnCarnet ? 'grid-cols-2' : 'grid-cols-1'
+              }`}
+            >
               <button
                 type="button"
                 onClick={openEditSheet}
@@ -817,14 +853,16 @@ export default function MiPerfilSocorrista() {
                 <span>{pendingRequest ? 'En revisión' : 'Editar perfil'}</span>
               </button>
 
-              <button
-                type="button"
-                onClick={() => setShowCarnetModal(true)}
-                className="min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-2xl bg-slate-100 hover:bg-slate-200/80 text-slate-900 text-sm font-semibold transition-all active:scale-[0.99] cursor-pointer"
-              >
-                <IdCard className="w-4 h-4 text-emerald-700" />
-                <span>Carnet digital</span>
-              </button>
+              {canViewOwnCarnet && (
+                <button
+                  type="button"
+                  onClick={() => setShowCarnetModal(true)}
+                  className="min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-2xl bg-slate-100 hover:bg-slate-200/80 text-slate-900 text-sm font-semibold transition-all active:scale-[0.99] cursor-pointer"
+                >
+                  <IdCard className="w-4 h-4 text-emerald-700" />
+                  <span>Carnet digital</span>
+                </button>
+              )}
             </div>
           </div>
         </div>
@@ -1374,13 +1412,14 @@ export default function MiPerfilSocorrista() {
       {/* MODAL: CARNET DIGITAL OFICIAL YA GENERADO (NO CREA UNO NUEVO)         */}
       {/* ===================================================================== */}
       <GeneratedCarnetModal
-        open={showCarnetModal}
+        open={canViewOwnCarnet && showCarnetModal}
         onClose={() => setShowCarnetModal(false)}
         carnetUrl={carnetGeneradoUrl}
         carnetNumber={socorrista.carnet}
         fullName={fullName}
         fechaGeneracion={fechaGeneracionCarnet}
-        allowDownload={true}
+        numeroEmision={carnetEmisionNumero}
+        allowDownload={canDownloadOwnCarnet}
       />
 
       {/* ===================================================================== */}

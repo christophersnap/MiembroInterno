@@ -36,6 +36,8 @@ const PERMISSION_CATEGORIES: Record<string, { label: string; keys: string[] }> =
     label: 'Socorristas y Conoce a tu Socorrista',
     keys: [
       'view_mi_perfil',
+      'ver_mi_carnet_digital',
+      'descargar_mi_carnet_digital',
       'aprobar_cambios_perfil_socorrista',
       'view_socorristas',
       'add_socorristas',

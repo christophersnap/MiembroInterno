@@ -802,6 +802,8 @@ export interface VisibleBadgedElement {
   segundo_cargo_administrativo?: string | null;
   cargo_jdn?: string | null;
   estado?: string | null;
+  fecha_ingreso?: string | null;
+  antiguedad_orden?: number | null;
   telefono?: string | null;
   tipo_sangre?: string | null;
   motorista_autorizado?: boolean | null;
@@ -852,7 +854,7 @@ export async function fetchVisibleBadgedElements(
       supabase
         .from('socorristas')
         .select(
-          'id, primer_nombre, segundo_nombre, primer_apellido, segundo_apellido, foto_url, carnet, seccional_id, cargo_institucional, cargo_administrativo, segundo_cargo_administrativo, estado, telefono, tipo_sangre, motorista_autorizado, seccionales(nombre)'
+          'id, primer_nombre, segundo_nombre, primer_apellido, segundo_apellido, foto_url, carnet, seccional_id, cargo_institucional, cargo_administrativo, segundo_cargo_administrativo, estado, fecha_ingreso, telefono, tipo_sangre, motorista_autorizado, seccionales(nombre)'
         )
         .in('id', socIds)
         .ilike('estado', 'activo')
@@ -870,7 +872,16 @@ export async function fetchVisibleBadgedElements(
       fullBadgeMap[sid].push(r.insignia_id as BadgeId);
     });
 
-    return (socRes.data || []).map((row: any) => {
+    const rawRows = socRes.data || [];
+    const byAntiguedad = [...rawRows].sort((a: any, b: any) => {
+      const aDate = a.fecha_ingreso ? String(a.fecha_ingreso) : '9999-99-99';
+      const bDate = b.fecha_ingreso ? String(b.fecha_ingreso) : '9999-99-99';
+      return aDate.localeCompare(bDate) || Number(a.id) - Number(b.id);
+    });
+    const antiguedadRank = new Map<number, number>();
+    byAntiguedad.forEach((r: any, idx: number) => antiguedadRank.set(Number(r.id), idx + 1));
+
+    return rawRows.map((row: any) => {
       const sid = Number(row.id);
       const assigned = fullBadgeMap[sid] || [];
       const eff = computeBadgeOnlyVisibility(assigned, catalog) || DEFAULT_PEER_VISIBILITY;
@@ -893,6 +904,8 @@ export async function fetchVisibleBadgedElements(
           ? row.segundo_cargo_administrativo
           : null,
         estado: eff.estado ? row.estado : null,
+        fecha_ingreso: eff.fecha_ingreso ? row.fecha_ingreso : null,
+        antiguedad_orden: antiguedadRank.get(sid) ?? 999999,
         telefono: eff.telefono ? row.telefono : null,
         tipo_sangre: eff.tipo_sangre ? row.tipo_sangre : null,
         motorista_autorizado: eff.motorista_autorizado ? row.motorista_autorizado : null,

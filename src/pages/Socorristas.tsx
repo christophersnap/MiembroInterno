@@ -714,6 +714,37 @@ export default function Socorristas() {
   })();
 
   const sortedData = [...filteredData].sort((a, b) => {
+    if (sortConfig.key === 'fecha_ingreso') {
+      const parseTs = (val: any): number | null => {
+        if (!val) return null;
+        const s = String(val).split('T')[0];
+        const parts = s.split('-');
+        if (parts.length === 3) {
+          const t = Date.UTC(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
+          return Number.isNaN(t) ? null : t;
+        }
+        const t = Date.parse(String(val));
+        return Number.isNaN(t) ? null : t;
+      };
+      const aTs = parseTs(a.fecha_ingreso);
+      const bTs = parseTs(b.fecha_ingreso);
+      if (aTs === null && bTs === null) return 0;
+      if (aTs === null) return 1;
+      if (bTs === null) return -1;
+      return sortConfig.direction === 'asc' ? aTs - bTs : bTs - aTs;
+    }
+
+    if (sortConfig.key === 'foto_url') {
+      const aHas = a.foto_url ? 1 : 0;
+      const bHas = b.foto_url ? 1 : 0;
+      if (aHas !== bHas) {
+        return sortConfig.direction === 'desc' ? bHas - aHas : aHas - bHas;
+      }
+      const aName = `${a.primer_nombre || ''} ${a.primer_apellido || ''}`.toLowerCase();
+      const bName = `${b.primer_nombre || ''} ${b.primer_apellido || ''}`.toLowerCase();
+      return aName.localeCompare(bName, 'es');
+    }
+
     const aValue = (a[sortConfig.key] || '').toString().toLowerCase();
     const bValue = (b[sortConfig.key] || '').toString().toLowerCase();
 
@@ -1268,6 +1299,30 @@ export default function Socorristas() {
                 <Filter className="mr-1.5 h-3.5 w-3.5" />
                 <span>Filtros</span>
               </button>
+
+              <div className="inline-flex items-center gap-1.5 px-2.5 py-1.5 border border-slate-200 rounded-xl bg-white shrink-0">
+                <ArrowUpDown className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                <select
+                  aria-label="Ordenar personal por"
+                  value={`${sortConfig.key}:${sortConfig.direction}`}
+                  onChange={(e) => {
+                    const [key, direction] = e.target.value.split(':') as [string, 'asc' | 'desc'];
+                    setSortConfig({ key, direction });
+                    setCurrentPage(1);
+                  }}
+                  className="text-xs font-semibold text-slate-700 bg-transparent outline-none cursor-pointer"
+                >
+                  <option value="primer_nombre:asc">Nombre (A–Z)</option>
+                  <option value="primer_nombre:desc">Nombre (Z–A)</option>
+                  <option value="primer_apellido:asc">Apellido (A–Z)</option>
+                  <option value="primer_apellido:desc">Apellido (Z–A)</option>
+                  <option value="fecha_ingreso:asc">Antigüedad (Más antiguo)</option>
+                  <option value="fecha_ingreso:desc">Antigüedad (Más reciente)</option>
+                  <option value="foto_url:desc">Con foto primero</option>
+                  <option value="carnet:asc">Carnet (A–Z)</option>
+                  <option value="carnet:desc">Carnet (Z–A)</option>
+                </select>
+              </div>
 
               {effectiveViewMode === 'list' && !useMobileCompactList && !isPhoneLandscape && (
                 <div className="relative" ref={columnDropdownRef}>

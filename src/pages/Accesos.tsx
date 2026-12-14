@@ -2609,6 +2609,8 @@ NOTIFY pgrst, 'reload schema';`;
   const permissionLabels: Record<string, string> = {
     ver_todas_seccionales: 'Ver y gestionar todas las seccionales (Nivel Nacional)',
     view_mi_perfil: 'Ver y solicitar cambios en Mi Perfil de Socorrista',
+    ver_mi_carnet_digital: 'Ver su propio Carnet Digital en Mi Perfil',
+    descargar_mi_carnet_digital: 'Descargar su propio Carnet Digital desde Mi Perfil',
     aprobar_cambios_perfil_socorrista: 'Aprobar o rechazar cambios de perfil solicitados por socorristas',
     view_dashboard: 'Ver Panel Principal',
     view_socorristas: 'Ver listado de Socorristas',
@@ -2683,6 +2685,8 @@ NOTIFY pgrst, 'reload schema';`;
       keys: [
         'ver_todas_seccionales',
         'view_mi_perfil',
+        'ver_mi_carnet_digital',
+        'descargar_mi_carnet_digital',
         'aprobar_cambios_perfil_socorrista',
         'view_socorristas',
         'add_socorristas',

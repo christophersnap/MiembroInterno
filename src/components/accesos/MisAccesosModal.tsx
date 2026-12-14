@@ -30,6 +30,16 @@ const PERMISSION_DESCRIPTIONS: Record<string, PermissionMeta> = {
     desc: 'Consultar su expediente personal por carnet y solicitar actualización de datos editables.',
     category: 'Socorristas y Méritos',
   },
+  ver_mi_carnet_digital: {
+    label: 'Ver Mi Carnet Digital',
+    desc: 'Visualizar su propio carnet institucional digital dentro de Mi Perfil.',
+    category: 'Socorristas y Méritos',
+  },
+  descargar_mi_carnet_digital: {
+    label: 'Descargar Mi Carnet Digital',
+    desc: 'Descargar una copia de su propio carnet digital desde Mi Perfil.',
+    category: 'Socorristas y Méritos',
+  },
   aprobar_cambios_perfil_socorrista: {
     label: 'Aprobar Cambios de Perfil de Socorristas',
     desc: 'Revisar, aprobar o rechazar actualizaciones de foto y datos enviadas por socorristas.',
