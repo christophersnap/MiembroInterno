@@ -1,4 +1,5 @@
-import React, { useId, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   BadgeIconKey,
   BadgeId,
@@ -243,22 +244,64 @@ export function VerificationBadgeItem({
   size?: 'sm' | 'md' | 'lg';
 }) {
   const [open, setOpen] = useState(false);
+  const [coords, setCoords] = useState<{
+    top: number;
+    left: number;
+    placement: 'top' | 'bottom';
+  } | null>(null);
+  const triggerRef = useRef<HTMLSpanElement>(null);
   const color = sanitizeHexColor(badge.color);
 
   const iconSize =
     size === 'sm' ? 'w-[18px] h-[18px]' : size === 'lg' ? 'w-6 h-6' : 'w-[22px] h-[22px]';
 
+  const updatePosition = () => {
+    if (!triggerRef.current || typeof window === 'undefined') return;
+    const rect = triggerRef.current.getBoundingClientRect();
+    const centerX = rect.left + rect.width / 2;
+    const halfWidth = 120;
+    const clampedLeft = Math.min(
+      Math.max(centerX, halfWidth + 12),
+      window.innerWidth - halfWidth - 12
+    );
+    const placement: 'top' | 'bottom' = rect.top >= 96 ? 'top' : 'bottom';
+    const top = placement === 'top' ? rect.top - 8 : rect.bottom + 8;
+    setCoords({ top, left: clampedLeft, placement });
+  };
+
+  useEffect(() => {
+    if (!open) return;
+    updatePosition();
+    const handleScrollOrResize = () => setOpen(false);
+    window.addEventListener('scroll', handleScrollOrResize, true);
+    window.addEventListener('resize', handleScrollOrResize);
+    return () => {
+      window.removeEventListener('scroll', handleScrollOrResize, true);
+      window.removeEventListener('resize', handleScrollOrResize);
+    };
+  }, [open]);
+
+  const handleOpen = () => {
+    updatePosition();
+    setOpen(true);
+  };
+
   return (
     <span
+      ref={triggerRef}
       className="relative inline-flex items-center justify-center align-middle"
-      onMouseEnter={() => setOpen(true)}
+      onMouseEnter={handleOpen}
       onMouseLeave={() => setOpen(false)}
     >
       <button
         type="button"
         onClick={(e) => {
           e.stopPropagation();
-          setOpen((v) => !v);
+          if (open) {
+            setOpen(false);
+          } else {
+            handleOpen();
+          }
         }}
         onBlur={() => setOpen(false)}
         aria-label={`${badge.nombre}: ${badge.tooltip}`}
@@ -272,28 +315,41 @@ export function VerificationBadgeItem({
         />
       </button>
 
-      {open && (
-        <span
-          role="tooltip"
-          className="pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2 z-50 w-max max-w-[235px] rounded-xl bg-slate-900/95 backdrop-blur-md text-white px-3 py-2 text-left shadow-xl border border-white/10"
-        >
-          <span className="flex items-center gap-1.5 text-[11px] font-bold leading-tight text-white">
-            <BadgeGlyph
-              icono={badge.icono}
-              color={color}
-              estilo={badge.estilo === 'outline' ? 'solid' : badge.estilo}
-              className="w-3.5 h-3.5 shrink-0"
-            />
-            <span className="truncate">{badge.nombre}</span>
-          </span>
-          {badge.tooltip && (
-            <span className="mt-0.5 block text-[11px] font-normal leading-snug text-slate-200 whitespace-normal">
-              {badge.tooltip}
+      {open &&
+        coords &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <span
+            role="tooltip"
+            style={{
+              position: 'fixed',
+              top: coords.top,
+              left: coords.left,
+              transform:
+                coords.placement === 'top'
+                  ? 'translate(-50%, -100%)'
+                  : 'translate(-50%, 0)',
+              zIndex: 9999,
+            }}
+            className="pointer-events-none w-max max-w-[235px] rounded-xl bg-slate-900/95 backdrop-blur-md text-white px-3 py-2 text-left shadow-xl border border-white/10"
+          >
+            <span className="flex items-center gap-1.5 text-[11px] font-bold leading-tight text-white">
+              <BadgeGlyph
+                icono={badge.icono}
+                color={color}
+                estilo={badge.estilo === 'outline' ? 'solid' : badge.estilo}
+                className="w-3.5 h-3.5 shrink-0"
+              />
+              <span className="truncate">{badge.nombre}</span>
             </span>
-          )}
-          <span className="absolute top-full left-1/2 -translate-x-1/2 border-4 border-transparent border-t-slate-900/95" />
-        </span>
-      )}
+            {badge.tooltip && (
+              <span className="mt-0.5 block text-[11px] font-normal leading-snug text-slate-200 whitespace-normal">
+                {badge.tooltip}
+              </span>
+            )}
+          </span>,
+          document.body
+        )}
     </span>
   );
 }

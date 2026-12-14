@@ -272,16 +272,16 @@ export default function Socorristas() {
   useEffect(() => {
     if (isSocorristaMember) return;
     let cancelled = false;
-    (async () => {
+    const loadBadgesAndReferentes = async () => {
       try {
-        const [profileSettingsRes, map] = await Promise.all([
+        const [profileSettingsRes, insigniasRes] = await Promise.all([
           fetchSocorristaProfileSettings(),
           fetchAllSocorristasInsigniasMap(),
         ]);
         if (cancelled) return;
         const catalog = profileSettingsRes.settings.insignias_catalog;
         setBadgesCatalog(catalog);
-        setInsigniasMap(map);
+        setInsigniasMap(insigniasRes.map || {});
         const referentes = await fetchVisibleBadgedElements('socorristas', catalog);
         if (!cancelled) {
           setBadgedReferentes(referentes);
@@ -289,9 +289,12 @@ export default function Socorristas() {
       } catch (err) {
         console.warn('No se pudieron cargar insignias en Socorristas:', err);
       }
-    })();
+    };
+    loadBadgesAndReferentes();
+    window.addEventListener('socorrista_insignias_updated', loadBadgesAndReferentes);
     return () => {
       cancelled = true;
+      window.removeEventListener('socorrista_insignias_updated', loadBadgesAndReferentes);
     };
   }, [isSocorristaMember]);
 
