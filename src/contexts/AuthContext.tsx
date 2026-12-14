@@ -457,6 +457,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const canCreateFormularios = currentRole === 'admin' || !!permData?.permissions?.crear_formularios || !!permData?.permissions?.edit_formularios;
       const canViewAllFormularios = currentRole === 'admin' || !!(roleData as any)?.can_view_all_formularios || !!permData?.permissions?.ver_todos_formularios;
       const canPersonalizarColores = currentRole === 'admin' || !!permData?.permissions?.personalizar_colores;
+      const canEditDashboardBuilder = currentRole === 'admin' || !!permData?.permissions?.edit_dashboard_builder;
 
       let resolvedPerms: Record<string, boolean> = {};
 
@@ -529,7 +530,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           view_soporte_seccional: permData.permissions.view_soporte_seccional ?? (currentRole === 'admin'),
           view_soporte_historial: permData.permissions.view_soporte_historial ?? (currentRole === 'admin'),
           edit_soporte_estado: permData.permissions.edit_soporte_estado ?? (currentRole === 'admin'),
-          personalizar_colores: canPersonalizarColores
+          personalizar_colores: canPersonalizarColores,
+          edit_dashboard_builder: canEditDashboardBuilder
         };
       } else {
         if (currentRole === 'admin') {
@@ -556,7 +558,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             view_formularios: true, crear_formularios: true, edit_formularios: true, ver_todos_formularios: true,
             view_meritos: true, edit_meritos: true,
             view_soporte: true, crear_soporte: true, view_soporte_seccional: true, view_soporte_historial: true, edit_soporte_estado: true,
-            personalizar_colores: true
+            personalizar_colores: true,
+            edit_dashboard_builder: true
           };
         } else if (currentRole === 'instructor') {
           resolvedPerms = {
@@ -582,7 +585,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             view_formularios: true, crear_formularios: false, edit_formularios: false,
             view_meritos: true, edit_meritos: false,
             view_soporte: true, crear_soporte: true, view_soporte_seccional: false, view_soporte_historial: false, edit_soporte_estado: false,
-            personalizar_colores: false
+            personalizar_colores: false,
+            edit_dashboard_builder: false
           };
         } else if (currentRole === 'director') {
           resolvedPerms = {
@@ -608,7 +612,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             view_formularios: true, crear_formularios: false, edit_formularios: false,
             view_meritos: true, edit_meritos: true,
             view_soporte: true, crear_soporte: true, view_soporte_seccional: false, view_soporte_historial: false, edit_soporte_estado: false,
-            personalizar_colores: false
+            personalizar_colores: false,
+            edit_dashboard_builder: false
           };
         } else {
           resolvedPerms = {
@@ -634,7 +639,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             view_formularios: false, crear_formularios: false, edit_formularios: false,
             view_meritos: false, edit_meritos: false,
             view_soporte: true, crear_soporte: true, view_soporte_seccional: false, view_soporte_historial: false, edit_soporte_estado: false,
-            personalizar_colores: false
+            personalizar_colores: false,
+            edit_dashboard_builder: false
           };
         }
       }

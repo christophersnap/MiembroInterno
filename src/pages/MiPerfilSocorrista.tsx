@@ -17,6 +17,18 @@ import {
   FileText,
   IdCard,
   RotateCcw,
+  BadgeCheck,
+  MapPin,
+  Phone,
+  Mail,
+  Droplets,
+  Calendar,
+  Briefcase,
+  HeartPulse,
+  ShieldCheck,
+  ChevronRight,
+  History,
+  Sparkles,
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../contexts/AuthContext';
@@ -34,6 +46,8 @@ const TIPOS_SANGRE = ['O+', 'O-', 'A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'Descono
 const CLASES_LICENCIA_VEHICULO = ['Particular', 'Liviana', 'Pesada', 'Pesada T', 'Juvenil'];
 const ESTADOS_CIVILES = ['Soltero/a', 'Casado/a', 'Acompañado/a', 'Divorciado/a', 'Viudo/a'];
 
+type ProfileSocialTab = 'perfil' | 'cursos' | 'meritos' | 'solicitudes';
+
 function formatPhoneSv(raw: string): string {
   const digits = String(raw || '').replace(/\D/g, '').slice(0, 8);
   if (digits.length <= 4) return digits;
@@ -46,6 +60,28 @@ function formatDuiMask(raw: string): string {
   return `${digits.slice(0, 8)}-${digits.slice(8, 9)}`;
 }
 
+function computeYearsOfService(fechaIngreso?: string | null): string {
+  if (!fechaIngreso) return '0';
+  const parts = String(fechaIngreso).split('T')[0].split('-');
+  if (parts.length !== 3) return '0';
+  const start = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
+  if (Number.isNaN(start.getTime())) return '0';
+  const now = new Date();
+  let years = now.getFullYear() - start.getFullYear();
+  const monthDiff = now.getMonth() - start.getMonth();
+  if (monthDiff < 0 || (monthDiff === 0 && now.getDate() < start.getDate())) {
+    years -= 1;
+  }
+  if (years < 1) {
+    const months = Math.max(
+      0,
+      (now.getFullYear() - start.getFullYear()) * 12 + (now.getMonth() - start.getMonth())
+    );
+    return months <= 0 ? '<1m' : `${months}m`;
+  }
+  return String(years);
+}
+
 export default function MiPerfilSocorrista() {
   const { user, socorristaId, socorristaCarnet, userName } = useAuth();
 
@@ -56,7 +92,10 @@ export default function MiPerfilSocorrista() {
   const [solicitudesCambio, setSolicitudesCambio] = useState<SolicitudCambioPerfil[]>([]);
   const [tableMissing, setTableMissing] = useState(false);
 
-  const [isEditing, setIsEditing] = useState(false);
+  const [activeTab, setActiveTab] = useState<ProfileSocialTab>('perfil');
+  const [showEditSheet, setShowEditSheet] = useState(false);
+  const [showCarnetModal, setShowCarnetModal] = useState(false);
+
   const [editForm, setEditForm] = useState<Record<string, any>>({});
   const [tieneLicVehiculo, setTieneLicVehiculo] = useState(false);
   const [tieneLicMoto, setTieneLicMoto] = useState(false);
@@ -104,15 +143,16 @@ export default function MiPerfilSocorrista() {
           .eq('id', socorristaId)
           .single(),
         supabase
-          .from('socorristas_cursos')
-          .select('*, cursos(nombre)')
-          .eq('socorrista_id', socorristaId),
+          .from('socorrista_cursos')
+          .select('*, cursos(nombre, tipo, duracion_horas)')
+          .eq('socorrista_id', socorristaId)
+          .order('fecha_finalizacion', { ascending: false }),
         supabase
           .from('solicitudes_cambio_perfil')
           .select('*')
           .eq('socorrista_id', socorristaId)
           .order('fecha_solicitud', { ascending: false })
-          .limit(20),
+          .limit(30),
       ]);
 
       if (!socRes.error && socRes.data) {
@@ -131,9 +171,13 @@ export default function MiPerfilSocorrista() {
         setCursos(
           cursosRes.data.map((c: any) => ({
             ...c,
-            curso_nombre: c.cursos?.nombre || 'Curso institucional',
+            curso_nombre: c.cursos?.nombre || c.nombre_curso || 'Curso institucional',
+            curso_tipo: c.cursos?.tipo || null,
+            curso_horas: c.cursos?.duracion_horas || null,
           }))
         );
+      } else {
+        setCursos([]);
       }
 
       if (cambiosRes.error) {
@@ -147,25 +191,43 @@ export default function MiPerfilSocorrista() {
         setSolicitudesCambio((cambiosRes.data || []) as SolicitudCambioPerfil[]);
       }
 
-      // Méritos del socorrista
+      // Méritos del socorrista (tabla meritos con respaldo en configuracion.sistema_meritos)
+      let loadedMeritos: any[] = [];
       try {
-        const { data: meritosData } = await supabase
+        const { data: meritosData, error: meritosErr } = await supabase
           .from('meritos')
           .select('*')
           .eq('activo', true)
           .order('fecha_otorgamiento', { ascending: false });
-        if (Array.isArray(meritosData)) {
-          setMeritos(
-            meritosData.filter(
-              (m: any) =>
-                Array.isArray(m.socorristas_asignados) &&
-                m.socorristas_asignados.some((a: any) => Number(a.socorrista_id) === Number(socorristaId))
-            )
+
+        if (!meritosErr && Array.isArray(meritosData)) {
+          loadedMeritos = meritosData.filter(
+            (m: any) =>
+              Array.isArray(m.socorristas_asignados) &&
+              m.socorristas_asignados.some((a: any) => Number(a.socorrista_id) === Number(socorristaId))
           );
+        } else {
+          const { data: cfg } = await supabase
+            .from('configuracion')
+            .select('valor')
+            .eq('clave', 'sistema_meritos')
+            .maybeSingle();
+          if (cfg?.valor) {
+            const parsed = typeof cfg.valor === 'string' ? JSON.parse(cfg.valor) : cfg.valor;
+            if (Array.isArray(parsed)) {
+              loadedMeritos = parsed.filter(
+                (m: any) =>
+                  m?.activo !== false &&
+                  Array.isArray(m.socorristas_asignados) &&
+                  m.socorristas_asignados.some((a: any) => Number(a.socorrista_id) === Number(socorristaId))
+              );
+            }
+          }
         }
       } catch {
-        setMeritos([]);
+        loadedMeritos = [];
       }
+      setMeritos(loadedMeritos);
     } catch (err) {
       console.error('Error cargando perfil del socorrista:', err);
     } finally {
@@ -181,6 +243,12 @@ export default function MiPerfilSocorrista() {
     () => solicitudesCambio.find((s) => s.estado === 'pendiente') || null,
     [solicitudesCambio]
   );
+
+  const openEditSheet = () => {
+    if (!socorrista || pendingRequest) return;
+    populateEditForm(socorrista);
+    setShowEditSheet(true);
+  };
 
   const handlePhotoSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -214,7 +282,7 @@ export default function MiPerfilSocorrista() {
 
     if (tableMissing) {
       showNotice(
-        'Aún no se ha aplicado la Migración SQL 64 en Supabase para registrar cambios de perfil.',
+        'Aún no se ha aplicado la Migración SQL 64/65 en Supabase para registrar cambios de perfil.',
         'error'
       );
       return;
@@ -277,7 +345,6 @@ export default function MiPerfilSocorrista() {
           }
           return;
         }
-        // Omitir campos opcionales que no existan en el registro si quedan vacíos
         const prevNorm = normalizeFieldValue(socorrista[key]);
         const nextNorm = normalizeFieldValue(candidateValues[key]);
         if (prevNorm !== nextNorm) {
@@ -326,14 +393,15 @@ export default function MiPerfilSocorrista() {
         campos: camposModificados,
       });
 
-      setIsEditing(false);
+      setShowEditSheet(false);
       setNewPhotoFile(null);
       setNewPhotoPreview(null);
       setComentario('');
       showNotice(
-        'Cambios enviados correctamente. Tu perfil se actualizará en cuanto un administrador los apruebe.',
+        'Cambios enviados correctamente. Un administrador los revisará y aprobará desde el panel de Cambios de Perfil.',
         'success'
       );
+      window.dispatchEvent(new Event('solicitudes_updated'));
       await loadProfileData();
     } catch (err: any) {
       showNotice(err?.message || 'Error al enviar la solicitud de actualización.', 'error');
@@ -353,6 +421,7 @@ export default function MiPerfilSocorrista() {
 
       if (error) throw error;
       showNotice('Solicitud pendiente cancelada. Ya puedes enviar una nueva si lo necesitas.', 'success');
+      window.dispatchEvent(new Event('solicitudes_updated'));
       await loadProfileData();
     } catch (err: any) {
       showNotice(err?.message || 'No se pudo cancelar la solicitud.', 'error');
@@ -363,19 +432,27 @@ export default function MiPerfilSocorrista() {
 
   if (loading) {
     return (
-      <div className="max-w-5xl mx-auto p-6 space-y-4">
-        <div className="h-28 bg-white border border-slate-200/80 rounded-2xl animate-pulse" />
-        <div className="h-44 bg-white border border-slate-200/80 rounded-2xl animate-pulse" />
-        <div className="h-56 bg-white border border-slate-200/80 rounded-2xl animate-pulse" />
+      <div className="max-w-3xl mx-auto pb-12 sm:py-6 sm:px-4 space-y-4">
+        <div className="bg-white sm:rounded-3xl border-b sm:border border-slate-200/80 overflow-hidden">
+          <div className="h-44 bg-slate-200 animate-pulse" />
+          <div className="px-6 pb-8 -mt-14 flex flex-col items-center">
+            <div className="w-28 h-28 rounded-full bg-slate-300 ring-4 ring-white animate-pulse" />
+            <div className="mt-4 h-6 w-52 bg-slate-200 rounded-lg animate-pulse" />
+            <div className="mt-2 h-4 w-36 bg-slate-100 rounded-lg animate-pulse" />
+          </div>
+        </div>
+        <div className="mx-4 sm:mx-0 h-56 bg-white rounded-3xl border border-slate-200/80 animate-pulse" />
       </div>
     );
   }
 
   if (!socorristaId || !socorrista) {
     return (
-      <div className="max-w-3xl mx-auto p-6">
-        <div className="bg-white rounded-2xl border border-slate-200/80 p-8 text-center">
-          <IdCard className="w-10 h-10 text-slate-400 mx-auto mb-3" />
+      <div className="max-w-2xl mx-auto p-6">
+        <div className="bg-white rounded-3xl border border-slate-200/80 p-10 text-center">
+          <div className="w-14 h-14 rounded-2xl bg-slate-100 text-slate-400 flex items-center justify-center mx-auto mb-4">
+            <IdCard className="w-7 h-7" />
+          </div>
           <h1 className="text-lg font-bold text-slate-900">Perfil de Socorrista no vinculado</h1>
           <p className="mt-1.5 text-sm text-slate-500 max-w-md mx-auto">
             Tu cuenta aún no tiene un número de carnet vinculado en el sistema. Solicita a un administrador vincular tu carnet en el módulo de Accesos.
@@ -394,274 +471,857 @@ export default function MiPerfilSocorrista() {
     .filter(Boolean)
     .join(' ');
 
-  const initials = [socorrista.primer_nombre?.[0], socorrista.primer_apellido?.[0]]
-    .filter(Boolean)
-    .join('')
-    .toUpperCase() || 'CV';
+  const initials =
+    [socorrista.primer_nombre?.[0], socorrista.primer_apellido?.[0]]
+      .filter(Boolean)
+      .join('')
+      .toUpperCase() || 'CV';
 
-  const displayedPhoto = newPhotoPreview || socorrista.foto_url || null;
+  const isActivo = String(socorrista.estado || 'Activo').trim().toLowerCase() === 'activo';
+  const yearsService = computeYearsOfService(socorrista.fecha_ingreso);
+  const cargoAdminText = [
+    socorrista.cargo_jdn,
+    socorrista.segundo_cargo_administrativo,
+    socorrista.cargo_administrativo,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
+  const handleLabel = socorrista.carnet
+    ? `@${String(socorrista.carnet).trim()}`
+    : socorristaCarnet
+    ? `@${String(socorristaCarnet).trim()}`
+    : '@socorrista';
 
   return (
-    <div className="max-w-5xl mx-auto p-4 sm:p-6 lg:p-8 space-y-6">
-      {/* Encabezado del Perfil */}
-      <div className="bg-white rounded-2xl border border-slate-200/80 p-5 sm:p-6">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="flex items-center gap-4 min-w-0">
-            <div className="relative shrink-0">
-              {displayedPhoto ? (
+    <div className="max-w-3xl mx-auto pb-16 sm:py-6 sm:px-4">
+      {/* ===================================================================== */}
+      {/* PERFIL SOCIAL ESTILO iOS + FACEBOOK + TIKTOK                          */}
+      {/* ===================================================================== */}
+      <div className="bg-white sm:rounded-3xl border-b sm:border border-slate-200/80 shadow-xs overflow-hidden">
+        {/* Portada institucional estilo Facebook */}
+        <div className="relative h-40 sm:h-52 bg-gradient-to-br from-[#062816] via-[#0c4a2a] to-[#136c3e] overflow-hidden">
+          <div
+            className="absolute inset-0 opacity-20 pointer-events-none"
+            style={{
+              backgroundImage:
+                'radial-gradient(circle at 20% 20%, rgba(110, 231, 183, 0.45), transparent 52%), radial-gradient(circle at 82% 75%, rgba(16, 185, 129, 0.35), transparent 48%)',
+            }}
+          />
+          <div className="absolute -right-8 -top-10 w-48 h-48 rounded-full border border-white/10 pointer-events-none" />
+          <div className="absolute right-8 top-4 w-24 h-24 rounded-full border border-white/10 pointer-events-none" />
+
+          {/* Texto institucional discreto arriba a la izquierda */}
+          <div className="absolute top-4 left-4 sm:left-6 flex items-center gap-2 text-white/80">
+            <ShieldCheck className="w-4 h-4 text-emerald-300" />
+            <span className="text-xs font-semibold tracking-tight">Cruz Verde Salvadoreña</span>
+          </div>
+
+          {/* Botón rápido de carnet en esquina superior derecha */}
+          <button
+            type="button"
+            onClick={() => setShowCarnetModal(true)}
+            className="absolute top-3.5 right-3.5 sm:right-5 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-black/25 hover:bg-black/40 backdrop-blur-md text-white text-xs font-semibold border border-white/15 transition-colors cursor-pointer"
+          >
+            <IdCard className="w-3.5 h-3.5" />
+            <span>Mi Carnet</span>
+          </button>
+        </div>
+
+        {/* Avatar circular superpuesto + Identidad centrada estilo TikTok/iOS */}
+        <div className="px-5 sm:px-8 pb-6">
+          <div className="-mt-16 sm:-mt-20 flex flex-col items-center text-center">
+            <div className="relative">
+              {socorrista.foto_url ? (
                 <img
-                  src={displayedPhoto}
+                  src={socorrista.foto_url}
                   alt={fullName}
                   referrerPolicy="no-referrer"
-                  className="w-20 h-20 rounded-2xl object-cover border border-slate-200 bg-slate-100"
+                  className="w-28 h-28 sm:w-32 sm:h-32 rounded-full object-cover ring-4 ring-white shadow-lg bg-slate-100"
                 />
               ) : (
-                <div className="w-20 h-20 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-800 font-bold text-xl flex items-center justify-center">
+                <div className="w-28 h-28 sm:w-32 sm:h-32 rounded-full bg-gradient-to-br from-emerald-100 to-teal-50 ring-4 ring-white shadow-lg flex items-center justify-center text-3xl font-bold text-emerald-800">
                   {initials}
                 </div>
               )}
 
-              {isEditing && (
-                <label
-                  className="absolute -bottom-1.5 -right-1.5 w-8 h-8 rounded-xl bg-slate-900 hover:bg-black text-white flex items-center justify-center shadow-sm cursor-pointer transition-colors"
-                  title="Cambiar fotografía (requiere aprobación)"
-                >
-                  <Camera className="w-4 h-4" />
-                  <input
-                    type="file"
-                    accept="image/jpeg,image/png,image/webp"
-                    onChange={handlePhotoSelect}
-                    className="hidden"
-                  />
-                </label>
+              <button
+                type="button"
+                onClick={openEditSheet}
+                disabled={Boolean(pendingRequest)}
+                title={
+                  pendingRequest
+                    ? 'Tienes una solicitud pendiente de aprobación'
+                    : 'Cambiar foto o editar perfil'
+                }
+                aria-label="Editar fotografía o perfil"
+                className="absolute bottom-0.5 right-0.5 w-10 h-10 rounded-full bg-slate-900 hover:bg-black text-white ring-4 ring-white shadow-md flex items-center justify-center transition-transform active:scale-95 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
+              >
+                <Camera className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Nombre + Insignia verificada */}
+            <div className="mt-3.5 flex items-center justify-center gap-1.5 max-w-full">
+              <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 leading-tight">
+                {fullName}
+              </h1>
+              {isActivo && (
+                <BadgeCheck
+                  className="w-5 h-5 text-emerald-600 shrink-0"
+                  aria-label="Socorrista activo verificado"
+                />
               )}
             </div>
 
-            <div className="min-w-0">
-              <p className="text-xs font-medium text-slate-500">
-                Expediente personal del socorrista
-              </p>
-              <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 truncate">
-                {fullName}
-              </h1>
-              <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-600">
-                <span className="font-mono font-semibold text-emerald-700 tabular-nums">
-                  {socorrista.carnet || 'Sin carnet'}
-                </span>
-                <span aria-hidden="true">·</span>
-                <span>{socorrista.seccional_nombre}</span>
-                <span aria-hidden="true">·</span>
-                <span>{socorrista.cargo_institucional || 'Socorrista'}</span>
-                <span aria-hidden="true">·</span>
-                <span
-                  className={`font-semibold ${
-                    String(socorrista.estado || 'Activo').toLowerCase() === 'activo'
-                      ? 'text-emerald-700'
-                      : 'text-amber-700'
-                  }`}
-                >
-                  {socorrista.estado || 'Activo'}
-                </span>
+            {/* Handle (@carnet) estilo TikTok */}
+            <p className="mt-0.5 text-sm font-mono font-semibold text-slate-500 tabular-nums">
+              {handleLabel}
+            </p>
+
+            {/* Bio institucional limpia (sin exceso de chips) */}
+            <p className="mt-2 text-sm text-slate-600 max-w-md leading-relaxed">
+              <span className="font-semibold text-slate-800">
+                {socorrista.cargo_institucional || 'Socorrista Voluntario'}
+              </span>
+              {' · '}
+              <span>{socorrista.seccional_nombre}</span>
+              {' · '}
+              <span className={isActivo ? 'text-emerald-700 font-semibold' : 'text-amber-700 font-semibold'}>
+                {socorrista.estado || 'Activo'}
+              </span>
+              {cargoAdminText ? (
+                <span className="block text-xs text-slate-500 mt-0.5">{cargoAdminText}</span>
+              ) : null}
+            </p>
+
+            {/* Franja de 3 métricas centradas estilo TikTok */}
+            <div className="mt-5 w-full max-w-sm grid grid-cols-3 divide-x divide-slate-200/90">
+              <div className="px-2">
+                <p className="text-lg sm:text-xl font-bold text-slate-900 tabular-nums leading-tight">
+                  {yearsService}
+                </p>
+                <p className="text-xs text-slate-500 mt-0.5">Años servicio</p>
               </div>
+              <button
+                type="button"
+                onClick={() => setActiveTab('cursos')}
+                className="px-2 hover:bg-slate-50 rounded-xl py-0.5 transition-colors cursor-pointer"
+              >
+                <p className="text-lg sm:text-xl font-bold text-slate-900 tabular-nums leading-tight">
+                  {cursos.length}
+                </p>
+                <p className="text-xs text-slate-500 mt-0.5">Cursos</p>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('meritos')}
+                className="px-2 hover:bg-slate-50 rounded-xl py-0.5 transition-colors cursor-pointer"
+              >
+                <p className="text-lg sm:text-xl font-bold text-slate-900 tabular-nums leading-tight">
+                  {meritos.length}
+                </p>
+                <p className="text-xs text-slate-500 mt-0.5">Méritos</p>
+              </button>
+            </div>
+
+            {/* Botonera principal estilo TikTok / Facebook / iOS */}
+            <div className="mt-5 w-full max-w-sm grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={openEditSheet}
+                disabled={Boolean(pendingRequest)}
+                className="min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-2xl bg-slate-900 hover:bg-black text-white text-sm font-semibold transition-all active:scale-[0.99] disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
+              >
+                <Pencil className="w-4 h-4" />
+                <span>{pendingRequest ? 'En revisión' : 'Editar perfil'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowCarnetModal(true)}
+                className="min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-2xl bg-slate-100 hover:bg-slate-200/80 text-slate-900 text-sm font-semibold transition-all active:scale-[0.99] cursor-pointer"
+              >
+                <IdCard className="w-4 h-4 text-emerald-700" />
+                <span>Carnet digital</span>
+              </button>
             </div>
           </div>
+        </div>
 
-          <div className="flex items-center gap-2 shrink-0 self-start sm:self-center">
-            {!isEditing ? (
+        {/* Barra de pestañas estilo red social (TikTok / Instagram / Facebook) */}
+        <div className="border-t border-slate-100 grid grid-cols-4 bg-white">
+          {(
+            [
+              { id: 'perfil', label: 'Perfil', icon: User },
+              { id: 'cursos', label: `Cursos`, count: cursos.length, icon: BookOpen },
+              { id: 'meritos', label: `Méritos`, count: meritos.length, icon: Award },
+              {
+                id: 'solicitudes',
+                label: 'Cambios',
+                count: solicitudesCambio.length,
+                highlight: Boolean(pendingRequest),
+                icon: History,
+              },
+            ] as const
+          ).map((tab) => {
+            const Icon = tab.icon;
+            const active = activeTab === tab.id;
+            return (
               <button
+                key={tab.id}
                 type="button"
-                disabled={Boolean(pendingRequest)}
-                onClick={() => {
-                  populateEditForm(socorrista);
-                  setIsEditing(true);
-                }}
-                title={
-                  pendingRequest
-                    ? 'Tienes una solicitud de cambios pendiente de aprobación'
-                    : 'Solicitar actualización de datos editables'
-                }
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-900 hover:bg-black text-white text-xs font-semibold transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap shrink-0"
+                onClick={() => setActiveTab(tab.id)}
+                className={`relative min-h-[48px] flex items-center justify-center gap-1.5 text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
+                  active ? 'text-slate-900' : 'text-slate-400 hover:text-slate-700'
+                }`}
               >
-                <Pencil className="w-3.5 h-3.5" />
-                <span>Solicitar actualización</span>
+                <Icon className="w-4 h-4 shrink-0" />
+                <span className="truncate">{tab.label}</span>
+                {'count' in tab && tab.count > 0 && (
+                  <span
+                    className={`text-[11px] font-bold tabular-nums ${
+                      'highlight' in tab && tab.highlight
+                        ? 'text-amber-600'
+                        : active
+                        ? 'text-slate-600'
+                        : 'text-slate-400'
+                    }`}
+                  >
+                    {tab.count}
+                  </span>
+                )}
+                {active && (
+                  <span className="absolute bottom-0 inset-x-4 h-[2.5px] rounded-full bg-slate-900" />
+                )}
               </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => {
-                  populateEditForm(socorrista);
-                  setIsEditing(false);
-                }}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
-              >
-                <X className="w-3.5 h-3.5" />
-                <span>Cancelar</span>
-              </button>
-            )}
-          </div>
+            );
+          })}
         </div>
       </div>
 
-      {/* Aviso de resultado */}
-      {notice && (
-        <div
-          className={`px-4 py-3 rounded-2xl border text-xs font-medium flex items-center justify-between gap-3 ${
-            notice.type === 'error'
-              ? 'bg-rose-50 border-rose-200 text-rose-800'
-              : 'bg-emerald-50 border-emerald-200 text-emerald-900'
-          }`}
-        >
-          <span>{notice.text}</span>
-          <button
-            type="button"
-            onClick={() => setNotice(null)}
-            className="opacity-60 hover:opacity-100 cursor-pointer shrink-0"
+      {/* Avisos de estado */}
+      <div className="px-4 sm:px-0 mt-4 space-y-3">
+        {notice && (
+          <div
+            className={`px-4 py-3.5 rounded-2xl border text-xs sm:text-sm font-medium flex items-center justify-between gap-3 ${
+              notice.type === 'error'
+                ? 'bg-rose-50 border-rose-200 text-rose-800'
+                : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+            }`}
           >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
+            <span>{notice.text}</span>
+            <button
+              type="button"
+              onClick={() => setNotice(null)}
+              className="opacity-60 hover:opacity-100 cursor-pointer shrink-0 p-1"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
 
-      {tableMissing && (
-        <div className="px-4 py-3 rounded-2xl bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-center gap-2.5">
-          <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
-          <span>
-            El módulo de aprobación de cambios requiere ejecutar el script{' '}
-            <strong className="font-mono">64_registro_socorristas_carnet_y_cambios_perfil.sql</strong> en Supabase.
-          </span>
-        </div>
-      )}
-
-      {/* Aviso de solicitud pendiente */}
-      {pendingRequest && (
-        <div className="bg-amber-50/70 border border-amber-200 rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="space-y-1 min-w-0">
-            <div className="flex items-center gap-2 text-xs font-bold text-amber-950">
-              <Clock className="w-4 h-4 text-amber-600 shrink-0" />
-              <span>Cambios pendientes de aprobación administrativa</span>
-            </div>
-            <p className="text-xs text-amber-900">
-              Enviada el{' '}
-              <span className="font-mono tabular-nums">
-                {formatFechaHoraSV(pendingRequest.fecha_solicitud)}
-              </span>{' '}
-              · Campos solicitados:{' '}
-              <strong>
-                {(pendingRequest.campos_modificados || [])
-                  .map((k) => EDITABLE_PERFIL_FIELD_LABELS[k] || k)
-                  .join(', ')}
-              </strong>
-            </p>
-          </div>
-          <button
-            type="button"
-            disabled={cancelingId === pendingRequest.id}
-            onClick={() => handleCancelPending(pendingRequest.id)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-amber-100/70 border border-amber-300 text-xs font-semibold text-amber-900 transition-colors cursor-pointer whitespace-nowrap shrink-0 self-start sm:self-center"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            <span>{cancelingId === pendingRequest.id ? 'Cancelando...' : 'Cancelar solicitud'}</span>
-          </button>
-        </div>
-      )}
-
-      {/* SECCIÓN 1: DATOS FIJOS INSTITUCIONALES (SOLO LECTURA) */}
-      <section className="bg-white rounded-2xl border border-slate-200/80 overflow-hidden">
-        <div className="px-5 py-3.5 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-1">
-          <div className="flex items-center gap-2">
-            <Lock className="w-4 h-4 text-slate-400" />
-            <h2 className="text-sm font-bold text-slate-900">Datos Fijos Institucionales</h2>
-          </div>
-          <span className="text-xs text-slate-400">
-            Solo lectura · Modificables únicamente por administración
-          </span>
-        </div>
-
-        <div className="p-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-6 gap-y-4 text-xs">
-          <div>
-            <p className="text-slate-400 font-medium">Nombre completo</p>
-            <p className="mt-0.5 text-sm font-semibold text-slate-900">{fullName}</p>
-          </div>
-          <div>
-            <p className="text-slate-400 font-medium">Número de Carnet</p>
-            <p className="mt-0.5 text-sm font-mono font-semibold text-slate-900 tabular-nums">
-              {socorrista.carnet || 'No asignado'}
-            </p>
-          </div>
-          <div>
-            <p className="text-slate-400 font-medium">DUI</p>
-            <p className="mt-0.5 text-sm font-mono font-semibold text-slate-900 tabular-nums">
-              {socorrista.dui || 'No registrado'}
-            </p>
-          </div>
-          <div>
-            <p className="text-slate-400 font-medium">Fecha de nacimiento</p>
-            <p className="mt-0.5 text-sm font-medium text-slate-800 tabular-nums">
-              {socorrista.fecha_nacimiento ? formatFechaSV(socorrista.fecha_nacimiento) : 'No registrada'}
-            </p>
-          </div>
-          <div>
-            <p className="text-slate-400 font-medium">Sexo</p>
-            <p className="mt-0.5 text-sm font-medium text-slate-800">{socorrista.sexo || 'No registrado'}</p>
-          </div>
-          <div>
-            <p className="text-slate-400 font-medium">Seccional asignada</p>
-            <p className="mt-0.5 text-sm font-medium text-slate-800">{socorrista.seccional_nombre}</p>
-          </div>
-          <div>
-            <p className="text-slate-400 font-medium">Cargo / Rango Institucional</p>
-            <p className="mt-0.5 text-sm font-medium text-slate-800">
-              {socorrista.cargo_institucional || 'Socorrista'}
-            </p>
-          </div>
-          <div>
-            <p className="text-slate-400 font-medium">Cargo Administrativo / JDN</p>
-            <p className="mt-0.5 text-sm font-medium text-slate-800">
-              {[socorrista.cargo_jdn, socorrista.segundo_cargo_administrativo, socorrista.cargo_administrativo]
-                .filter(Boolean)
-                .join(' · ') || 'Ninguno'}
-            </p>
-          </div>
-          <div>
-            <p className="text-slate-400 font-medium">Fecha de ingreso</p>
-            <p className="mt-0.5 text-sm font-medium text-slate-800 tabular-nums">
-              {socorrista.fecha_ingreso ? formatFechaSV(socorrista.fecha_ingreso) : 'No registrada'}
-            </p>
-          </div>
-        </div>
-      </section>
-
-      {/* SECCIÓN 2: INFORMACIÓN EDITABLE (SUJETA A APROBACIÓN ADMIN) */}
-      <form onSubmit={handleSubmitChanges} className="space-y-6">
-        <section className="bg-white rounded-2xl border border-slate-200/80 overflow-hidden">
-          <div className="px-5 py-3.5 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-1">
-            <div className="flex items-center gap-2">
-              <User className="w-4 h-4 text-emerald-600" />
-              <h2 className="text-sm font-bold text-slate-900">
-                Información Personal, Licencias y Contacto
-              </h2>
-            </div>
-            <span className="text-xs text-slate-400">
-              {isEditing
-                ? 'Editando propuesta · Todo cambio requiere aprobación del administrador'
-                : 'Editable mediante solicitud de aprobación'}
+        {tableMissing && (
+          <div className="px-4 py-3.5 rounded-2xl bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-center gap-2.5">
+            <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+            <span>
+              El módulo de aprobación de cambios requiere aplicar la migración SQL de cambios de perfil en Supabase.
             </span>
           </div>
+        )}
 
-          <div className="p-5 space-y-6">
-            {/* Cambio de foto en modo edición */}
-            {isEditing && (
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-5 border-b border-slate-100">
+        {pendingRequest && (
+          <div className="bg-amber-50/90 border border-amber-200 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="space-y-1 min-w-0">
+              <div className="flex items-center gap-2 text-xs font-bold text-amber-950">
+                <Clock className="w-4 h-4 text-amber-600 shrink-0" />
+                <span>Solicitud de modificación enviada a revisión</span>
+              </div>
+              <p className="text-xs text-amber-900 leading-relaxed">
+                Enviada el{' '}
+                <span className="font-mono tabular-nums">
+                  {formatFechaHoraSV(pendingRequest.fecha_solicitud)}
+                </span>
+                {' · '}
+                <span className="font-semibold">
+                  {(pendingRequest.campos_modificados || [])
+                    .map((k) => EDITABLE_PERFIL_FIELD_LABELS[k] || k)
+                    .join(', ')}
+                </span>
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={cancelingId === pendingRequest.id}
+              onClick={() => handleCancelPending(pendingRequest.id)}
+              className="min-h-[38px] inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-white hover:bg-amber-100/70 border border-amber-300 text-xs font-semibold text-amber-950 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>{cancelingId === pendingRequest.id ? 'Cancelando...' : 'Cancelar'}</span>
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* ===================================================================== */}
+      {/* CONTENIDO DE PESTAÑAS                                                 */}
+      {/* ===================================================================== */}
+      <div className="px-4 sm:px-0 mt-5 space-y-5">
+        {activeTab === 'perfil' && (
+          <>
+            {/* Grupo iOS 1: Acerca de mí / Contacto y Residencia */}
+            <section className="space-y-2">
+              <div className="flex items-center justify-between px-1">
+                <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                  Información de contacto
+                </h2>
+                {!pendingRequest && (
+                  <button
+                    type="button"
+                    onClick={openEditSheet}
+                    className="text-xs font-semibold text-emerald-700 hover:text-emerald-800 cursor-pointer"
+                  >
+                    Solicitar cambio
+                  </button>
+                )}
+              </div>
+
+              <div className="bg-white rounded-2xl border border-slate-200/80 divide-y divide-slate-100 overflow-hidden">
+                <InfoRow
+                  icon={<Phone className="w-4 h-4 text-emerald-600" />}
+                  label="Teléfono"
+                  value={socorrista.telefono || 'No registrado'}
+                  mono
+                />
+                <InfoRow
+                  icon={<Mail className="w-4 h-4 text-sky-600" />}
+                  label="Correo electrónico"
+                  value={socorrista.email || user?.email || 'No registrado'}
+                />
+                <InfoRow
+                  icon={<MapPin className="w-4 h-4 text-rose-500" />}
+                  label="Dirección de residencia"
+                  value={socorrista.direccion || 'No registrada'}
+                />
+                <InfoRow
+                  icon={<Droplets className="w-4 h-4 text-rose-600" />}
+                  label="Tipo de sangre"
+                  value={socorrista.tipo_sangre || 'No registrado'}
+                />
+              </div>
+            </section>
+
+            {/* Grupo iOS 2: Identidad Institucional (Fija - Solo lectura) */}
+            <section className="space-y-2">
+              <div className="flex items-center justify-between px-1">
+                <div className="flex items-center gap-1.5">
+                  <Lock className="w-3.5 h-3.5 text-slate-400" />
+                  <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                    Datos institucionales fijos
+                  </h2>
+                </div>
+                <span className="text-[11px] text-slate-400">Solo administración</span>
+              </div>
+
+              <div className="bg-white rounded-2xl border border-slate-200/80 divide-y divide-slate-100 overflow-hidden">
+                <InfoRow
+                  icon={<IdCard className="w-4 h-4 text-slate-500" />}
+                  label="Número de Carnet"
+                  value={socorrista.carnet || 'No asignado'}
+                  mono
+                />
+                <InfoRow
+                  icon={<FileText className="w-4 h-4 text-slate-500" />}
+                  label="DUI"
+                  value={socorrista.dui || 'No registrado'}
+                  mono
+                />
+                <InfoRow
+                  icon={<Calendar className="w-4 h-4 text-slate-500" />}
+                  label="Fecha de nacimiento"
+                  value={
+                    socorrista.fecha_nacimiento
+                      ? formatFechaSV(socorrista.fecha_nacimiento)
+                      : 'No registrada'
+                  }
+                  mono
+                />
+                <InfoRow
+                  icon={<Calendar className="w-4 h-4 text-emerald-600" />}
+                  label="Fecha de ingreso"
+                  value={
+                    socorrista.fecha_ingreso
+                      ? formatFechaSV(socorrista.fecha_ingreso)
+                      : 'No registrada'
+                  }
+                  mono
+                />
+                <InfoRow
+                  icon={<User className="w-4 h-4 text-slate-500" />}
+                  label="Sexo"
+                  value={socorrista.sexo || 'No registrado'}
+                />
+              </div>
+            </section>
+
+            {/* Grupo iOS 3: Licencias de Conducir */}
+            <section className="space-y-2">
+              <div className="px-1">
+                <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                  Licencias de conducir
+                </h2>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="bg-white rounded-2xl border border-slate-200/80 p-4">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-slate-500">
+                    <Car className="w-4 h-4 text-emerald-600" />
+                    <span>Licencia de Vehículo</span>
+                  </div>
+                  {socorrista.licencia_vehiculo_numero ? (
+                    <div className="mt-2.5 space-y-1">
+                      <p className="text-sm font-mono font-bold text-slate-900 tabular-nums">
+                        {socorrista.licencia_vehiculo_numero}
+                      </p>
+                      <p className="text-xs text-slate-500">
+                        Clase <strong className="text-slate-700">{socorrista.licencia_vehiculo_clase || 'N/A'}</strong>
+                        {' · '}
+                        Vence{' '}
+                        <span className="font-mono tabular-nums text-slate-700">
+                          {socorrista.licencia_vehiculo_vencimiento
+                            ? formatFechaSV(socorrista.licencia_vehiculo_vencimiento)
+                            : 'N/A'}
+                        </span>
+                      </p>
+                    </div>
+                  ) : (
+                    <p className="mt-2 text-xs text-slate-400">Sin licencia registrada</p>
+                  )}
+                </div>
+
+                <div className="bg-white rounded-2xl border border-slate-200/80 p-4">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-slate-500">
+                    <Car className="w-4 h-4 text-sky-600" />
+                    <span>Licencia de Motocicleta</span>
+                  </div>
+                  {socorrista.licencia_moto_numero ? (
+                    <div className="mt-2.5 space-y-1">
+                      <p className="text-sm font-mono font-bold text-slate-900 tabular-nums">
+                        {socorrista.licencia_moto_numero}
+                      </p>
+                      <p className="text-xs text-slate-500">
+                        Vence{' '}
+                        <span className="font-mono tabular-nums text-slate-700">
+                          {socorrista.licencia_moto_vencimiento
+                            ? formatFechaSV(socorrista.licencia_moto_vencimiento)
+                            : 'N/A'}
+                        </span>
+                      </p>
+                    </div>
+                  ) : (
+                    <p className="mt-2 text-xs text-slate-400">Sin licencia registrada</p>
+                  )}
+                </div>
+              </div>
+            </section>
+
+            {/* Grupo iOS 4: Contactos de Emergencia */}
+            <section className="space-y-2">
+              <div className="px-1">
+                <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                  Contactos de emergencia
+                </h2>
+              </div>
+
+              <div className="bg-white rounded-2xl border border-slate-200/80 divide-y divide-slate-100 overflow-hidden">
+                <InfoRow
+                  icon={<PhoneCall className="w-4 h-4 text-rose-500" />}
+                  label="Contacto principal"
+                  value={
+                    socorrista.contacto_emergencia_nombre
+                      ? `${socorrista.contacto_emergencia_nombre}${
+                          socorrista.contacto_emergencia_telefono
+                            ? ` · ${socorrista.contacto_emergencia_telefono}`
+                            : ''
+                        }`
+                      : 'No registrado'
+                  }
+                />
+                <InfoRow
+                  icon={<PhoneCall className="w-4 h-4 text-slate-400" />}
+                  label="Contacto secundario"
+                  value={
+                    socorrista.contacto_emergencia_nombre_2
+                      ? `${socorrista.contacto_emergencia_nombre_2}${
+                          socorrista.contacto_emergencia_telefono_2
+                            ? ` · ${socorrista.contacto_emergencia_telefono_2}`
+                            : ''
+                        }`
+                      : 'No registrado'
+                  }
+                />
+              </div>
+            </section>
+
+            {/* Grupo iOS 5: Perfil Personal, Salud y Tallas */}
+            <section className="space-y-2">
+              <div className="px-1">
+                <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                  Salud, profesión y tallas
+                </h2>
+              </div>
+
+              <div className="bg-white rounded-2xl border border-slate-200/80 divide-y divide-slate-100 overflow-hidden">
+                <InfoRow
+                  icon={<Briefcase className="w-4 h-4 text-slate-500" />}
+                  label="Profesión / Lugar de trabajo"
+                  value={
+                    [socorrista.profesion_oficio, socorrista.lugar_trabajo]
+                      .filter(Boolean)
+                      .join(' · ') || 'No registrado'
+                  }
+                />
+                <InfoRow
+                  icon={<BookOpen className="w-4 h-4 text-slate-500" />}
+                  label="Nivel académico / Estado civil"
+                  value={
+                    [socorrista.nivel_academico, socorrista.estado_civil]
+                      .filter(Boolean)
+                      .join(' · ') || 'No registrado'
+                  }
+                />
+                <InfoRow
+                  icon={<HeartPulse className="w-4 h-4 text-rose-500" />}
+                  label="Alergias"
+                  value={socorrista.alergias || 'Ninguna registrada'}
+                />
+                <InfoRow
+                  icon={<HeartPulse className="w-4 h-4 text-amber-500" />}
+                  label="Enfermedades crónicas / Medicamentos"
+                  value={
+                    [socorrista.enfermedades_cronicas, socorrista.medicamentos_permanentes]
+                      .filter(Boolean)
+                      .join(' · ') || 'Ninguna registrada'
+                  }
+                />
+                <InfoRow
+                  icon={<Sparkles className="w-4 h-4 text-emerald-600" />}
+                  label="Tallas (Camisa / Pantalón / Calzado)"
+                  value={
+                    [
+                      socorrista.talla_camisa ? `Camisa ${socorrista.talla_camisa}` : null,
+                      socorrista.talla_pantalon ? `Pantalón ${socorrista.talla_pantalon}` : null,
+                      socorrista.talla_calzado ? `Calzado ${socorrista.talla_calzado}` : null,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ') || 'No registradas'
+                  }
+                />
+              </div>
+            </section>
+          </>
+        )}
+
+        {/* PESTAÑA: CURSOS */}
+        {activeTab === 'cursos' && (
+          <section className="space-y-3">
+            {cursos.length === 0 ? (
+              <div className="bg-white rounded-3xl border border-slate-200/80 py-14 px-6 text-center">
+                <BookOpen className="w-9 h-9 text-slate-300 mx-auto mb-3" />
+                <p className="text-sm font-semibold text-slate-700">Aún no tienes cursos registrados</p>
+                <p className="mt-1 text-xs text-slate-400">
+                  Cuando completes capacitaciones institucionales aparecerán en tu historial.
+                </p>
+              </div>
+            ) : (
+              <div className="bg-white rounded-3xl border border-slate-200/80 divide-y divide-slate-100 overflow-hidden">
+                {cursos.map((curso, idx) => (
+                  <div key={curso.id || idx} className="p-4 sm:p-5 flex items-start justify-between gap-4">
+                    <div className="flex items-start gap-3.5 min-w-0">
+                      <div className="w-10 h-10 rounded-2xl bg-emerald-50 text-emerald-700 flex items-center justify-center shrink-0">
+                        <BookOpen className="w-5 h-5" />
+                      </div>
+                      <div className="min-w-0">
+                        <h3 className="text-sm font-bold text-slate-900 leading-snug">
+                          {curso.curso_nombre}
+                        </h3>
+                        <p className="mt-1 text-xs text-slate-500">
+                          {curso.estado || 'Completado'}
+                          {curso.curso_horas ? ` · ${curso.curso_horas} horas` : ''}
+                          {curso.fecha_finalizacion
+                            ? ` · Finalizado ${formatFechaSV(curso.fecha_finalizacion)}`
+                            : curso.fecha_inscripcion
+                            ? ` · Inscrito ${formatFechaSV(curso.fecha_inscripcion)}`
+                            : ''}
+                        </p>
+                      </div>
+                    </div>
+                    {curso.nota !== null && curso.nota !== undefined && (
+                      <span className="text-xs font-mono font-bold text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-xl shrink-0 tabular-nums">
+                        {curso.nota}
+                      </span>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* PESTAÑA: MÉRITOS */}
+        {activeTab === 'meritos' && (
+          <section className="space-y-3">
+            {meritos.length === 0 ? (
+              <div className="bg-white rounded-3xl border border-slate-200/80 py-14 px-6 text-center">
+                <Award className="w-9 h-9 text-slate-300 mx-auto mb-3" />
+                <p className="text-sm font-semibold text-slate-700">Sin méritos registrados todavía</p>
+                <p className="mt-1 text-xs text-slate-400">
+                  Tus reconocimientos y condecoraciones institucionales se mostrarán aquí.
+                </p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {meritos.map((m, idx) => (
+                  <article
+                    key={m.id || idx}
+                    className="bg-white rounded-3xl border border-slate-200/80 p-5 flex items-start gap-3.5"
+                  >
+                    <div className="w-11 h-11 rounded-2xl bg-amber-50 text-amber-600 flex items-center justify-center shrink-0">
+                      <Award className="w-5 h-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <h3 className="text-sm font-bold text-slate-900 leading-snug">
+                        {m.titulo || m.nombre || 'Reconocimiento institucional'}
+                      </h3>
+                      {m.descripcion && (
+                        <p className="mt-1 text-xs text-slate-500 line-clamp-3">{m.descripcion}</p>
+                      )}
+                      {m.fecha_otorgamiento && (
+                        <p className="mt-2 text-[11px] font-mono text-slate-400 tabular-nums">
+                          {formatFechaSV(m.fecha_otorgamiento)}
+                        </p>
+                      )}
+                    </div>
+                  </article>
+                ))}
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* PESTAÑA: HISTORIAL DE SOLICITUDES DE CAMBIO */}
+        {activeTab === 'solicitudes' && (
+          <section className="space-y-3">
+            {solicitudesCambio.length === 0 ? (
+              <div className="bg-white rounded-3xl border border-slate-200/80 py-14 px-6 text-center">
+                <History className="w-9 h-9 text-slate-300 mx-auto mb-3" />
+                <p className="text-sm font-semibold text-slate-700">
+                  No has enviado solicitudes de modificación
+                </p>
+                <p className="mt-1 text-xs text-slate-400 max-w-sm mx-auto">
+                  Cuando solicites actualizar tu fotografía, teléfono, licencia o datos editables, podrás ver aquí su estado de aprobación.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {solicitudesCambio.map((sol) => (
+                  <article
+                    key={sol.id}
+                    className="bg-white rounded-3xl border border-slate-200/80 p-5 space-y-3"
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div>
+                        <p className="text-xs font-mono text-slate-400 tabular-nums">
+                          {formatFechaHoraSV(sol.fecha_solicitud)}
+                        </p>
+                        <p className="mt-1 text-sm font-bold text-slate-900">
+                          {(sol.campos_modificados || [])
+                            .map((k) => EDITABLE_PERFIL_FIELD_LABELS[k] || k)
+                            .join(', ')}
+                        </p>
+                      </div>
+
+                      <span
+                        className={`inline-flex items-center gap-1 text-xs font-semibold capitalize shrink-0 ${
+                          sol.estado === 'aprobado'
+                            ? 'text-emerald-700'
+                            : sol.estado === 'rechazado'
+                            ? 'text-rose-700'
+                            : sol.estado === 'pendiente'
+                            ? 'text-amber-700'
+                            : 'text-slate-500'
+                        }`}
+                      >
+                        {sol.estado === 'aprobado' ? (
+                          <CheckCircle2 className="w-4 h-4" />
+                        ) : sol.estado === 'rechazado' ? (
+                          <XCircle className="w-4 h-4" />
+                        ) : (
+                          <Clock className="w-4 h-4" />
+                        )}
+                        <span>{sol.estado}</span>
+                      </span>
+                    </div>
+
+                    {sol.comentario_socorrista && (
+                      <p className="text-xs text-slate-600 bg-slate-50 rounded-xl px-3 py-2">
+                        <span className="font-semibold text-slate-700">Tu nota:</span>{' '}
+                        {sol.comentario_socorrista}
+                      </p>
+                    )}
+
+                    {sol.motivo_rechazo && sol.estado === 'rechazado' && (
+                      <p className="text-xs text-rose-800 bg-rose-50 border border-rose-200/70 rounded-xl px-3 py-2">
+                        <span className="font-semibold">Observación de administración:</span>{' '}
+                        {sol.motivo_rechazo}
+                      </p>
+                    )}
+
+                    {sol.revisado_por_nombre && (
+                      <p className="text-[11px] text-slate-400">
+                        Revisado por {sol.revisado_por_nombre}
+                        {sol.fecha_revision ? ` · ${formatFechaHoraSV(sol.fecha_revision)}` : ''}
+                      </p>
+                    )}
+                  </article>
+                ))}
+              </div>
+            )}
+          </section>
+        )}
+      </div>
+
+      {/* ===================================================================== */}
+      {/* MODAL ESTILO APPLE WALLET: CARNET DIGITAL                             */}
+      {/* ===================================================================== */}
+      {showCarnetModal && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setShowCarnetModal(false)}
+        >
+          <div
+            className="w-full max-w-sm bg-gradient-to-br from-[#072b18] via-[#0e4e2d] to-[#0a3620] text-white rounded-[28px] shadow-2xl border border-white/15 overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 pt-5 pb-4 flex items-center justify-between border-b border-white/10">
+              <div>
+                <p className="text-[10px] font-bold uppercase tracking-widest text-emerald-300">
+                  Credencial Institucional
+                </p>
+                <p className="text-sm font-bold text-white">Cruz Verde Salvadoreña</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowCarnetModal(false)}
+                className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-6 flex flex-col items-center text-center">
+              {socorrista.foto_url ? (
+                <img
+                  src={socorrista.foto_url}
+                  alt={fullName}
+                  referrerPolicy="no-referrer"
+                  className="w-24 h-24 rounded-full object-cover ring-4 ring-white/20 shadow-lg"
+                />
+              ) : (
+                <div className="w-24 h-24 rounded-full bg-white/15 ring-4 ring-white/20 flex items-center justify-center text-2xl font-bold">
+                  {initials}
+                </div>
+              )}
+
+              <div className="mt-4 flex items-center gap-1.5">
+                <h3 className="text-lg font-bold tracking-tight">{fullName}</h3>
+                {isActivo && <BadgeCheck className="w-4 h-4 text-emerald-300 shrink-0" />}
+              </div>
+              <p className="text-xs text-emerald-200 mt-0.5">
+                {socorrista.cargo_institucional || 'Socorrista Voluntario'} · {socorrista.seccional_nombre}
+              </p>
+
+              <div className="mt-5 w-full rounded-2xl bg-black/25 border border-white/10 p-4 grid grid-cols-2 gap-3 text-left text-xs">
                 <div>
-                  <p className="text-xs font-semibold text-slate-800">Fotografía de perfil</p>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    Sube una foto nítida con fondo limpio. Se aplicará al expediente una vez aprobada.
+                  <p className="text-white/50 text-[10px] uppercase tracking-wider">Carnet</p>
+                  <p className="mt-0.5 font-mono font-bold text-emerald-300 tabular-nums">
+                    {socorrista.carnet || 'Sin asignar'}
                   </p>
                 </div>
-                <div className="flex items-center gap-2">
-                  <label className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold cursor-pointer transition-colors whitespace-nowrap shrink-0">
+                <div>
+                  <p className="text-white/50 text-[10px] uppercase tracking-wider">Estado</p>
+                  <p className="mt-0.5 font-semibold text-white">{socorrista.estado || 'Activo'}</p>
+                </div>
+                <div>
+                  <p className="text-white/50 text-[10px] uppercase tracking-wider">DUI</p>
+                  <p className="mt-0.5 font-mono text-white/90 tabular-nums">
+                    {socorrista.dui || 'N/A'}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-white/50 text-[10px] uppercase tracking-wider">Tipo sangre</p>
+                  <p className="mt-0.5 font-bold text-rose-300">
+                    {socorrista.tipo_sangre || 'N/A'}
+                  </p>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* HOJA MODAL ESTILO iOS: EDITAR PERFIL (SOLICITUD DE APROBACIÓN)        */}
+      {/* ===================================================================== */}
+      {showEditSheet && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-xs flex items-end sm:items-center justify-center sm:p-4"
+          onClick={() => !submitting && setShowEditSheet(false)}
+        >
+          <div
+            className="w-full sm:max-w-2xl max-h-[92vh] bg-[#f8fafc] sm:rounded-3xl rounded-t-3xl shadow-2xl border border-slate-200 flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Header iOS */}
+            <div className="px-5 py-4 bg-white border-b border-slate-200/80 flex items-center justify-between shrink-0">
+              <div>
+                <h2 className="text-base font-bold text-slate-900">Editar perfil</h2>
+                <p className="text-xs text-slate-500">
+                  Los cambios se envían a aprobación del administrador antes de aplicarse.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => setShowEditSheet(false)}
+                className="w-9 h-9 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-600 flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Formulario con scroll */}
+            <form onSubmit={handleSubmitChanges} className="flex-1 overflow-y-auto p-5 space-y-5">
+              {/* Foto de perfil centrada estilo Instagram/TikTok */}
+              <div className="bg-white rounded-2xl border border-slate-200/80 p-5 flex flex-col items-center text-center">
+                <div className="relative">
+                  {newPhotoPreview || socorrista.foto_url ? (
+                    <img
+                      src={newPhotoPreview || socorrista.foto_url}
+                      alt={fullName}
+                      referrerPolicy="no-referrer"
+                      className="w-24 h-24 rounded-full object-cover ring-4 ring-slate-100"
+                    />
+                  ) : (
+                    <div className="w-24 h-24 rounded-full bg-emerald-50 text-emerald-700 font-bold text-2xl flex items-center justify-center ring-4 ring-slate-100">
+                      {initials}
+                    </div>
+                  )}
+                </div>
+                <div className="mt-3 flex items-center gap-3">
+                  <label className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-black text-white text-xs font-semibold cursor-pointer transition-colors">
                     <Camera className="w-3.5 h-3.5" />
-                    <span>{newPhotoFile ? 'Cambiar foto seleccionada' : 'Seleccionar nueva foto'}</span>
+                    <span>{newPhotoFile ? 'Cambiar foto' : 'Cambiar fotografía'}</span>
                     <input
                       type="file"
                       accept="image/jpeg,image/png,image/webp"
@@ -676,336 +1336,65 @@ export default function MiPerfilSocorrista() {
                         setNewPhotoFile(null);
                         setNewPhotoPreview(null);
                       }}
-                      className="text-xs text-rose-600 hover:underline font-medium cursor-pointer"
+                      className="text-xs font-semibold text-rose-600 hover:underline cursor-pointer"
                     >
                       Quitar
                     </button>
                   )}
                 </div>
-              </div>
-            )}
-
-            {/* Contacto básico */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 text-xs">
-              <div>
-                <label className="block text-slate-500 font-medium mb-1">Teléfono</label>
-                {isEditing ? (
-                  <input
-                    type="tel"
-                    value={editForm.telefono || ''}
-                    onChange={(e) => handleFieldChange('telefono', e.target.value)}
-                    placeholder="0000-0000"
-                    maxLength={9}
-                    className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-xl focus:border-primary focus:ring-2 focus:ring-primary/15 outline-none tabular-nums"
-                  />
-                ) : (
-                  <p className="text-sm font-mono font-medium text-slate-900 tabular-nums">
-                    {socorrista.telefono || 'No registrado'}
-                  </p>
-                )}
+                <p className="mt-1.5 text-[11px] text-slate-400">
+                  Nombre, DUI, fecha de nacimiento y carnet son datos fijos institucionales.
+                </p>
               </div>
 
-              <div>
-                <label className="block text-slate-500 font-medium mb-1">Correo electrónico</label>
-                {isEditing ? (
-                  <input
-                    type="email"
-                    value={editForm.email || ''}
-                    onChange={(e) => handleFieldChange('email', e.target.value)}
-                    placeholder="correo@ejemplo.com"
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-xl focus:border-primary focus:ring-2 focus:ring-primary/15 outline-none"
-                  />
-                ) : (
-                  <p className="text-sm font-medium text-slate-900 break-all">
-                    {socorrista.email || user?.email || 'No registrado'}
-                  </p>
-                )}
-              </div>
-
-              <div>
-                <label className="block text-slate-500 font-medium mb-1">Tipo de sangre</label>
-                {isEditing ? (
-                  <select
-                    value={editForm.tipo_sangre || ''}
-                    onChange={(e) => handleFieldChange('tipo_sangre', e.target.value)}
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-xl bg-white focus:border-primary focus:ring-2 focus:ring-primary/15 outline-none"
-                  >
-                    <option value="">Seleccionar...</option>
-                    {TIPOS_SANGRE.map((ts) => (
-                      <option key={ts} value={ts}>
-                        {ts}
-                      </option>
-                    ))}
-                  </select>
-                ) : (
-                  <p className="text-sm font-semibold text-slate-900">
-                    {socorrista.tipo_sangre || 'No registrado'}
-                  </p>
-                )}
-              </div>
-
-              <div className="sm:col-span-2 lg:col-span-3">
-                <label className="block text-slate-500 font-medium mb-1">Dirección de residencia</label>
-                {isEditing ? (
-                  <input
-                    type="text"
-                    value={editForm.direccion || ''}
-                    onChange={(e) => handleFieldChange('direccion', e.target.value)}
-                    placeholder="Colonia, calle, municipio, departamento"
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-xl focus:border-primary focus:ring-2 focus:ring-primary/15 outline-none"
-                  />
-                ) : (
-                  <p className="text-sm font-medium text-slate-900">
-                    {socorrista.direccion || 'No registrada'}
-                  </p>
-                )}
-              </div>
-            </div>
-
-            {/* Licencias de conducir */}
-            <div className="pt-5 border-t border-slate-100 space-y-4">
-              <div className="flex items-center gap-2">
-                <Car className="w-4 h-4 text-slate-500" />
-                <h3 className="text-xs font-bold text-slate-900">Licencias de Conducir</h3>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
-                {/* Vehículo */}
-                <div className="p-4 rounded-xl bg-slate-50/70 border border-slate-200/70 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <span className="font-semibold text-slate-800">Licencia de Vehículo</span>
-                    {isEditing && (
-                      <label className="inline-flex items-center gap-2 cursor-pointer text-xs text-slate-600">
-                        <input
-                          type="checkbox"
-                          checked={tieneLicVehiculo}
-                          onChange={(e) => setTieneLicVehiculo(e.target.checked)}
-                          className="rounded border-slate-300 text-primary focus:ring-primary"
-                        />
-                        <span>Posee licencia</span>
-                      </label>
-                    )}
-                  </div>
-
-                  {isEditing ? (
-                    tieneLicVehiculo ? (
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                        <div>
-                          <label className="block text-[11px] text-slate-500 mb-1">Número</label>
-                          <input
-                            type="text"
-                            value={editForm.licencia_vehiculo_numero || ''}
-                            onChange={(e) => handleFieldChange('licencia_vehiculo_numero', e.target.value)}
-                            placeholder="00000000-0"
-                            className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-lg outline-none tabular-nums"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-[11px] text-slate-500 mb-1">Clase</label>
-                          <select
-                            value={editForm.licencia_vehiculo_clase || ''}
-                            onChange={(e) => handleFieldChange('licencia_vehiculo_clase', e.target.value)}
-                            className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg outline-none"
-                          >
-                            <option value="">Seleccionar</option>
-                            {CLASES_LICENCIA_VEHICULO.map((c) => (
-                              <option key={c} value={c}>
-                                {c}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-                        <div>
-                          <label className="block text-[11px] text-slate-500 mb-1">Vencimiento</label>
-                          <input
-                            type="date"
-                            value={editForm.licencia_vehiculo_vencimiento || ''}
-                            onChange={(e) => handleFieldChange('licencia_vehiculo_vencimiento', e.target.value)}
-                            className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg outline-none tabular-nums"
-                          />
-                        </div>
-                      </div>
-                    ) : (
-                      <p className="text-xs text-slate-400">Sin licencia de vehículo registrada.</p>
-                    )
-                  ) : socorrista.licencia_vehiculo_numero ? (
-                    <div className="space-y-1 text-slate-700">
-                      <p className="font-mono font-semibold text-slate-900 tabular-nums">
-                        {socorrista.licencia_vehiculo_numero}
-                      </p>
-                      <p>
-                        Clase: <strong>{socorrista.licencia_vehiculo_clase || 'N/A'}</strong> · Vence:{' '}
-                        <span className="font-mono tabular-nums">
-                          {socorrista.licencia_vehiculo_vencimiento
-                            ? formatFechaSV(socorrista.licencia_vehiculo_vencimiento)
-                            : 'N/A'}
-                        </span>
-                      </p>
-                    </div>
-                  ) : (
-                    <p className="text-slate-400">No registrada</p>
-                  )}
-                </div>
-
-                {/* Motocicleta */}
-                <div className="p-4 rounded-xl bg-slate-50/70 border border-slate-200/70 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <span className="font-semibold text-slate-800">Licencia de Motocicleta</span>
-                    {isEditing && (
-                      <label className="inline-flex items-center gap-2 cursor-pointer text-xs text-slate-600">
-                        <input
-                          type="checkbox"
-                          checked={tieneLicMoto}
-                          onChange={(e) => setTieneLicMoto(e.target.checked)}
-                          className="rounded border-slate-300 text-primary focus:ring-primary"
-                        />
-                        <span>Posee licencia</span>
-                      </label>
-                    )}
-                  </div>
-
-                  {isEditing ? (
-                    tieneLicMoto ? (
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                        <div>
-                          <label className="block text-[11px] text-slate-500 mb-1">Número</label>
-                          <input
-                            type="text"
-                            value={editForm.licencia_moto_numero || ''}
-                            onChange={(e) => handleFieldChange('licencia_moto_numero', e.target.value)}
-                            placeholder="00000000-0"
-                            className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-lg outline-none tabular-nums"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-[11px] text-slate-500 mb-1">Vencimiento</label>
-                          <input
-                            type="date"
-                            value={editForm.licencia_moto_vencimiento || ''}
-                            onChange={(e) => handleFieldChange('licencia_moto_vencimiento', e.target.value)}
-                            className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg outline-none tabular-nums"
-                          />
-                        </div>
-                      </div>
-                    ) : (
-                      <p className="text-xs text-slate-400">Sin licencia de motocicleta registrada.</p>
-                    )
-                  ) : socorrista.licencia_moto_numero ? (
-                    <div className="space-y-1 text-slate-700">
-                      <p className="font-mono font-semibold text-slate-900 tabular-nums">
-                        {socorrista.licencia_moto_numero}
-                      </p>
-                      <p>
-                        Vence:{' '}
-                        <span className="font-mono tabular-nums">
-                          {socorrista.licencia_moto_vencimiento
-                            ? formatFechaSV(socorrista.licencia_moto_vencimiento)
-                            : 'N/A'}
-                        </span>
-                      </p>
-                    </div>
-                  ) : (
-                    <p className="text-slate-400">No registrada</p>
-                  )}
-                </div>
-              </div>
-            </div>
-
-            {/* Contactos de Emergencia */}
-            <div className="pt-5 border-t border-slate-100 space-y-4">
-              <div className="flex items-center gap-2">
-                <PhoneCall className="w-4 h-4 text-slate-500" />
-                <h3 className="text-xs font-bold text-slate-900">Contactos de Emergencia</h3>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
-                <div>
-                  <label className="block text-slate-500 font-medium mb-1">Contacto 1 · Nombre</label>
-                  {isEditing ? (
-                    <input
-                      type="text"
-                      value={editForm.contacto_emergencia_nombre || ''}
-                      onChange={(e) => handleFieldChange('contacto_emergencia_nombre', e.target.value)}
-                      placeholder="Nombre completo del familiar o contacto"
-                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-xl outline-none focus:border-primary"
-                    />
-                  ) : (
-                    <p className="text-sm font-medium text-slate-900">
-                      {socorrista.contacto_emergencia_nombre || 'No registrado'}
-                    </p>
-                  )}
-                </div>
-
-                <div>
-                  <label className="block text-slate-500 font-medium mb-1">Contacto 1 · Teléfono</label>
-                  {isEditing ? (
+              {/* Bloque 1: Contacto */}
+              <div className="bg-white rounded-2xl border border-slate-200/80 p-4 sm:p-5 space-y-4">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
+                  Contacto y residencia
+                </h3>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 text-xs">
+                  <div>
+                    <label className="block text-slate-600 font-semibold mb-1">Teléfono</label>
                     <input
                       type="tel"
-                      value={editForm.contacto_emergencia_telefono || ''}
-                      onChange={(e) => handleFieldChange('contacto_emergencia_telefono', e.target.value)}
+                      value={editForm.telefono || ''}
+                      onChange={(e) => handleFieldChange('telefono', e.target.value)}
                       placeholder="0000-0000"
                       maxLength={9}
-                      className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-xl outline-none focus:border-primary tabular-nums"
+                      className="w-full px-3 py-2.5 text-sm font-mono bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:border-slate-900 outline-none tabular-nums"
                     />
-                  ) : (
-                    <p className="text-sm font-mono font-medium text-slate-900 tabular-nums">
-                      {socorrista.contacto_emergencia_telefono || 'No registrado'}
-                    </p>
-                  )}
-                </div>
-
-                <div>
-                  <label className="block text-slate-500 font-medium mb-1">Contacto 2 · Nombre</label>
-                  {isEditing ? (
+                  </div>
+                  <div>
+                    <label className="block text-slate-600 font-semibold mb-1">Correo electrónico</label>
                     <input
-                      type="text"
-                      value={editForm.contacto_emergencia_nombre_2 || ''}
-                      onChange={(e) => handleFieldChange('contacto_emergencia_nombre_2', e.target.value)}
-                      placeholder="Opcional"
-                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-xl outline-none focus:border-primary"
+                      type="email"
+                      value={editForm.email || ''}
+                      onChange={(e) => handleFieldChange('email', e.target.value)}
+                      placeholder="correo@ejemplo.com"
+                      className="w-full px-3 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:border-slate-900 outline-none"
                     />
-                  ) : (
-                    <p className="text-sm font-medium text-slate-900">
-                      {socorrista.contacto_emergencia_nombre_2 || 'No registrado'}
-                    </p>
-                  )}
-                </div>
-
-                <div>
-                  <label className="block text-slate-500 font-medium mb-1">Contacto 2 · Teléfono</label>
-                  {isEditing ? (
-                    <input
-                      type="tel"
-                      value={editForm.contacto_emergencia_telefono_2 || ''}
-                      onChange={(e) => handleFieldChange('contacto_emergencia_telefono_2', e.target.value)}
-                      placeholder="0000-0000"
-                      maxLength={9}
-                      className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-xl outline-none focus:border-primary tabular-nums"
-                    />
-                  ) : (
-                    <p className="text-sm font-mono font-medium text-slate-900 tabular-nums">
-                      {socorrista.contacto_emergencia_telefono_2 || 'No registrado'}
-                    </p>
-                  )}
-                </div>
-              </div>
-            </div>
-
-            {/* Información Complementaria (Profesión, Salud, Tallas) */}
-            <div className="pt-5 border-t border-slate-100 space-y-4">
-              <div className="flex items-center gap-2">
-                <FileText className="w-4 h-4 text-slate-500" />
-                <h3 className="text-xs font-bold text-slate-900">Datos Complementarios y Salud</h3>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 text-xs">
-                <div>
-                  <label className="block text-slate-500 font-medium mb-1">Estado civil</label>
-                  {isEditing ? (
+                  </div>
+                  <div>
+                    <label className="block text-slate-600 font-semibold mb-1">Tipo de sangre</label>
+                    <select
+                      value={editForm.tipo_sangre || ''}
+                      onChange={(e) => handleFieldChange('tipo_sangre', e.target.value)}
+                      className="w-full px-3 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:border-slate-900 outline-none"
+                    >
+                      <option value="">Seleccionar...</option>
+                      {TIPOS_SANGRE.map((ts) => (
+                        <option key={ts} value={ts}>
+                          {ts}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-slate-600 font-semibold mb-1">Estado civil</label>
                     <select
                       value={editForm.estado_civil || ''}
                       onChange={(e) => handleFieldChange('estado_civil', e.target.value)}
-                      className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-xl outline-none focus:border-primary"
+                      className="w-full px-3 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:border-slate-900 outline-none"
                     >
                       <option value="">Seleccionar...</option>
                       {ESTADOS_CIVILES.map((ec) => (
@@ -1014,253 +1403,333 @@ export default function MiPerfilSocorrista() {
                         </option>
                       ))}
                     </select>
-                  ) : (
-                    <p className="text-sm font-medium text-slate-900">{socorrista.estado_civil || 'No registrado'}</p>
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block text-slate-600 font-semibold mb-1">Dirección de residencia</label>
+                    <input
+                      type="text"
+                      value={editForm.direccion || ''}
+                      onChange={(e) => handleFieldChange('direccion', e.target.value)}
+                      placeholder="Colonia, calle, municipio, departamento"
+                      className="w-full px-3 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:border-slate-900 outline-none"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Bloque 2: Licencias */}
+              <div className="bg-white rounded-2xl border border-slate-200/80 p-4 sm:p-5 space-y-4">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
+                  Licencias de conducir
+                </h3>
+
+                {/* Vehículo */}
+                <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/70 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-slate-800">Licencia de Vehículo</span>
+                    <label className="inline-flex items-center gap-2 text-xs text-slate-600 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={tieneLicVehiculo}
+                        onChange={(e) => setTieneLicVehiculo(e.target.checked)}
+                        className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-600"
+                      />
+                      <span>Posee licencia</span>
+                    </label>
+                  </div>
+                  {tieneLicVehiculo && (
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                      <div>
+                        <label className="block text-[11px] text-slate-500 mb-1">Número</label>
+                        <input
+                          type="text"
+                          value={editForm.licencia_vehiculo_numero || ''}
+                          onChange={(e) => handleFieldChange('licencia_vehiculo_numero', e.target.value)}
+                          placeholder="00000000-0"
+                          className="w-full px-2.5 py-2 text-xs font-mono bg-white border border-slate-300 rounded-lg outline-none tabular-nums"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] text-slate-500 mb-1">Clase</label>
+                        <select
+                          value={editForm.licencia_vehiculo_clase || ''}
+                          onChange={(e) => handleFieldChange('licencia_vehiculo_clase', e.target.value)}
+                          className="w-full px-2.5 py-2 text-xs bg-white border border-slate-300 rounded-lg outline-none"
+                        >
+                          <option value="">Seleccionar</option>
+                          {CLASES_LICENCIA_VEHICULO.map((c) => (
+                            <option key={c} value={c}>
+                              {c}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[11px] text-slate-500 mb-1">Vencimiento</label>
+                        <input
+                          type="date"
+                          value={editForm.licencia_vehiculo_vencimiento || ''}
+                          onChange={(e) => handleFieldChange('licencia_vehiculo_vencimiento', e.target.value)}
+                          className="w-full px-2.5 py-2 text-xs bg-white border border-slate-300 rounded-lg outline-none tabular-nums"
+                        />
+                      </div>
+                    </div>
                   )}
                 </div>
 
-                <div>
-                  <label className="block text-slate-500 font-medium mb-1">Profesión u oficio</label>
-                  {isEditing ? (
+                {/* Motocicleta */}
+                <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/70 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-slate-800">Licencia de Motocicleta</span>
+                    <label className="inline-flex items-center gap-2 text-xs text-slate-600 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={tieneLicMoto}
+                        onChange={(e) => setTieneLicMoto(e.target.checked)}
+                        className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-600"
+                      />
+                      <span>Posee licencia</span>
+                    </label>
+                  </div>
+                  {tieneLicMoto && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div>
+                        <label className="block text-[11px] text-slate-500 mb-1">Número</label>
+                        <input
+                          type="text"
+                          value={editForm.licencia_moto_numero || ''}
+                          onChange={(e) => handleFieldChange('licencia_moto_numero', e.target.value)}
+                          placeholder="00000000-0"
+                          className="w-full px-2.5 py-2 text-xs font-mono bg-white border border-slate-300 rounded-lg outline-none tabular-nums"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] text-slate-500 mb-1">Vencimiento</label>
+                        <input
+                          type="date"
+                          value={editForm.licencia_moto_vencimiento || ''}
+                          onChange={(e) => handleFieldChange('licencia_moto_vencimiento', e.target.value)}
+                          className="w-full px-2.5 py-2 text-xs bg-white border border-slate-300 rounded-lg outline-none tabular-nums"
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Bloque 3: Contactos de emergencia */}
+              <div className="bg-white rounded-2xl border border-slate-200/80 p-4 sm:p-5 space-y-3.5 text-xs">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
+                  Contactos de emergencia
+                </h3>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                  <div>
+                    <label className="block text-slate-600 font-semibold mb-1">Contacto 1 · Nombre</label>
+                    <input
+                      type="text"
+                      value={editForm.contacto_emergencia_nombre || ''}
+                      onChange={(e) => handleFieldChange('contacto_emergencia_nombre', e.target.value)}
+                      className="w-full px-3 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:border-slate-900 outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-slate-600 font-semibold mb-1">Contacto 1 · Teléfono</label>
+                    <input
+                      type="tel"
+                      maxLength={9}
+                      value={editForm.contacto_emergencia_telefono || ''}
+                      onChange={(e) => handleFieldChange('contacto_emergencia_telefono', e.target.value)}
+                      placeholder="0000-0000"
+                      className="w-full px-3 py-2.5 text-sm font-mono bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:border-slate-900 outline-none tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-slate-600 font-semibold mb-1">Contacto 2 · Nombre</label>
+                    <input
+                      type="text"
+                      value={editForm.contacto_emergencia_nombre_2 || ''}
+                      onChange={(e) => handleFieldChange('contacto_emergencia_nombre_2', e.target.value)}
+                      placeholder="Opcional"
+                      className="w-full px-3 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:border-slate-900 outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-slate-600 font-semibold mb-1">Contacto 2 · Teléfono</label>
+                    <input
+                      type="tel"
+                      maxLength={9}
+                      value={editForm.contacto_emergencia_telefono_2 || ''}
+                      onChange={(e) => handleFieldChange('contacto_emergencia_telefono_2', e.target.value)}
+                      placeholder="0000-0000"
+                      className="w-full px-3 py-2.5 text-sm font-mono bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:border-slate-900 outline-none tabular-nums"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Bloque 4: Profesión, Salud y Tallas */}
+              <div className="bg-white rounded-2xl border border-slate-200/80 p-4 sm:p-5 space-y-3.5 text-xs">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
+                  Salud, profesión y tallas
+                </h3>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                  <div>
+                    <label className="block text-slate-600 font-semibold mb-1">Profesión u oficio</label>
                     <input
                       type="text"
                       value={editForm.profesion_oficio || ''}
                       onChange={(e) => handleFieldChange('profesion_oficio', e.target.value)}
-                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-xl outline-none focus:border-primary"
+                      className="w-full px-3 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:border-slate-900 outline-none"
                     />
-                  ) : (
-                    <p className="text-sm font-medium text-slate-900">
-                      {socorrista.profesion_oficio || 'No registrado'}
-                    </p>
-                  )}
-                </div>
-
-                <div>
-                  <label className="block text-slate-500 font-medium mb-1">Lugar de trabajo / estudio</label>
-                  {isEditing ? (
+                  </div>
+                  <div>
+                    <label className="block text-slate-600 font-semibold mb-1">Lugar de trabajo / estudio</label>
                     <input
                       type="text"
                       value={editForm.lugar_trabajo || ''}
                       onChange={(e) => handleFieldChange('lugar_trabajo', e.target.value)}
-                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-xl outline-none focus:border-primary"
+                      className="w-full px-3 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:border-slate-900 outline-none"
                     />
-                  ) : (
-                    <p className="text-sm font-medium text-slate-900">
-                      {socorrista.lugar_trabajo || 'No registrado'}
-                    </p>
-                  )}
-                </div>
-
-                <div>
-                  <label className="block text-slate-500 font-medium mb-1">Nivel académico</label>
-                  {isEditing ? (
+                  </div>
+                  <div>
+                    <label className="block text-slate-600 font-semibold mb-1">Nivel académico</label>
                     <input
                       type="text"
                       value={editForm.nivel_academico || ''}
                       onChange={(e) => handleFieldChange('nivel_academico', e.target.value)}
-                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-xl outline-none focus:border-primary"
+                      className="w-full px-3 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:border-slate-900 outline-none"
                     />
-                  ) : (
-                    <p className="text-sm font-medium text-slate-900">
-                      {socorrista.nivel_academico || 'No registrado'}
-                    </p>
-                  )}
-                </div>
-
-                <div>
-                  <label className="block text-slate-500 font-medium mb-1">Alergias</label>
-                  {isEditing ? (
+                  </div>
+                  <div>
+                    <label className="block text-slate-600 font-semibold mb-1">Alergias</label>
                     <input
                       type="text"
                       value={editForm.alergias || ''}
                       onChange={(e) => handleFieldChange('alergias', e.target.value)}
-                      placeholder="Ninguna o especificar"
-                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-xl outline-none focus:border-primary"
+                      className="w-full px-3 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:border-slate-900 outline-none"
                     />
-                  ) : (
-                    <p className="text-sm font-medium text-slate-900">{socorrista.alergias || 'Ninguna registrada'}</p>
-                  )}
-                </div>
-
-                <div>
-                  <label className="block text-slate-500 font-medium mb-1">Enfermedades crónicas</label>
-                  {isEditing ? (
+                  </div>
+                  <div>
+                    <label className="block text-slate-600 font-semibold mb-1">Enfermedades crónicas</label>
                     <input
                       type="text"
                       value={editForm.enfermedades_cronicas || ''}
                       onChange={(e) => handleFieldChange('enfermedades_cronicas', e.target.value)}
-                      placeholder="Ninguna o especificar"
-                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-xl outline-none focus:border-primary"
+                      className="w-full px-3 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:border-slate-900 outline-none"
                     />
-                  ) : (
-                    <p className="text-sm font-medium text-slate-900">
-                      {socorrista.enfermedades_cronicas || 'Ninguna registrada'}
-                    </p>
-                  )}
-                </div>
-              </div>
-            </div>
-
-            {isEditing && (
-              <div className="pt-5 border-t border-slate-100 space-y-4">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Comentario para el administrador <span className="text-slate-400 font-normal">(Opcional)</span>
-                  </label>
-                  <input
-                    type="text"
-                    value={comentario}
-                    onChange={(e) => setComentario(e.target.value)}
-                    placeholder="Ej. Actualicé mi número telefónico y vencimiento de licencia"
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-xl outline-none focus:border-primary"
-                  />
-                </div>
-
-                <div className="flex flex-col sm:flex-row sm:items-center justify-end gap-2.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      populateEditForm(socorrista);
-                      setIsEditing(false);
-                    }}
-                    className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold transition-colors cursor-pointer"
-                  >
-                    Cancelar
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={submitting}
-                    className="inline-flex items-center justify-center gap-1.5 px-5 py-2 rounded-xl bg-primary hover:bg-emerald-800 text-white text-xs font-semibold transition-colors disabled:opacity-60 cursor-pointer"
-                  >
-                    <Send className="w-3.5 h-3.5" />
-                    <span>{submitting ? 'Enviando cambios...' : 'Enviar cambios para aprobación'}</span>
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
-        </section>
-      </form>
-
-      {/* SECCIÓN 3: CURSOS Y MÉRITOS (SOLO LECTURA) */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-        <section className="bg-white rounded-2xl border border-slate-200/80 overflow-hidden">
-          <div className="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <BookOpen className="w-4 h-4 text-slate-500" />
-              <h2 className="text-sm font-bold text-slate-900">Mis Cursos y Capacitaciones</h2>
-            </div>
-            <span className="text-xs text-slate-400 tabular-nums">{cursos.length}</span>
-          </div>
-          <div className="p-5">
-            {cursos.length === 0 ? (
-              <p className="text-xs text-slate-400">No hay cursos registrados en tu expediente.</p>
-            ) : (
-              <ul className="divide-y divide-slate-100 text-xs">
-                {cursos.map((c) => (
-                  <li key={c.id} className="py-2.5 first:pt-0 last:pb-0 flex items-center justify-between gap-2">
-                    <span className="font-semibold text-slate-800">{c.curso_nombre}</span>
-                    <span className="text-slate-400 font-mono tabular-nums shrink-0">
-                      {c.fecha_aprobacion ? formatFechaSV(c.fecha_aprobacion) : c.estado || 'Aprobado'}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-        </section>
-
-        <section className="bg-white rounded-2xl border border-slate-200/80 overflow-hidden">
-          <div className="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <Award className="w-4 h-4 text-slate-500" />
-              <h2 className="text-sm font-bold text-slate-900">Méritos y Reconocimientos</h2>
-            </div>
-            <span className="text-xs text-slate-400 tabular-nums">{meritos.length}</span>
-          </div>
-          <div className="p-5">
-            {meritos.length === 0 ? (
-              <p className="text-xs text-slate-400">Aún no tienes reconocimientos registrados.</p>
-            ) : (
-              <ul className="divide-y divide-slate-100 text-xs">
-                {meritos.map((m) => (
-                  <li key={m.id} className="py-2.5 first:pt-0 last:pb-0 flex items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <p className="font-semibold text-slate-800 truncate">{m.titulo}</p>
-                      {m.categoria && <p className="text-slate-400">{m.categoria}</p>}
-                    </div>
-                    <span className="text-slate-400 font-mono tabular-nums shrink-0">
-                      {m.fecha_otorgamiento ? formatFechaSV(m.fecha_otorgamiento) : ''}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-        </section>
-      </div>
-
-      {/* SECCIÓN 4: HISTORIAL DE SOLICITUDES DE CAMBIO DE PERFIL */}
-      <section className="bg-white rounded-2xl border border-slate-200/80 overflow-hidden">
-        <div className="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between">
-          <h2 className="text-sm font-bold text-slate-900">Historial de Actualizaciones Solicitadas</h2>
-          <span className="text-xs text-slate-400 tabular-nums">{solicitudesCambio.length} registros</span>
-        </div>
-        <div className="divide-y divide-slate-100">
-          {solicitudesCambio.length === 0 ? (
-            <div className="px-5 py-8 text-center text-xs text-slate-400">
-              No has enviado solicitudes de actualización de perfil todavía.
-            </div>
-          ) : (
-            solicitudesCambio.map((sol) => (
-              <div key={sol.id} className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
-                <div className="space-y-0.5 min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    {sol.estado === 'aprobado' ? (
-                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                    ) : sol.estado === 'rechazado' ? (
-                      <XCircle className="w-3.5 h-3.5 text-rose-600 shrink-0" />
-                    ) : (
-                      <Clock className="w-3.5 h-3.5 text-amber-600 shrink-0" />
-                    )}
-                    <span
-                      className={`font-semibold capitalize ${
-                        sol.estado === 'aprobado'
-                          ? 'text-emerald-700'
-                          : sol.estado === 'rechazado'
-                          ? 'text-rose-700'
-                          : sol.estado === 'cancelado'
-                          ? 'text-slate-500'
-                          : 'text-amber-700'
-                      }`}
-                    >
-                      {sol.estado}
-                    </span>
-                    <span aria-hidden="true" className="text-slate-300">·</span>
-                    <span className="text-slate-700">
-                      {(sol.campos_modificados || [])
-                        .map((k) => EDITABLE_PERFIL_FIELD_LABELS[k] || k)
-                        .join(', ')}
-                    </span>
                   </div>
-                  {sol.motivo_rechazo && (
-                    <p className="text-rose-700 pl-5">Observación: {sol.motivo_rechazo}</p>
-                  )}
-                  {sol.revisado_por_nombre && (
-                    <p className="text-slate-400 pl-5">
-                      Revisado por {sol.revisado_por_nombre}
-                      {sol.fecha_revision ? ` · ${formatFechaHoraSV(sol.fecha_revision)}` : ''}
-                    </p>
-                  )}
+                  <div>
+                    <label className="block text-slate-600 font-semibold mb-1">Medicamentos permanentes</label>
+                    <input
+                      type="text"
+                      value={editForm.medicamentos_permanentes || ''}
+                      onChange={(e) => handleFieldChange('medicamentos_permanentes', e.target.value)}
+                      className="w-full px-3 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:border-slate-900 outline-none"
+                    />
+                  </div>
                 </div>
-                <span className="text-slate-400 font-mono tabular-nums whitespace-nowrap shrink-0">
-                  {formatFechaHoraSV(sol.fecha_solicitud)}
-                </span>
+
+                <div className="grid grid-cols-3 gap-3 pt-1">
+                  <div>
+                    <label className="block text-slate-600 font-semibold mb-1">Talla camisa</label>
+                    <input
+                      type="text"
+                      value={editForm.talla_camisa || ''}
+                      onChange={(e) => handleFieldChange('talla_camisa', e.target.value)}
+                      placeholder="S, M, L..."
+                      className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:border-slate-900 outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-slate-600 font-semibold mb-1">Talla pantalón</label>
+                    <input
+                      type="text"
+                      value={editForm.talla_pantalon || ''}
+                      onChange={(e) => handleFieldChange('talla_pantalon', e.target.value)}
+                      placeholder="30, 32..."
+                      className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:border-slate-900 outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-slate-600 font-semibold mb-1">Calzado</label>
+                    <input
+                      type="text"
+                      value={editForm.talla_calzado || ''}
+                      onChange={(e) => handleFieldChange('talla_calzado', e.target.value)}
+                      placeholder="38, 40..."
+                      className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:border-slate-900 outline-none"
+                    />
+                  </div>
+                </div>
               </div>
-            ))
-          )}
+
+              {/* Nota para el administrador */}
+              <div className="bg-white rounded-2xl border border-slate-200/80 p-4 sm:p-5">
+                <label className="block text-xs font-bold uppercase tracking-wider text-slate-400 mb-2">
+                  Nota opcional para administración
+                </label>
+                <textarea
+                  rows={2}
+                  value={comentario}
+                  onChange={(e) => setComentario(e.target.value)}
+                  placeholder="Ej. Actualicé mi número de teléfono y renové mi licencia de vehículo."
+                  className="w-full px-3 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:border-slate-900 outline-none"
+                />
+              </div>
+
+              {/* Pie fijo dentro del modal */}
+              <div className="sticky bottom-0 -mx-5 -mb-5 px-5 py-3.5 bg-white/95 backdrop-blur-md border-t border-slate-200/80 flex items-center justify-end gap-2.5">
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={() => setShowEditSheet(false)}
+                  className="min-h-[42px] px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="min-h-[42px] inline-flex items-center gap-2 px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-xs transition-colors disabled:opacity-50 cursor-pointer"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  <span>{submitting ? 'Enviando...' : 'Enviar a aprobación'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
         </div>
-      </section>
+      )}
+    </div>
+  );
+}
+
+function InfoRow({
+  icon,
+  label,
+  value,
+  mono = false,
+}: {
+  icon: React.ReactNode;
+  label: string;
+  value: string;
+  mono?: boolean;
+}) {
+  return (
+    <div className="px-4 py-3.5 flex items-center gap-3.5">
+      <div className="w-9 h-9 rounded-xl bg-slate-50 border border-slate-100 flex items-center justify-center shrink-0">
+        {icon}
+      </div>
+      <div className="min-w-0 flex-1">
+        <p className="text-[11px] font-medium text-slate-400">{label}</p>
+        <p
+          className={`text-sm font-semibold text-slate-900 break-words ${
+            mono ? 'font-mono tabular-nums' : ''
+          }`}
+        >
+          {value}
+        </p>
+      </div>
     </div>
   );
 }

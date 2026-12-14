@@ -5,7 +5,7 @@ import {
   CheckCircle2, Clock, XCircle, AlertCircle, RefreshCw, ChevronLeft, 
   Building2, User, FileText, Send, Calendar, Check, ExternalLink,
   DollarSign, Truck, AlertTriangle, ShieldCheck, Info, ArrowUpRight,
-  Sliders, Edit3, X, IdCard, CheckCheck
+  Sliders, Edit3, X, IdCard, CheckCheck, UserCheck
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { logActivity } from '../lib/logger';
@@ -29,6 +29,8 @@ import {
   normalizeSolicitudHistorial,
 } from '../utils/solicitudHistorial';
 import SolicitudHistorialProcesos from '../components/solicitudes/SolicitudHistorialProcesos';
+import CambiosPerfilTab from '../components/accesos/CambiosPerfilTab';
+import { SolicitudCambioPerfil } from '../utils/socorristaPerfilCambios';
 
 export type TipoSolicitudFilter = 'todas' | 'combustible' | 'compra';
 
@@ -71,7 +73,7 @@ export default function Solicitudes() {
   const { isUnread, markAsRead, markManyAsRead } = useSolicitudReadTracker(user?.id);
   const unreadCarnetTabCount = useModuleUnreadCount('carnet');
   
-  const isAdmin = role === 'admin';
+  const isAdmin = role === 'admin' || role === 'superadmin';
   const effectiveSeccionalId = directorSeccionalId || userSeccionalId;
   const compraScope = getModuleScope('solicitudes_compra');
   const combustibleScope = getModuleScope('solicitudes_combustible');
@@ -84,6 +86,8 @@ export default function Solicitudes() {
   const canCreateCombustible = canViewCombustible && (isAdmin || (permissions.crear_solicitudes_combustible ?? true));
   const canViewLogistica = canViewCompra || canViewCombustible;
   const canViewCarnet = isAdmin || Boolean(permissions.view_solicitudes_carnet);
+  const canManageCambiosPerfil =
+    isAdmin || Boolean(permissions.aprobar_cambios_perfil_socorrista || permissions.view_accesos);
   const canPreviewPdf = isAdmin || (permissions.ver_previsualizacion_pdf ?? true);
 
   const hasNivelNacional = isAdmin || (canViewCompra && compraScope === 'global') || (canViewCombustible && combustibleScope === 'global');
@@ -93,23 +97,76 @@ export default function Solicitudes() {
   ]));
   const isRestrictedSeccional = !hasNivelNacional && (compraScope === 'seccional' || combustibleScope === 'seccional') && (combinedAllowedSecIds.length > 0 || Boolean(userSeccionalNombre || effectiveSeccionalId));
 
-  const [activeMainTab, setActiveMainTab] = useState<'logistica' | 'carnet'>(() => {
+  const [activeMainTab, setActiveMainTab] = useState<'logistica' | 'carnet' | 'cambios_perfil'>(() => {
     const tabParam = searchParams.get('tab');
+    if (tabParam === 'cambios_perfil' && canManageCambiosPerfil) return 'cambios_perfil';
     if (tabParam === 'carnet' && canViewCarnet) return 'carnet';
     if (!canViewLogistica && canViewCarnet) return 'carnet';
+    if (!canViewLogistica && !canViewCarnet && canManageCambiosPerfil) return 'cambios_perfil';
     return 'logistica';
   });
 
+  const [cambiosPerfil, setCambiosPerfil] = useState<SolicitudCambioPerfil[]>([]);
+  const [cambiosPerfilTableMissing, setCambiosPerfilTableMissing] = useState(false);
+  const [cambiosNotice, setCambiosNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  const fetchCambiosPerfil = async () => {
+    if (!canManageCambiosPerfil) {
+      setCambiosPerfil([]);
+      return;
+    }
+    try {
+      const { data: rpcData, error: rpcErr } = await supabase.rpc('get_solicitudes_cambio_perfil_admin');
+      if (!rpcErr && Array.isArray(rpcData)) {
+        setCambiosPerfilTableMissing(false);
+        setCambiosPerfil(rpcData as SolicitudCambioPerfil[]);
+        return;
+      }
+
+      const { data: tblData, error: tblErr } = await supabase
+        .from('solicitudes_cambio_perfil')
+        .select('*')
+        .order('fecha_solicitud', { ascending: false })
+        .limit(200);
+
+      if (tblErr) {
+        const msg = String(tblErr.message || '').toLowerCase();
+        if (msg.includes('does not exist') || msg.includes('schema cache') || tblErr.code === '42P01') {
+          setCambiosPerfilTableMissing(true);
+        }
+        setCambiosPerfil([]);
+      } else {
+        setCambiosPerfilTableMissing(false);
+        setCambiosPerfil((tblData || []) as SolicitudCambioPerfil[]);
+      }
+    } catch {
+      setCambiosPerfil([]);
+    }
+  };
+
+  useEffect(() => {
+    fetchCambiosPerfil();
+  }, [canManageCambiosPerfil]);
+
+  const pendingCambiosPerfilCount = useMemo(
+    () => cambiosPerfil.filter((c) => c.estado === 'pendiente').length,
+    [cambiosPerfil]
+  );
+
   useEffect(() => {
     const tabParam = searchParams.get('tab');
-    if (tabParam === 'carnet' && canViewCarnet) {
+    if (tabParam === 'cambios_perfil' && canManageCambiosPerfil) {
+      setActiveMainTab('cambios_perfil');
+    } else if (tabParam === 'carnet' && canViewCarnet) {
       setActiveMainTab('carnet');
-    } else if (tabParam !== 'carnet' && canViewLogistica) {
+    } else if (tabParam !== 'carnet' && tabParam !== 'cambios_perfil' && canViewLogistica) {
       setActiveMainTab('logistica');
     } else if (!canViewLogistica && canViewCarnet) {
       setActiveMainTab('carnet');
+    } else if (!canViewLogistica && !canViewCarnet && canManageCambiosPerfil) {
+      setActiveMainTab('cambios_perfil');
     }
-  }, [searchParams, canViewCarnet, canViewLogistica]);
+  }, [searchParams, canViewCarnet, canViewLogistica, canManageCambiosPerfil]);
 
   // Estados de datos
   const [solicitudes, setSolicitudes] = useState<SolicitudUnifiedItem[]>([]);
@@ -1006,7 +1063,7 @@ export default function Solicitudes() {
       </div>
 
       {/* Selector de Módulo dentro de Gestión Logística */}
-      {(canViewLogistica || canViewCarnet) && (
+      {(canViewLogistica || canViewCarnet || canManageCambiosPerfil) && (
         <div className="flex flex-wrap items-center gap-2 border-b border-gray-200 pb-3">
           {canViewLogistica && (
             <button
@@ -1015,7 +1072,7 @@ export default function Solicitudes() {
                 setActiveMainTab('logistica');
                 setSearchParams({});
               }}
-              className={`inline-flex items-center px-4 py-2.5 rounded-xl text-xs font-bold transition ${
+              className={`inline-flex items-center px-4 py-2.5 rounded-xl text-xs font-bold transition cursor-pointer ${
                 activeMainTab === 'logistica'
                   ? 'bg-primary text-white shadow-sm'
                   : 'bg-white text-gray-600 border border-gray-200 hover:bg-gray-50'
@@ -1037,7 +1094,7 @@ export default function Solicitudes() {
                 setActiveMainTab('carnet');
                 setSearchParams({ tab: 'carnet' });
               }}
-              className={`inline-flex items-center px-4 py-2.5 rounded-xl text-xs font-bold transition ${
+              className={`inline-flex items-center px-4 py-2.5 rounded-xl text-xs font-bold transition cursor-pointer ${
                 activeMainTab === 'carnet'
                   ? 'bg-emerald-700 text-white shadow-sm'
                   : 'bg-white text-gray-600 border border-gray-200 hover:bg-gray-50'
@@ -1052,10 +1109,65 @@ export default function Solicitudes() {
               )}
             </button>
           )}
+          {canManageCambiosPerfil && (
+            <button
+              type="button"
+              onClick={() => {
+                setActiveMainTab('cambios_perfil');
+                setSearchParams({ tab: 'cambios_perfil' });
+                fetchCambiosPerfil();
+              }}
+              className={`inline-flex items-center px-4 py-2.5 rounded-xl text-xs font-bold transition cursor-pointer ${
+                activeMainTab === 'cambios_perfil'
+                  ? 'bg-slate-900 text-white shadow-sm'
+                  : 'bg-white text-gray-600 border border-gray-200 hover:bg-gray-50'
+              }`}
+            >
+              <UserCheck className="w-4 h-4 mr-2" />
+              <span>Cambios de Perfil</span>
+              {pendingCambiosPerfilCount > 0 && (
+                <span className="ml-2 px-1.5 py-0.5 text-[10px] font-black bg-rose-500 text-white rounded-full min-w-5 text-center leading-none shadow-2xs">
+                  {pendingCambiosPerfilCount}
+                </span>
+              )}
+            </button>
+          )}
         </div>
       )}
 
-      {activeMainTab === 'carnet' && canViewCarnet ? (
+      {activeMainTab === 'cambios_perfil' && canManageCambiosPerfil ? (
+        <div className="space-y-4">
+          {cambiosNotice && (
+            <div
+              className={`px-4 py-3 rounded-2xl border text-xs font-semibold flex items-center justify-between gap-3 ${
+                cambiosNotice.type === 'error'
+                  ? 'bg-rose-50 border-rose-200 text-rose-800'
+                  : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+              }`}
+            >
+              <span>{cambiosNotice.text}</span>
+              <button
+                type="button"
+                onClick={() => setCambiosNotice(null)}
+                className="opacity-60 hover:opacity-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          )}
+          <CambiosPerfilTab
+            cambios={cambiosPerfil}
+            tableMissing={cambiosPerfilTableMissing}
+            onRefresh={fetchCambiosPerfil}
+            onNotify={(text, type = 'success') => {
+              setCambiosNotice({ text, type });
+              setTimeout(() => {
+                setCambiosNotice((prev) => (prev?.text === text ? null : prev));
+              }, 5500);
+            }}
+          />
+        </div>
+      ) : activeMainTab === 'carnet' && canViewCarnet ? (
         <SolicitudesCarnetTab />
       ) : (
         <>

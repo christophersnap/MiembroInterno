@@ -3,7 +3,7 @@ import { useSearchParams } from 'react-router-dom';
 import { 
   Save, Settings, Info, Palette, Image as ImageIcon, Mail, FileText, Truck, 
   Shield, CheckCircle2, Eye, RefreshCw, AlertCircle, Printer, Sparkles, Check, QrCode,
-  ShoppingCart, Fuel, HardDrive
+  ShoppingCart, Fuel, HardDrive, LayoutTemplate
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { getApiUrl } from '../lib/api';
@@ -16,6 +16,7 @@ import CompraTemplateConfig from '../components/compra/CompraTemplateConfig';
 import CombustibleTemplateConfig from '../components/combustible/CombustibleTemplateConfig';
 import ConfiguracionCargos from '../components/configuracion/ConfiguracionCargos';
 import ConfiguracionImagenes from '../components/configuracion/ConfiguracionImagenes';
+import DashboardBuilder from '../components/configuracion/DashboardBuilder';
 import { optimizeImageForUpload, getExtensionFromFile } from '../utils/imageOptimizer';
 import {
   CompraConfig,
@@ -67,13 +68,13 @@ export default function Configuracion() {
   const urlTab = searchParams.get('tab') as any;
   
   // Categoría activa seleccionada
-  const [activeCategory, setActiveCategory] = useState<'plantillas' | 'correo' | 'flota' | 'cargos' | 'verificacion' | 'colores' | 'identidad' | 'imagenes'>(
-    urlTab && ['plantillas', 'correo', 'flota', 'cargos', 'verificacion', 'colores', 'identidad', 'imagenes'].includes(urlTab) ? urlTab : 'colores'
+  const [activeCategory, setActiveCategory] = useState<'dashboard' | 'plantillas' | 'correo' | 'flota' | 'cargos' | 'verificacion' | 'colores' | 'identidad' | 'imagenes'>(
+    urlTab && ['dashboard', 'plantillas', 'correo', 'flota', 'cargos', 'verificacion', 'colores', 'identidad', 'imagenes'].includes(urlTab) ? urlTab : 'colores'
   );
 
   useEffect(() => {
     const tab = searchParams.get('tab') as any;
-    if (tab && ['plantillas', 'correo', 'flota', 'cargos', 'verificacion', 'colores', 'identidad', 'imagenes'].includes(tab)) {
+    if (tab && ['dashboard', 'plantillas', 'correo', 'flota', 'cargos', 'verificacion', 'colores', 'identidad', 'imagenes'].includes(tab)) {
       setActiveCategory(tab);
     }
   }, [searchParams]);
@@ -635,6 +636,12 @@ export default function Configuracion() {
   }
 
   const CATEGORIES = [
+    {
+      id: 'dashboard',
+      label: 'Dashboard Builder',
+      icon: LayoutTemplate,
+      iconColor: 'bg-slate-900 text-emerald-400'
+    },
     { 
       id: 'plantillas', 
       label: 'Plantillas PDF', 
@@ -686,7 +693,7 @@ export default function Configuracion() {
   ];
 
   return (
-    <div className="max-w-6xl mx-auto p-4 sm:p-6 lg:p-8 space-y-6">
+    <div className={`${activeCategory === 'dashboard' ? 'max-w-[1440px]' : 'max-w-6xl'} mx-auto p-4 sm:p-6 lg:p-8 space-y-6`}>
       
       {/* Encabezado Estilo Apple */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-2">
@@ -1207,6 +1214,13 @@ export default function Configuracion() {
             </div>
           </div>
         </div>
+      )}
+
+      {/* ========================================================================= */}
+      {/* 0. MÓDULO: DASHBOARD BUILDER (ELEMENTOR INSTITUCIONAL)                    */}
+      {/* ========================================================================= */}
+      {activeCategory === 'dashboard' && (
+        <DashboardBuilder onSaved={(msg) => showSuccessAlert(msg)} />
       )}
 
       {/* ========================================================================= */}

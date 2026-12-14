@@ -83,6 +83,7 @@ export default function CambiosPerfilTab({
         `Cambios aprobados y aplicados al expediente de ${item.socorrista_nombre || item.carnet}.`,
         'success'
       );
+      window.dispatchEvent(new Event('solicitudes_updated'));
       onRefresh();
     } catch (err: any) {
       onNotify(err?.message || 'Error al aprobar cambios de perfil.', 'error');
@@ -116,6 +117,7 @@ export default function CambiosPerfilTab({
       setRejectTarget(null);
       setRejectReason('');
       onNotify('Solicitud de cambio rechazada correctamente.', 'success');
+      window.dispatchEvent(new Event('solicitudes_updated'));
       onRefresh();
     } catch (err: any) {
       onNotify(err?.message || 'Error al rechazar la solicitud.', 'error');

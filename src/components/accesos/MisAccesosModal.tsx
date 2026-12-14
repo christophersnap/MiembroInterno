@@ -328,6 +328,11 @@ const PERMISSION_DESCRIPTIONS: Record<string, PermissionMeta> = {
     desc: 'Ajustar colores institucionales y apariencia del sistema.',
     category: 'Administración',
   },
+  edit_dashboard_builder: {
+    label: 'Dashboard Builder',
+    desc: 'Diseñar el orden, textos, bloques comunitarios y audiencias visibles del Dashboard institucional.',
+    category: 'Administración',
+  },
   view_soporte: {
     label: 'Módulo de Soporte Técnico',
     desc: 'Acceder a la pestaña de Soporte y consultar el estado de solicitudes.',

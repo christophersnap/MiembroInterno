@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { 
   Shield, Save, Check, X, UserPlus, Trash2, Globe, 
   Building2, KeyRound, CheckCircle2, 
@@ -38,7 +38,35 @@ import { getElSalvadorIsoTimestamp } from '../utils/dateUtils';
 
 export default function Accesos() {
   const { refreshSettings } = useSettings();
-  const [activeTab, setActiveTab] = useState<'usuarios' | 'socorristas' | 'cambios_perfil' | 'solicitudes' | 'roles' | 'ajustes'>('usuarios');
+  const [searchParams] = useSearchParams();
+  const initialTabParam = searchParams.get('tab');
+  const [activeTab, setActiveTab] = useState<'usuarios' | 'socorristas' | 'cambios_perfil' | 'solicitudes' | 'roles' | 'ajustes'>(() => {
+    if (
+      initialTabParam === 'usuarios' ||
+      initialTabParam === 'socorristas' ||
+      initialTabParam === 'cambios_perfil' ||
+      initialTabParam === 'solicitudes' ||
+      initialTabParam === 'roles' ||
+      initialTabParam === 'ajustes'
+    ) {
+      return initialTabParam;
+    }
+    return 'usuarios';
+  });
+
+  useEffect(() => {
+    const tabParam = searchParams.get('tab');
+    if (
+      tabParam === 'usuarios' ||
+      tabParam === 'socorristas' ||
+      tabParam === 'cambios_perfil' ||
+      tabParam === 'solicitudes' ||
+      tabParam === 'roles' ||
+      tabParam === 'ajustes'
+    ) {
+      setActiveTab(tabParam);
+    }
+  }, [searchParams]);
   const [loading, setLoading] = useState(true);
   
   // Usuarios state
@@ -394,23 +422,32 @@ export default function Accesos() {
       // 1b. Consultar reporte de bloqueos e intentos fallidos de inicio de sesión (Migración 61)
       await fetchLoginSecurityReport();
 
-      // 1c. Consultar solicitudes de cambio de perfil de socorristas (Migración 64)
+      // 1c. Consultar solicitudes de cambio de perfil de socorristas (Migración 64/65 - RPC segura con respaldo directo)
       try {
-        const { data: cambiosData, error: cambiosErr } = await supabase
-          .from('solicitudes_cambio_perfil')
-          .select('*')
-          .order('fecha_solicitud', { ascending: false })
-          .limit(200);
+        const { data: rpcCambios, error: rpcCambiosErr } = await supabase.rpc(
+          'get_solicitudes_cambio_perfil_admin'
+        );
 
-        if (cambiosErr) {
-          const msg = String(cambiosErr.message || '').toLowerCase();
-          if (msg.includes('does not exist') || msg.includes('schema cache') || cambiosErr.code === '42P01') {
-            setCambiosPerfilTableMissing(true);
-          }
-          setCambiosPerfil([]);
-        } else {
+        if (!rpcCambiosErr && Array.isArray(rpcCambios)) {
           setCambiosPerfilTableMissing(false);
-          setCambiosPerfil((cambiosData || []) as SolicitudCambioPerfil[]);
+          setCambiosPerfil(rpcCambios as SolicitudCambioPerfil[]);
+        } else {
+          const { data: cambiosData, error: cambiosErr } = await supabase
+            .from('solicitudes_cambio_perfil')
+            .select('*')
+            .order('fecha_solicitud', { ascending: false })
+            .limit(200);
+
+          if (cambiosErr) {
+            const msg = String(cambiosErr.message || '').toLowerCase();
+            if (msg.includes('does not exist') || msg.includes('schema cache') || cambiosErr.code === '42P01') {
+              setCambiosPerfilTableMissing(true);
+            }
+            setCambiosPerfil([]);
+          } else {
+            setCambiosPerfilTableMissing(false);
+            setCambiosPerfil((cambiosData || []) as SolicitudCambioPerfil[]);
+          }
         }
       } catch {
         setCambiosPerfil([]);
@@ -2625,6 +2662,7 @@ NOTIFY pgrst, 'reload schema';`;
     view_meritos: 'Ver Méritos y Reconocimientos',
     edit_meritos: 'Registrar y editar Méritos',
     personalizar_colores: 'Personalizar colores institucionales',
+    edit_dashboard_builder: 'Diseñar y administrar secciones del Dashboard (Builder)',
     view_soporte: 'Ver módulo y pestaña de Soporte',
     crear_soporte: 'Hacer / Enviar Solicitudes de Soporte',
     view_soporte_seccional: 'Ver Solicitudes de Soporte a Nivel de Seccional',
@@ -2727,6 +2765,7 @@ NOTIFY pgrst, 'reload schema';`;
     {
       title: 'Seguridad y Administración',
       keys: [
+        'edit_dashboard_builder',
         'personalizar_colores',
         'ver_personas_conectadas',
         'view_activity',

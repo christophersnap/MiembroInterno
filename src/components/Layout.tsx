@@ -1,8 +1,8 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { 
-  LayoutDashboard, Users, BookOpen, MapPin, Settings, LogOut, Menu, X, 
-  IdCard, ChevronLeft, ChevronRight, User as UserIcon, Activity, Shield, 
+  LayoutDashboard, LayoutTemplate, Users, BookOpen, MapPin, Settings, LogOut, Menu, X, 
+  IdCard, ChevronLeft, ChevronRight, User as UserIcon, UserCheck, Activity, Shield, 
   PhoneCall, BadgeCheck, FileText, Truck, ClipboardList, Fuel, FolderDown, 
   Megaphone, Newspaper, Sparkles, ChevronDown, Palette, FileSpreadsheet, Award, LifeBuoy
 } from 'lucide-react';
@@ -70,6 +70,9 @@ export default function Layout() {
   const canViewCombustibleHistorial = isAdmin || Boolean(permissions.view_combustible_historial);
   const canViewCarnet = isAdmin || Boolean(permissions.view_solicitudes_carnet);
   const canSolveCarnet = isAdmin || Boolean(permissions.edit_solicitudes_carnet);
+  const canManageCambiosPerfil =
+    isAdmin || Boolean(permissions.aprobar_cambios_perfil_socorrista || permissions.view_accesos);
+  const canViewAccesosMenu = isAdmin || Boolean(permissions.view_accesos);
 
   const compraScope = getModuleScope('solicitudes_compra');
   const combustibleScope = getModuleScope('solicitudes_combustible');
@@ -87,6 +90,8 @@ export default function Layout() {
   const [unreadCarnet, setUnreadCarnet] = useState(0);
   const [unreadGeneral, setUnreadGeneral] = useState(0);
   const [unreadSoporte, setUnreadSoporte] = useState(0);
+  const [pendingCambiosPerfil, setPendingCambiosPerfil] = useState(0);
+  const [pendingRegistros, setPendingRegistros] = useState(0);
 
   const unreadInFlightRef = useRef(false);
   const lastUnreadCheckAtRef = useRef(0);
@@ -102,6 +107,8 @@ export default function Layout() {
       setUnreadCarnet(0);
       setUnreadGeneral(0);
       setUnreadSoporte(0);
+      setPendingCambiosPerfil(0);
+      setPendingRegistros(0);
       return;
     }
 
@@ -183,7 +190,14 @@ export default function Layout() {
       const ACTIVE_SOPORTE_STATES = ['Pendiente', 'En revisión'];
 
       // Ejecutar en paralelo solo consultas ligeras de estados activos/pendientes
-      const [unreadCombCount, unreadCompCount, carnetUnreadCount, soporteUnreadCount] =
+      const [
+        unreadCombCount,
+        unreadCompCount,
+        carnetUnreadCount,
+        soporteUnreadCount,
+        cambiosPerfilCount,
+        registrosPendientesCount,
+      ] =
         await Promise.all([
           // 1. Combustible activo
           (async () => {
@@ -437,12 +451,52 @@ export default function Layout() {
               return 0;
             }
           })(),
+
+          // 5. Cambios de perfil de socorristas pendientes de aprobación
+          (async () => {
+            if (!canManageCambiosPerfil) return 0;
+            try {
+              const { data: rpcCount, error: rpcErr } = await supabase.rpc(
+                'get_cambios_perfil_pendientes_count'
+              );
+              if (!rpcErr && typeof rpcCount === 'number') {
+                return rpcCount;
+              }
+              const { count, error: tblErr } = await supabase
+                .from('solicitudes_cambio_perfil')
+                .select('id', { count: 'exact', head: true })
+                .eq('estado', 'pendiente');
+              if (!tblErr && typeof count === 'number') {
+                return count;
+              }
+              return 0;
+            } catch {
+              return 0;
+            }
+          })(),
+
+          // 6. Solicitudes de registro de acceso pendientes
+          (async () => {
+            if (!canViewAccesosMenu) return 0;
+            try {
+              const { count, error: regErr } = await supabase
+                .from('solicitudes_registro')
+                .select('id', { count: 'exact', head: true })
+                .eq('estado', 'pendiente');
+              if (!regErr && typeof count === 'number') return count;
+              return 0;
+            } catch {
+              return 0;
+            }
+          })(),
         ]);
 
       setUnreadCombustible(canViewCombustible && canViewCombustibleHistorial ? unreadCombCount : 0);
       setUnreadCompra(canViewCompra && canViewCompraHistorial ? unreadCompCount : 0);
       setUnreadCarnet(carnetUnreadCount);
       setUnreadSoporte(soporteUnreadCount);
+      setPendingCambiosPerfil(cambiosPerfilCount);
+      setPendingRegistros(registrosPendientesCount);
 
       publishModuleUnreadCount('carnet', carnetUnreadCount);
       publishModuleUnreadCount('combustible', canViewCombustible ? unreadCombCount : 0);
@@ -494,6 +548,8 @@ export default function Layout() {
     canViewCarnet,
     canSolveCarnet,
     canViewSoporte,
+    canManageCambiosPerfil,
+    canViewAccesosMenu,
     scopesDepsKey,
   ]);
 
@@ -549,10 +605,11 @@ export default function Layout() {
     { name: 'Directorio', href: '/directorio', icon: PhoneCall, show: permissions.view_directorio, category: 'operaciones' },
     
     // Gestión & Solicitudes
-    { name: 'Solicitudes', href: '/solicitudes', icon: ClipboardList, show: Boolean(role === 'admin' || permissions.view_solicitudes_compra || permissions.view_solicitudes_combustible), category: 'gestion', badge: totalUnreadSolicitudes > 0 ? totalUnreadSolicitudes : undefined },
-    { name: 'Solicitudes de Carnet', href: '/solicitudes?tab=carnet', icon: IdCard, show: Boolean(role === 'admin' || permissions.view_solicitudes_carnet), category: 'gestion', badge: unreadCarnet > 0 ? unreadCarnet : undefined },
-    { name: 'Solicitud Compra', href: '/solicitudes-compra', icon: FileText, show: Boolean(role === 'admin' || permissions.view_solicitudes_compra), category: 'gestion', badge: unreadCompra > 0 ? unreadCompra : undefined },
-    { name: 'Combustible', href: '/solicitudes-combustible', icon: Fuel, show: Boolean(role === 'admin' || permissions.view_solicitudes_combustible), category: 'gestion', badge: unreadCombustible > 0 ? unreadCombustible : undefined },
+    { name: 'Solicitudes', href: '/solicitudes', icon: ClipboardList, show: Boolean(isAdmin || permissions.view_solicitudes_compra || permissions.view_solicitudes_combustible), category: 'gestion', badge: totalUnreadSolicitudes > 0 ? totalUnreadSolicitudes : undefined },
+    { name: 'Solicitudes de Carnet', href: '/solicitudes?tab=carnet', icon: IdCard, show: Boolean(isAdmin || permissions.view_solicitudes_carnet), category: 'gestion', badge: unreadCarnet > 0 ? unreadCarnet : undefined },
+    { name: 'Cambios de Perfil', href: '/solicitudes?tab=cambios_perfil', icon: UserCheck, show: canManageCambiosPerfil, category: 'gestion', badge: pendingCambiosPerfil > 0 ? pendingCambiosPerfil : undefined },
+    { name: 'Solicitud Compra', href: '/solicitudes-compra', icon: FileText, show: Boolean(isAdmin || permissions.view_solicitudes_compra), category: 'gestion', badge: unreadCompra > 0 ? unreadCompra : undefined },
+    { name: 'Combustible', href: '/solicitudes-combustible', icon: Fuel, show: Boolean(isAdmin || permissions.view_solicitudes_combustible), category: 'gestion', badge: unreadCombustible > 0 ? unreadCombustible : undefined },
     
     // Identificación
     { name: 'Carnet Oficial', href: '/carnet', icon: IdCard, show: permissions.view_carnet, category: 'identificacion' },
@@ -560,11 +617,12 @@ export default function Layout() {
     { name: 'Verificar Carnet', href: '/verificar', icon: BadgeCheck, show: permissions.view_verificar_carnet, category: 'identificacion' },
     
     // Sistema
+    { name: 'Dashboard', href: '/configuracion?tab=dashboard', icon: LayoutTemplate, show: Boolean(isAdmin || permissions.edit_dashboard_builder || permissions.view_config), category: 'sistema' },
     { name: 'Soporte', href: '/soporte', icon: LifeBuoy, show: canViewSoporte, category: 'sistema', badge: unreadSoporte > 0 ? unreadSoporte : undefined },
     { name: 'Actividad', href: '/actividad', icon: Activity, show: permissions.view_activity, category: 'sistema' },
-    { name: 'Accesos', href: '/accesos', icon: Shield, show: permissions.view_accesos, category: 'sistema' },
+    { name: 'Accesos', href: '/accesos', icon: Shield, show: Boolean(isAdmin || permissions.view_accesos), category: 'sistema', badge: pendingCambiosPerfil + pendingRegistros > 0 ? pendingCambiosPerfil + pendingRegistros : undefined },
     { name: 'Configuración', href: '/configuracion', icon: Settings, show: permissions.view_config, category: 'sistema' },
-    { name: 'Colores del Sistema', href: '/configuracion?tab=colores', icon: Palette, show: Boolean(role === 'admin' || permissions.personalizar_colores || permissions.view_config), category: 'sistema' },
+    { name: 'Colores del Sistema', href: '/configuracion?tab=colores', icon: Palette, show: Boolean(isAdmin || permissions.personalizar_colores || permissions.view_config), category: 'sistema' },
   ];
 
   const filteredNavigation = navigation.filter(item => item.show);
@@ -585,10 +643,17 @@ export default function Layout() {
   const isItemActive = (itemHref: string) => {
     const current = location.pathname + location.search;
     if (itemHref === '/solicitudes') {
-      return location.pathname === '/solicitudes' && !location.search.includes('tab=carnet');
+      return (
+        location.pathname === '/solicitudes' &&
+        !location.search.includes('tab=carnet') &&
+        !location.search.includes('tab=cambios_perfil')
+      );
     }
     if (itemHref === '/solicitudes?tab=carnet') {
       return location.pathname === '/solicitudes' && location.search.includes('tab=carnet');
+    }
+    if (itemHref === '/solicitudes?tab=cambios_perfil') {
+      return location.pathname === '/solicitudes' && location.search.includes('tab=cambios_perfil');
     }
     if (itemHref.includes('?')) {
       return current === itemHref;
@@ -597,7 +662,11 @@ export default function Layout() {
       return location.pathname === '/';
     }
     if (itemHref === '/configuracion') {
-      return location.pathname === '/configuracion' && (!location.search || location.search === '?tab=plantillas');
+      return (
+        location.pathname === '/configuracion' &&
+        !location.search.includes('tab=dashboard') &&
+        !location.search.includes('tab=colores')
+      );
     }
     return location.pathname.startsWith(itemHref);
   };

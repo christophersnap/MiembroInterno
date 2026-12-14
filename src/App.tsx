@@ -122,7 +122,7 @@ export default function App() {
               <Route path="socorristas/nuevo" element={<ProtectedRoute anyPermission={['add_socorristas', 'edit_socorristas']}><NewSocorrista /></ProtectedRoute>} />
               <Route path="socorristas/:id" element={<SocorristaProfile />} />
               <Route path="vehiculos" element={<ProtectedRoute requiredPermission="view_vehiculos"><Vehiculos /></ProtectedRoute>} />
-              <Route path="solicitudes" element={<ProtectedRoute anyPermission={['view_solicitudes_compra', 'view_solicitudes_combustible', 'view_solicitudes_carnet']}><Solicitudes /></ProtectedRoute>} />
+              <Route path="solicitudes" element={<ProtectedRoute anyPermission={['view_solicitudes_compra', 'view_solicitudes_combustible', 'view_solicitudes_carnet', 'aprobar_cambios_perfil_socorrista', 'view_accesos']}><Solicitudes /></ProtectedRoute>} />
               <Route path="solicitudes-compra" element={<ProtectedRoute requiredPermission="view_solicitudes_compra"><SolicitudesCompra /></ProtectedRoute>} />
               <Route path="solicitudes-combustible" element={<ProtectedRoute requiredPermission="view_solicitudes_combustible"><SolicitudesCombustible /></ProtectedRoute>} />
               <Route path="carnet" element={<ProtectedRoute requiredPermission="view_carnet"><GenerarCarnet /></ProtectedRoute>} />
@@ -132,7 +132,7 @@ export default function App() {
               <Route path="meritos" element={<ProtectedRoute requiredPermission="view_meritos"><Meritos /></ProtectedRoute>} />
               <Route path="seccionales" element={<ProtectedRoute requiredPermission="view_seccionales"><Seccionales /></ProtectedRoute>} />
               <Route path="directorio" element={<ProtectedRoute requiredPermission="view_directorio"><Directorio /></ProtectedRoute>} />
-              <Route path="configuracion" element={<ProtectedRoute anyPermission={['view_config', 'personalizar_colores']}><Configuracion /></ProtectedRoute>} />
+              <Route path="configuracion" element={<ProtectedRoute anyPermission={['view_config', 'personalizar_colores', 'edit_dashboard_builder']}><Configuracion /></ProtectedRoute>} />
               <Route path="actividad" element={<ProtectedRoute requiredPermission="view_activity"><ActivityLogs /></ProtectedRoute>} />
               <Route path="archivos" element={<ProtectedRoute requiredPermission="view_archivos"><Archivos /></ProtectedRoute>} />
               <Route path="anuncios" element={<ProtectedRoute requiredPermission="view_anuncios"><Anuncios /></ProtectedRoute>} />

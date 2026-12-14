@@ -31,6 +31,15 @@ import {
   NoticiasCountdownConfig,
 } from '../lib/noticiasCountdown';
 import { formatFechaSV } from '../utils/dateUtils';
+import {
+  AudienceContext,
+  DashboardBuilderConfig,
+  DashboardSectionConfig,
+  fetchDashboardBuilderConfig,
+  getCachedDashboardBuilderConfig,
+  matchesAudience,
+} from '../lib/dashboardBuilder';
+import DashboardCustomWidgets from '../components/dashboard/DashboardCustomWidgets';
 
 function DashboardPersonAvatar({
   fotoUrl,
@@ -77,9 +86,14 @@ export default function Dashboard() {
   // Sistema de presencia en vivo y concurrencia
   const { onlineCount, activeUsers, refreshPresence } = usePresence();
   const { colors } = useSettings();
-  const { role, permissions } = useAuth();
-  const canViewOnlineUsers = role === 'admin' || Boolean(permissions.ver_personas_conectadas);
+  const { user, role, tipoCuenta, permissions } = useAuth();
+  const canViewOnlineUsers = role === 'admin' || role === 'superadmin' || Boolean(permissions.ver_personas_conectadas);
   const [showPresenceModal, setShowPresenceModal] = useState(false);
+
+  // Configuración dinámica del Dashboard Builder (orden, textos, visibilidad y público objetivo)
+  const [builderConfig, setBuilderConfig] = useState<DashboardBuilderConfig>(() =>
+    getCachedDashboardBuilderConfig()
+  );
 
   // Estados para Anuncios Institucionales (Cuadro Notificación y Slider Noticias)
   const [anuncios, setAnuncios] = useState<any[]>([]);
@@ -187,9 +201,13 @@ export default function Dashboard() {
           return diffDays <= 30;
         }).length;
 
-        // Cumpleañeros del mes actual
+        const isSocorristaActivo = (s: any) =>
+          String(s?.estado || '').trim().toLowerCase() === 'activo';
+
+        // Cumpleañeros del mes actual (ÚNICAMENTE elementos activos)
         const cumpleañeros = socorristas
           .filter(s => {
+            if (!isSocorristaActivo(s)) return false;
             if (!s.fecha_nacimiento) return false;
             const nac = new Date(s.fecha_nacimiento + 'T00:00:00');
             return (nac.getMonth() + 1) === currentMonth;
@@ -206,9 +224,10 @@ export default function Dashboard() {
           })
           .sort((a, b) => a.dia - b.dia);
 
-        // Aniversarios institucionales del mes actual
+        // Aniversarios institucionales del mes actual (ÚNICAMENTE elementos activos)
         const aniversarios = socorristas
           .filter(s => {
+            if (!isSocorristaActivo(s)) return false;
             if (!s.fecha_ingreso) return false;
             const ing = new Date(s.fecha_ingreso + 'T00:00:00');
             return (ing.getMonth() + 1) === currentMonth;
@@ -344,10 +363,23 @@ export default function Dashboard() {
       }
     };
 
+    const loadBuilder = async () => {
+      try {
+        const cfg = await fetchDashboardBuilderConfig();
+        setBuilderConfig(cfg);
+      } catch {}
+    };
+
     fetchStats();
     fetchDashboardAnuncios();
     fetchBanner();
     fetchCountdowns();
+    loadBuilder();
+
+    window.addEventListener('dashboard_builder_updated', loadBuilder);
+    return () => {
+      window.removeEventListener('dashboard_builder_updated', loadBuilder);
+    };
   }, []);
 
   // Ticker interval para cambiar titulares automáticamente
@@ -566,85 +598,126 @@ export default function Dashboard() {
     ? tickerAnuncios[tickerIndex % tickerAnuncios.length] 
     : null;
 
-  return (
-    <div className="space-y-6 sm:space-y-8 animate-in fade-in duration-200">
-      {/* ========================================================================= */}
-      {/* ENCABEZADO ESTILO APPLE LARGE TITLE & SECTOR DE PERSONAS CONECTADAS        */}
-      {/* ========================================================================= */}
-      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 pb-1">
-        <div>
-          <div className="flex items-center space-x-2">
-            <span className="text-[10px] font-bold tracking-widest uppercase text-emerald-700 bg-emerald-500/10 px-2.5 py-0.5 rounded-full border border-emerald-500/20">
-              Cruz Verde Salvadoreña
-            </span>
-            <span className="text-gray-300">•</span>
-            <span className="text-xs text-gray-500 font-medium">
-              Centro de Operaciones y Estadísticas
-            </span>
-          </div>
-          <h1 className="mt-1 text-2xl sm:text-3xl lg:text-4xl font-black tracking-tight text-gray-900">
-            Dashboard Institucional
-          </h1>
-        </div>
+  const audienceCtx: AudienceContext = {
+    role: role || 'usuario',
+    tipoCuenta: tipoCuenta === 'socorrista' ? 'socorrista' : 'sistema',
+    isSuperAdmin:
+      role === 'admin' || role === 'superadmin' || user?.email === 'christopher.snap@gmail.com',
+  };
 
-        {/* Sector Superior: Personas Conectadas en Vivo (Apple Status Pill) */}
-        <div className="flex flex-wrap items-center gap-2.5">
-          {/* Píldora de Personas Conectadas en Vivo */}
-          {canViewOnlineUsers ? (
-            <button
-              onClick={() => setShowPresenceModal(true)}
-              className="group inline-flex items-center space-x-2 px-3.5 py-2 rounded-full bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/25 text-emerald-900 text-xs font-bold transition-all shadow-2xs hover:scale-102 cursor-pointer active:scale-98"
-              title="Haz clic para ver concurrencia y detalles de usuarios conectados"
-            >
-              <span className="relative flex h-2.5 w-2.5">
-                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-                <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500"></span>
+  const kpiByKey: Record<string, (typeof kpiWidgets)[number]> = {
+    totalSocorristas: kpiWidgets[0],
+    activos: kpiWidgets[1],
+    inactivos: kpiWidgets[2],
+    seccionalesActivas: kpiWidgets[3],
+    cursosActivos: kpiWidgets[4],
+    certsPorVencer: kpiWidgets[5],
+  };
+
+  const visibleSections = (builderConfig?.sections || []).filter(
+    (sec) => sec.visible && matchesAudience(sec.audience, audienceCtx)
+  );
+
+  const renderConfiguredSection = (sec: DashboardSectionConfig) => {
+    const visibleInnerItems = (sec.items || []).filter(
+      (it) => it.visible && matchesAudience(it.audience, audienceCtx)
+    );
+
+    if (sec.type === 'hero_header') {
+      const showOnlineCounter =
+        !sec.items || visibleInnerItems.some((it) => it.key === 'online_counter');
+      const showOfficialDate =
+        !sec.items || visibleInnerItems.some((it) => it.key === 'official_date');
+
+      return (
+        <div key={sec.id} className="flex flex-col md:flex-row md:items-end justify-between gap-4 pb-1">
+          <div>
+            <div className="flex items-center space-x-2">
+              <span className="text-[10px] font-bold tracking-widest uppercase text-emerald-700 bg-emerald-500/10 px-2.5 py-0.5 rounded-full border border-emerald-500/20">
+                {sec.eyebrow || 'Cruz Verde Salvadoreña'}
               </span>
-              <span className="font-semibold text-emerald-950">
-                {onlineCount} {onlineCount === 1 ? 'persona conectada' : 'personas conectadas'}
-              </span>
-              <span className="text-[10px] font-bold text-emerald-700 bg-emerald-200/60 px-2 py-0.5 rounded-full">
-                En vivo
-              </span>
-            </button>
-          ) : (
-            <div className="inline-flex items-center space-x-2 px-3.5 py-2 rounded-full bg-emerald-500/10 border border-emerald-500/25 text-emerald-900 text-xs font-bold shadow-2xs select-none">
-              <span className="relative flex h-2.5 w-2.5">
-                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-                <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500"></span>
-              </span>
-              <span className="font-semibold text-emerald-950">
-                {onlineCount} {onlineCount === 1 ? 'persona conectada' : 'personas conectadas'}
-              </span>
-              <span className="text-[10px] font-bold text-emerald-700 bg-emerald-200/60 px-2 py-0.5 rounded-full">
-                En vivo
+              <span className="text-gray-300">•</span>
+              <span className="text-xs text-gray-500 font-medium">
+                {sec.subtitle || 'Centro de Operaciones y Estadísticas'}
               </span>
             </div>
-          )}
-
-          {/* Fecha Oficial Estilo iOS */}
-          <div className="inline-flex items-center space-x-1.5 px-3.5 py-2 rounded-full bg-white/90 border border-gray-200/80 text-gray-700 text-xs font-semibold shadow-2xs">
-            <Calendar className="w-3.5 h-3.5 text-gray-400" />
-            <span className="capitalize">{formatFechaSV(new Date(), { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })}</span>
+            <h1 className="mt-1 text-2xl sm:text-3xl lg:text-4xl font-black tracking-tight text-gray-900">
+              {sec.title || 'Dashboard Institucional'}
+            </h1>
           </div>
+
+          {(showOnlineCounter || showOfficialDate) && (
+            <div className="flex flex-wrap items-center gap-2.5">
+              {showOnlineCounter &&
+                (canViewOnlineUsers ? (
+                  <button
+                    onClick={() => setShowPresenceModal(true)}
+                    className="group inline-flex items-center space-x-2 px-3.5 py-2 rounded-full bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/25 text-emerald-900 text-xs font-bold transition-all shadow-2xs hover:scale-102 cursor-pointer active:scale-98"
+                    title="Haz clic para ver concurrencia y detalles de usuarios conectados"
+                  >
+                    <span className="relative flex h-2.5 w-2.5">
+                      <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+                      <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500"></span>
+                    </span>
+                    <span className="font-semibold text-emerald-950">
+                      {onlineCount} {onlineCount === 1 ? 'persona conectada' : 'personas conectadas'}
+                    </span>
+                    <span className="text-[10px] font-bold text-emerald-700 bg-emerald-200/60 px-2 py-0.5 rounded-full">
+                      En vivo
+                    </span>
+                  </button>
+                ) : (
+                  <div className="inline-flex items-center space-x-2 px-3.5 py-2 rounded-full bg-emerald-500/10 border border-emerald-500/25 text-emerald-900 text-xs font-bold shadow-2xs select-none">
+                    <span className="relative flex h-2.5 w-2.5">
+                      <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+                      <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500"></span>
+                    </span>
+                    <span className="font-semibold text-emerald-950">
+                      {onlineCount} {onlineCount === 1 ? 'persona conectada' : 'personas conectadas'}
+                    </span>
+                    <span className="text-[10px] font-bold text-emerald-700 bg-emerald-200/60 px-2 py-0.5 rounded-full">
+                      En vivo
+                    </span>
+                  </div>
+                ))}
+
+              {showOfficialDate && (
+                <div className="inline-flex items-center space-x-1.5 px-3.5 py-2 rounded-full bg-white/90 border border-gray-200/80 text-gray-700 text-xs font-semibold shadow-2xs">
+                  <Calendar className="w-3.5 h-3.5 text-gray-400" />
+                  <span className="capitalize">
+                    {formatFechaSV(new Date(), { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })}
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
         </div>
-      </div>
+      );
+    }
 
-      {/* ========================================================================= */}
-      {/* 0. SECCIÓN: BANNER SLIDE DE NOTICIAS INSTITUCIONALES                      */}
-      {/* ========================================================================= */}
-      <NoticiasBannerSlider slides={bannerSlides} config={bannerConfig} />
+    if (sec.type === 'banner_noticias') {
+      return (
+        <div key={sec.id}>
+          {sec.title && <h2 className="text-base font-bold text-slate-900 mb-3">{sec.title}</h2>}
+          <NoticiasBannerSlider slides={bannerSlides} config={bannerConfig} />
+        </div>
+      );
+    }
 
-      {/* ========================================================================= */}
-      {/* 0.5 SECCIÓN: BANNER COUNTDOWN DE EVENTOS                                  */}
-      {/* ========================================================================= */}
-      <CountdownBannerSection countdowns={countdowns} config={countdownConfig} />
+    if (sec.type === 'countdown_eventos') {
+      return (
+        <div key={sec.id}>
+          {sec.title && <h2 className="text-base font-bold text-slate-900 mb-3">{sec.title}</h2>}
+          <CountdownBannerSection countdowns={countdowns} config={countdownConfig} />
+        </div>
+      );
+    }
 
-      {/* ========================================================================= */}
-      {/* 1. SECCIÓN: CUADRO DE NOTIFICACIÓN DE ANUNCIO (ESTILO WIDGET IOS CON X)   */}
-      {/* ========================================================================= */}
-      {currentBoxAnuncio && (
-        <div 
+    if (sec.type === 'anuncios_box') {
+      if (!currentBoxAnuncio) return null;
+      return (
+        <div
+          key={sec.id}
           style={{
             backgroundColor: (currentBoxAnuncio.tipo === 'urgente' || currentBoxAnuncio.tipo === 'alerta') ? undefined : colors.anuncioBg || undefined,
             borderColor: (currentBoxAnuncio.tipo === 'urgente' || currentBoxAnuncio.tipo === 'alerta') ? undefined : colors.anuncioBorder || undefined,
@@ -661,7 +734,6 @@ export default function Dashboard() {
                   ? 'bg-gradient-to-br from-purple-50/90 via-fuchsia-50/80 to-white border-purple-200/80 text-purple-950'
                   : 'bg-gradient-to-br from-emerald-50/60 via-white to-gray-50/60 border-emerald-200/70 text-gray-900'
         }`}>
-          {/* Botón de Cierre (X) */}
           <button
             onClick={() => handleDismissBox(currentBoxAnuncio.id)}
             className="absolute top-4 right-4 sm:top-5 sm:right-5 p-2 rounded-full text-gray-400 hover:text-gray-700 hover:bg-black/5 transition-all focus:outline-none cursor-pointer"
@@ -671,7 +743,6 @@ export default function Dashboard() {
           </button>
 
           <div className="flex items-start space-x-4 pr-8 sm:pr-10">
-            {/* Icono temático */}
             <div className={`p-3 sm:p-3.5 rounded-2xl flex-shrink-0 shadow-xs ${
               currentBoxAnuncio.tipo === 'urgente'
                 ? 'bg-red-600 text-white'
@@ -697,7 +768,6 @@ export default function Dashboard() {
             </div>
 
             <div className="flex-1 min-w-0">
-              {/* Badges de cabecera y paginación si hay múltiples anuncios */}
               <div className="flex flex-wrap items-center gap-2 mb-1.5">
                 <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider ${
                   currentBoxAnuncio.tipo === 'urgente'
@@ -710,7 +780,7 @@ export default function Dashboard() {
                           ? 'bg-purple-200/80 text-purple-900 border border-purple-300/60'
                           : 'bg-emerald-100 text-emerald-900 border border-emerald-200'
                 }`}>
-                  {currentBoxAnuncio.tipo === 'urgente' ? 'Aviso Urgente' : currentBoxAnuncio.tipo === 'alerta' ? 'Alerta Operativa' : currentBoxAnuncio.tipo === 'exito' ? 'Logro Institucional' : currentBoxAnuncio.tipo === 'evento' ? 'Convocatoria' : 'Aviso Oficial'}
+                  {currentBoxAnuncio.tipo === 'urgente' ? 'Aviso Urgente' : currentBoxAnuncio.tipo === 'alerta' ? 'Alerta Operativa' : currentBoxAnuncio.tipo === 'exito' ? 'Logro Institucional' : currentBoxAnuncio.tipo === 'evento' ? 'Convocatoria' : (sec.eyebrow || 'Aviso Oficial')}
                 </span>
 
                 <span className="text-2xs text-gray-500 font-medium flex items-center">
@@ -739,7 +809,6 @@ export default function Dashboard() {
                 )}
               </div>
 
-              {/* Título y Contenido */}
               <h3 className="text-base sm:text-lg font-black text-gray-900 leading-snug">
                 {currentBoxAnuncio.titulo}
               </h3>
@@ -747,7 +816,6 @@ export default function Dashboard() {
                 {currentBoxAnuncio.contenido}
               </p>
 
-              {/* Imagen destacada si existe en el anuncio */}
               {currentBoxAnuncio.imagen_url && (
                 <div className="mt-3.5 rounded-2xl overflow-hidden border border-gray-200/80 shadow-xs max-h-72 bg-white/60">
                   <img 
@@ -760,7 +828,6 @@ export default function Dashboard() {
                 </div>
               )}
 
-              {/* Acciones: Archivo descargable y Enlace de redirección */}
               {(currentBoxAnuncio.archivo_url || currentBoxAnuncio.enlace_url) && (
                 <div className="mt-4 pt-3.5 border-t border-gray-200/60 flex flex-wrap items-center gap-2.5">
                   {currentBoxAnuncio.archivo_url && (
@@ -795,13 +862,14 @@ export default function Dashboard() {
             </div>
           </div>
         </div>
-      )}
+      );
+    }
 
-      {/* ========================================================================= */}
-      {/* 2. SECCIÓN: SLIDER DE NOTICIAS (ESTILO APPLE NEWS TICKER)                 */}
-      {/* ========================================================================= */}
-      {tickerAnuncios.length > 0 && currentTickerAnuncio && (
-        <div 
+    if (sec.type === 'ticker_noticias') {
+      if (!(tickerAnuncios.length > 0 && currentTickerAnuncio)) return null;
+      return (
+        <div
+          key={sec.id}
           onMouseEnter={() => setIsTickerPaused(true)}
           onMouseLeave={() => setIsTickerPaused(false)}
           style={{
@@ -810,7 +878,6 @@ export default function Dashboard() {
           }}
           className="text-white rounded-2xl shadow-sm border p-2.5 sm:p-3 flex items-center justify-between gap-3 overflow-hidden transition-all backdrop-blur-md"
         >
-          {/* Badge Fijo */}
           <div 
             style={{
               backgroundColor: colors.tickerBadgeBg || '#059669',
@@ -819,10 +886,9 @@ export default function Dashboard() {
             className="flex items-center space-x-1.5 px-3 py-1.5 rounded-xl text-xs font-extrabold uppercase tracking-wider flex-shrink-0 shadow-xs"
           >
             <Volume2 className="w-3.5 h-3.5 animate-pulse text-amber-300" />
-            <span>NOTICIAS CVS:</span>
+            <span>{sec.title || 'NOTICIAS CVS:'}</span>
           </div>
 
-          {/* Titular interactivo */}
           <div 
             onClick={() => setSelectedAnuncioModal(currentTickerAnuncio)}
             className="flex-1 min-w-0 cursor-pointer group flex items-center space-x-2 overflow-hidden py-0.5"
@@ -856,7 +922,6 @@ export default function Dashboard() {
             )}
           </div>
 
-          {/* Controles de Navegación del Slider */}
           <div className="flex items-center space-x-1.5 flex-shrink-0 pl-2 border-l border-gray-800 text-xs text-gray-400">
             <span className="text-[11px] font-mono font-medium hidden sm:inline">
               {(tickerIndex % tickerAnuncios.length) + 1}/{tickerAnuncios.length}
@@ -877,508 +942,566 @@ export default function Dashboard() {
             </button>
           </div>
         </div>
-      )}
+      );
+    }
 
-      {/* ========================================================================= */}
-      {/* 3. SECCIÓN: TARJETAS KPI (ESTILO WIDGETS APPLE / IOS HEALTH & FITNESS)    */}
-      {/* ========================================================================= */}
-      <div className="grid grid-cols-2 sm:grid-cols-2 lg:grid-cols-3 gap-3.5 sm:gap-5">
-        {kpiWidgets.map((item) => {
-          const Icon = item.icon;
-          return (
-            <div 
-              key={item.name} 
-              className="bg-white/95 backdrop-blur-md rounded-3xl p-5 sm:p-6 border border-gray-200/80 shadow-xs hover:shadow-md transition-all duration-200 flex flex-col justify-between group"
-            >
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold uppercase tracking-wider text-gray-500">
-                  {item.name}
-                </span>
-                <div className={`p-2.5 rounded-2xl flex-shrink-0 shadow-2xs group-hover:scale-105 transition-transform duration-200 ${item.iconBg}`}>
-                  <Icon className="w-5 h-5" />
-                </div>
-              </div>
-              <div className="mt-3.5 sm:mt-4">
-                <div className="text-3xl sm:text-4xl font-black tracking-tight text-gray-900">
-                  {item.value}
-                </div>
-                <div className="mt-1 flex items-center space-x-1.5 text-xs text-gray-500 font-medium">
-                  <span>{item.trend}</span>
-                </div>
-              </div>
-            </div>
-          );
-        })}
-      </div>
+    if (sec.type === 'kpi_widgets') {
+      const configuredKpis =
+        sec.items && sec.items.length > 0
+          ? visibleInnerItems
+              .map((it) => {
+                const base = it.key ? kpiByKey[it.key] : null;
+                if (!base) return null;
+                return {
+                  ...base,
+                  id: it.id,
+                  name: it.title || base.name,
+                  trend: it.subtitle || base.trend,
+                };
+              })
+              .filter(Boolean)
+          : kpiWidgets.map((k, idx) => ({ ...k, id: `kpi_${idx}` }));
 
-      {/* ========================================================================= */}
-      {/* 3.5 SECCIÓN: JUNTA DIRECTIVA NACIONAL (JDN · PERÍODO 2026 - 2028)         */}
-      {/* ========================================================================= */}
-      <JuntaDirectivaSection />
+      if (configuredKpis.length === 0) return null;
+      const gridCols =
+        sec.columns === 1
+          ? 'grid-cols-1'
+          : sec.columns === 2
+          ? 'grid-cols-1 sm:grid-cols-2'
+          : sec.columns === 4
+          ? 'grid-cols-2 lg:grid-cols-4'
+          : 'grid-cols-2 sm:grid-cols-2 lg:grid-cols-3';
 
-      {/* ========================================================================= */}
-      {/* 4. SECCIÓN: GRÁFICAS ESTILO APPLE INSET GROUPED                           */}
-      {/* ========================================================================= */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 sm:gap-6">
-        {/* Elementos por Seccional */}
-        <div className="bg-white/95 backdrop-blur-md shadow-xs border border-gray-200/80 rounded-3xl p-6 sm:p-7 flex flex-col justify-between">
-          <div className="flex items-center justify-between mb-4">
+      return (
+        <div key={sec.id} className="space-y-3">
+          {(sec.title || sec.subtitle) && (
             <div>
-              <h3 className="text-base font-bold text-gray-900 tracking-tight">Elementos por Seccional</h3>
-              <p className="text-xs text-gray-500 font-medium">Distribución geográfica del personal</p>
+              {sec.title && <h2 className="text-base font-bold text-slate-900">{sec.title}</h2>}
+              {sec.subtitle && <p className="text-xs text-slate-500">{sec.subtitle}</p>}
             </div>
-            <span className="text-2xs font-bold uppercase tracking-wider text-emerald-800 bg-emerald-50 px-2.5 py-1 rounded-full border border-emerald-200">
-              Personal Activo
-            </span>
-          </div>
-          <div className="h-72 w-full pt-2">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={stats.charts.elementosPorSeccional} margin={{ top: 10, right: 10, left: -20, bottom: 20 }}>
-                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f1f5f9" />
-                <XAxis 
-                  dataKey="nombre" 
-                  tick={{ fontSize: 11, fill: '#64748b' }} 
-                  axisLine={{ stroke: '#e2e8f0' }} 
-                  tickLine={false} 
-                />
-                <YAxis 
-                  tick={{ fontSize: 11, fill: '#64748b' }} 
-                  axisLine={false} 
-                  tickLine={false} 
-                />
-                <Tooltip 
-                  contentStyle={{ 
-                    backgroundColor: '#0a2014', 
-                    borderRadius: '16px', 
-                    border: '1px solid rgba(255,255,255,0.1)', 
-                    color: '#fff',
-                    fontSize: '12px',
-                    fontWeight: 600,
-                    boxShadow: '0 10px 25px -5px rgba(0, 0, 0, 0.3)'
-                  }} 
-                  cursor={{ fill: 'rgba(16, 185, 129, 0.06)' }}
-                />
-                <Bar 
-                  dataKey="cantidad" 
-                  fill="#10b981" 
-                  name="Elementos" 
-                  radius={[8, 8, 0, 0]} 
-                />
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
-        </div>
-
-        {/* Distribución por Género (Donut Chart Apple) */}
-        <div 
-          style={{
-            backgroundColor: colors.cardBg || undefined,
-            borderColor: colors.cardBorder || undefined
-          }}
-          className="bg-white/95 backdrop-blur-md shadow-xs border border-gray-200/80 rounded-3xl p-6 sm:p-7 flex flex-col justify-between"
-        >
-          <div className="flex items-center justify-between mb-3">
-            <div>
-              <h3 className="text-base font-bold text-gray-900 tracking-tight">Distribución por Género</h3>
-              <p className="text-xs text-gray-500 font-medium">Equidad e integración en la institución</p>
-            </div>
-            <div className="flex items-center space-x-2 text-2xs font-bold">
-              <span className="flex items-center text-emerald-800 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200/60">
-                <span className="w-2 h-2 rounded-full bg-emerald-500 mr-1.5"></span> Hombres
-              </span>
-              <span className="flex items-center text-amber-800 bg-amber-50 px-2 py-0.5 rounded-full border border-amber-200/60">
-                <span className="w-2 h-2 rounded-full bg-amber-500 mr-1.5"></span> Mujeres
-              </span>
-            </div>
-          </div>
-
-          {/* Gráfico Donut con Centro Informativo */}
-          <div className="relative w-full h-60 min-h-[240px] flex items-center justify-center my-1">
-            <ResponsiveContainer width="100%" height="100%" minWidth={220} minHeight={240}>
-              <PieChart margin={{ top: 0, right: 0, bottom: 0, left: 0 }}>
-                <Pie
-                  data={genderData}
-                  cx="50%"
-                  cy="50%"
-                  innerRadius={65}
-                  outerRadius={95}
-                  paddingAngle={4}
-                  dataKey="value"
-                  stroke="none"
-                  animationDuration={800}
-                >
-                  {genderData.map((entry, index) => (
-                    <Cell key={`cell-${index}`} fill={entry.color || COLORS[index % COLORS.length]} />
-                  ))}
-                </Pie>
-                <Tooltip 
-                  formatter={(val: any, name: any) => [
-                    `${val} socorristas (${((Number(val) / (totalGender || 1)) * 100).toFixed(1)}%)`,
-                    name
-                  ]}
-                  contentStyle={{ 
-                    backgroundColor: '#0a2014', 
-                    borderRadius: '16px', 
-                    border: '1px solid rgba(255,255,255,0.15)', 
-                    color: '#fff',
-                    fontSize: '12px',
-                    fontWeight: 600,
-                    boxShadow: '0 10px 25px -5px rgba(0, 0, 0, 0.3)'
-                  }} 
-                />
-              </PieChart>
-            </ResponsiveContainer>
-
-            {/* Total Central estilo Apple Activity Rings */}
-            <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-gray-400">Total Personal</span>
-              <span className="text-2xl sm:text-3xl font-black text-gray-900 tracking-tight leading-none mt-0.5">
-                {totalGender}
-              </span>
-              <span className="text-[10px] font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200/60 mt-1">
-                Socorristas
-              </span>
-            </div>
-          </div>
-
-          {/* Métricas Detalladas y Barras de Progreso Estilo iOS */}
-          <div className="grid grid-cols-2 gap-2.5 pt-3 border-t border-gray-100">
-            {/* Hombres */}
-            <div className="bg-emerald-50/60 border border-emerald-100/80 rounded-2xl p-2.5">
-              <div className="flex items-center justify-between text-xs">
-                <span className="font-bold text-emerald-950 flex items-center">
-                  <span className="w-2 h-2 rounded-full bg-emerald-500 mr-1.5"></span>
-                  Hombres
-                </span>
-                <span className="font-black text-emerald-900">
-                  {stats.kpis.hombres || 0}
-                </span>
-              </div>
-              <div className="mt-1.5 flex items-center justify-between text-[11px] text-emerald-800">
-                <span className="font-medium">Proporción</span>
-                <span className="font-bold">
-                  {totalGender > 0 ? ((stats.kpis.hombres / totalGender) * 100).toFixed(1) : 0}%
-                </span>
-              </div>
-              <div className="w-full bg-emerald-200/50 h-1.5 rounded-full mt-1.5 overflow-hidden">
-                <div 
-                  className="bg-emerald-500 h-full rounded-full transition-all duration-500"
-                  style={{ width: `${totalGender > 0 ? (stats.kpis.hombres / totalGender) * 100 : 0}%` }}
-                />
-              </div>
-            </div>
-
-            {/* Mujeres */}
-            <div className="bg-amber-50/60 border border-amber-100/80 rounded-2xl p-2.5">
-              <div className="flex items-center justify-between text-xs">
-                <span className="font-bold text-amber-950 flex items-center">
-                  <span className="w-2 h-2 rounded-full bg-amber-500 mr-1.5"></span>
-                  Mujeres
-                </span>
-                <span className="font-black text-amber-900">
-                  {stats.kpis.mujeres || 0}
-                </span>
-              </div>
-              <div className="mt-1.5 flex items-center justify-between text-[11px] text-amber-800">
-                <span className="font-medium">Proporción</span>
-                <span className="font-bold">
-                  {totalGender > 0 ? ((stats.kpis.mujeres / totalGender) * 100).toFixed(1) : 0}%
-                </span>
-              </div>
-              <div className="w-full bg-amber-200/50 h-1.5 rounded-full mt-1.5 overflow-hidden">
-                <div 
-                  className="bg-amber-500 h-full rounded-full transition-all duration-500"
-                  style={{ width: `${totalGender > 0 ? (stats.kpis.mujeres / totalGender) * 100 : 0}%` }}
-                />
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* ========================================================================= */}
-      {/* 5. SECCIÓN: PANELES CUMPLEAÑEROS Y ANIVERSARIOS (ESTILO APPLE REMINDERS)   */}
-      {/* ========================================================================= */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 sm:gap-6">
-        {/* Cumpleañeros del Mes */}
-        <div ref={birthdaysRef} className="bg-white/95 backdrop-blur-md shadow-xs border border-gray-200/80 rounded-3xl p-6 sm:p-7 flex flex-col justify-between">
-          <div className="flex items-center justify-between mb-4">
-            <div className="flex items-center space-x-2.5">
-              <div className="w-9 h-9 rounded-2xl bg-pink-500/10 border border-pink-500/20 text-pink-600 flex items-center justify-center shadow-2xs">
-                <Cake className="w-5 h-5" />
-              </div>
-              <div>
-                <h3 className="text-base font-bold text-gray-900 tracking-tight">
-                  Cumpleañeros de {stats.currentMonthName}
-                </h3>
-                <p className="text-xs text-gray-500 font-medium">
-                  {stats.cumpleañeros.length} {stats.cumpleañeros.length === 1 ? 'cumpleañero este mes' : 'cumpleañeros este mes'}
-                </p>
-              </div>
-            </div>
-
-            {/* Botones de Exportación Apple Pill */}
-            <div className="flex items-center space-x-1.5 no-export-btn">
-              <button 
-                onClick={() => exportToExcel(stats.cumpleañeros.map((s: any) => ({
-                  Nombre: `${s.primer_nombre} ${s.primer_apellido}`,
-                  Seccional: s.seccional_nombre,
-                  Día: s.dia,
-                  'Edad que cumple': s.edad
-                })), `cumpleaneros_${stats.currentMonthName}`)}
-                className="p-2 rounded-xl bg-gray-100 hover:bg-gray-200 text-gray-700 transition-colors cursor-pointer shadow-2xs"
-                title="Descargar lista en Excel"
-              >
-                <FileText className="w-4 h-4 text-emerald-700" />
-              </button>
-              <button 
-                disabled={exportingImageKey === 'cumple'}
-                onClick={() => exportToImage(birthdaysRef, `cumpleaneros_${stats.currentMonthName}`, 'cumple')}
-                className="p-2 rounded-xl bg-gray-100 hover:bg-gray-200 text-gray-700 transition-colors cursor-pointer shadow-2xs disabled:opacity-50"
-                title={exportingImageKey === 'cumple' ? 'Generando imagen del listado completo...' : 'Descargar listado completo en imagen'}
-              >
-                {exportingImageKey === 'cumple' ? (
-                  <RefreshCw className="w-4 h-4 text-pink-600 animate-spin" />
-                ) : (
-                  <ImageIcon className="w-4 h-4 text-blue-700" />
-                )}
-              </button>
-            </div>
-          </div>
-
-          <div className="flex-1 overflow-y-auto max-h-80 pr-1 divide-y divide-gray-100 custom-scrollbar">
-            {stats.cumpleañeros.length > 0 ? (
-              stats.cumpleañeros.map((person: any) => (
-                <div key={person.id} className="py-3 flex items-center space-x-3.5 hover:bg-gray-50/80 px-2 rounded-2xl transition-colors">
-                  <div className="flex-shrink-0">
-                    <DashboardPersonAvatar
-                      fotoUrl={person.foto_url}
-                      initials={`${person.primer_nombre?.[0] || ''}${person.primer_apellido?.[0] || ''}`}
-                      variant="pink"
-                    />
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <p className="text-xs sm:text-sm font-bold text-gray-900 truncate">
-                      {person.primer_nombre} {person.primer_apellido}
-                    </p>
-                    <p className="text-2xs sm:text-xs text-gray-500 truncate">{person.seccional_nombre}</p>
-                  </div>
-                  <div className="text-right flex-shrink-0">
-                    <span className="inline-block px-2.5 py-0.5 rounded-full text-xs font-bold text-pink-700 bg-pink-50 border border-pink-200">
-                      Día {person.dia}
-                    </span>
-                    <p className="text-2xs text-gray-400 mt-0.5">{person.edad} años</p>
-                  </div>
-                </div>
-              ))
-            ) : (
-              <div className="py-10 text-center text-xs text-gray-400 font-medium">
-                No hay cumpleañeros registrados en este mes.
-              </div>
-            )}
-          </div>
-        </div>
-
-        {/* Aniversarios Institucionales */}
-        <div ref={anniversariesRef} className="bg-white/95 backdrop-blur-md shadow-xs border border-gray-200/80 rounded-3xl p-6 sm:p-7 flex flex-col justify-between">
-          <div className="flex items-center justify-between mb-4">
-            <div className="flex items-center space-x-2.5">
-              <div className="w-9 h-9 rounded-2xl bg-blue-500/10 border border-blue-500/20 text-blue-600 flex items-center justify-center shadow-2xs">
-                <Calendar className="w-5 h-5" />
-              </div>
-              <div>
-                <h3 className="text-base font-bold text-gray-900 tracking-tight">
-                  Aniversarios de {stats.currentMonthName}
-                </h3>
-                <p className="text-xs text-gray-500 font-medium">
-                  {stats.aniversarios.length} {stats.aniversarios.length === 1 ? 'aniversario institucional' : 'aniversarios institucionales'}
-                </p>
-              </div>
-            </div>
-
-            {/* Botones de Exportación Apple Pill */}
-            <div className="flex items-center space-x-1.5 no-export-btn">
-              <button 
-                onClick={() => exportToExcel(stats.aniversarios.map((s: any) => ({
-                  Nombre: `${s.primer_nombre} ${s.primer_apellido}`,
-                  Seccional: s.seccional_nombre,
-                  Día: s.dia,
-                  'Años en la institución': s.años
-                })), `aniversarios_${stats.currentMonthName}`)}
-                className="p-2 rounded-xl bg-gray-100 hover:bg-gray-200 text-gray-700 transition-colors cursor-pointer shadow-2xs"
-                title="Descargar lista en Excel"
-              >
-                <FileText className="w-4 h-4 text-emerald-700" />
-              </button>
-              <button 
-                disabled={exportingImageKey === 'aniversario'}
-                onClick={() => exportToImage(anniversariesRef, `aniversarios_${stats.currentMonthName}`, 'aniversario')}
-                className="p-2 rounded-xl bg-gray-100 hover:bg-gray-200 text-gray-700 transition-colors cursor-pointer shadow-2xs disabled:opacity-50"
-                title={exportingImageKey === 'aniversario' ? 'Generando imagen del listado completo...' : 'Descargar listado completo en imagen'}
-              >
-                {exportingImageKey === 'aniversario' ? (
-                  <RefreshCw className="w-4 h-4 text-blue-600 animate-spin" />
-                ) : (
-                  <ImageIcon className="w-4 h-4 text-blue-700" />
-                )}
-              </button>
-            </div>
-          </div>
-
-          <div className="flex-1 overflow-y-auto max-h-80 pr-1 divide-y divide-gray-100 custom-scrollbar">
-            {stats.aniversarios.length > 0 ? (
-              stats.aniversarios.map((person: any) => (
-                <div key={person.id} className="py-3 flex items-center space-x-3.5 hover:bg-gray-50/80 px-2 rounded-2xl transition-colors">
-                  <div className="flex-shrink-0">
-                    <DashboardPersonAvatar
-                      fotoUrl={person.foto_url}
-                      initials={`${person.primer_nombre?.[0] || ''}${person.primer_apellido?.[0] || ''}`}
-                      variant="blue"
-                    />
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <p className="text-xs sm:text-sm font-bold text-gray-900 truncate">
-                      {person.primer_nombre} {person.primer_apellido}
-                    </p>
-                    <p className="text-2xs sm:text-xs text-gray-500 truncate">{person.seccional_nombre}</p>
-                  </div>
-                  <div className="text-right flex-shrink-0">
-                    <span className="inline-block px-2.5 py-0.5 rounded-full text-xs font-bold text-blue-700 bg-blue-50 border border-blue-200">
-                      Día {person.dia}
-                    </span>
-                    <p className="text-2xs text-gray-400 mt-0.5">{person.años} {person.años === 1 ? 'año' : 'años'} de servicio</p>
-                  </div>
-                </div>
-              ))
-            ) : (
-              <div className="py-10 text-center text-xs text-gray-400 font-medium">
-                No hay aniversarios registrados en este mes.
-              </div>
-            )}
-          </div>
-        </div>
-      </div>
-
-      {/* ========================================================================= */}
-      {/* 6. SECCIÓN: MÉRITOS Y CONDECORACIONES INSTITUCIONALES                     */}
-      {/* ========================================================================= */}
-      <div className="bg-white/95 backdrop-blur-md shadow-xs border border-gray-200/80 rounded-3xl p-6 sm:p-7">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-4 border-b border-gray-100 gap-3">
-          <div className="flex items-center space-x-3">
-            <div className="w-10 h-10 rounded-2xl bg-amber-500/10 border border-amber-500/20 text-amber-600 flex items-center justify-center shadow-2xs shrink-0">
-              <Award className="w-5 h-5 text-amber-600" />
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h3 className="text-base font-bold text-gray-900 tracking-tight">
-                  Méritos y Condecoraciones Institucionales
-                </h3>
-                <span className="px-2 py-0.5 rounded-full text-3xs font-extrabold uppercase bg-amber-50 text-amber-800 border border-amber-200">
-                  Honor y Distinción
-                </span>
-              </div>
-              <p className="text-xs text-gray-500 font-medium">
-                Reconocimientos al valor, misiones humanitarias y trayectoria del personal socorrista
-              </p>
-            </div>
-          </div>
-
-          <Link
-            to="/meritos"
-            className="inline-flex items-center px-4 py-2 rounded-xl bg-slate-900 hover:bg-black text-white text-xs font-semibold shadow-xs transition-colors self-start sm:self-auto cursor-pointer"
-          >
-            <span>Ver todos los méritos</span>
-            <ChevronRight className="w-4 h-4 ml-1" />
-          </Link>
-        </div>
-
-        {recentMeritos.length === 0 ? (
-          <div className="py-10 text-center text-xs text-gray-400 font-medium space-y-2">
-            <Award className="w-8 h-8 mx-auto text-gray-300 stroke-[1.5]" />
-            <p>Aún no se han registrado reconocimientos o condecoraciones en el sistema.</p>
-            <Link
-              to="/meritos"
-              className="inline-block text-xs font-bold text-emerald-700 hover:text-emerald-800"
-            >
-              + Registrar el primer mérito
-            </Link>
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 pt-5">
-            {recentMeritos.map((merito: any, idx: number) => {
-              const socorristas = Array.isArray(merito.socorristas_asignados) ? merito.socorristas_asignados : [];
-              const enlaces = Array.isArray(merito.enlaces) ? merito.enlaces : [];
+          )}
+          <div className={`grid ${gridCols} gap-3.5 sm:gap-5`}>
+            {configuredKpis.map((item: any) => {
+              const Icon = item.icon;
               return (
                 <div
-                  key={merito.id || idx}
-                  className="bg-slate-50/70 hover:bg-white rounded-2xl border border-slate-200/80 hover:border-amber-300 p-4 shadow-2xs hover:shadow-md transition-all flex flex-col justify-between group"
+                  key={item.id || item.name}
+                  className="bg-white/95 backdrop-blur-md rounded-3xl p-5 sm:p-6 border border-gray-200/80 shadow-xs hover:shadow-md transition-all duration-200 flex flex-col justify-between group"
                 >
-                  <div className="space-y-2.5">
-                    <div className="flex items-start justify-between gap-2">
-                      <span className="text-3xs font-extrabold uppercase tracking-wider text-amber-800 bg-amber-50 px-2 py-0.5 rounded border border-amber-200">
-                        {merito.categoria || 'Mérito'}
-                      </span>
-                      <span className="text-3xs text-gray-400 font-medium flex items-center shrink-0">
-                        <Calendar className="w-3 h-3 mr-1 text-gray-400" />
-                        {merito.fecha_merito || 'Reciente'}
-                      </span>
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold uppercase tracking-wider text-gray-500">
+                      {item.name}
+                    </span>
+                    <div className={`p-2.5 rounded-2xl flex-shrink-0 shadow-2xs group-hover:scale-105 transition-transform duration-200 ${item.iconBg}`}>
+                      <Icon className="w-5 h-5" />
                     </div>
-
-                    <div>
-                      <h4 className="text-sm font-bold text-gray-900 leading-snug group-hover:text-amber-900 transition-colors">
-                        {merito.titulo}
-                      </h4>
-                      <p className="text-3xs text-gray-500 font-medium mt-0.5">
-                        Otorgado por: <strong className="text-gray-700">{merito.institucion_otorgante || 'Cruz Verde Salvadoreña'}</strong>
-                      </p>
-                    </div>
-
-                    {merito.descripcion && (
-                      <p className="text-xs text-gray-600 line-clamp-2 leading-relaxed">
-                        {merito.descripcion}
-                      </p>
-                    )}
-
-                    {/* Enlaces y notas de medios */}
-                    {enlaces.length > 0 && (
-                      <div className="pt-1 flex flex-wrap gap-1.5">
-                        {enlaces.map((enl: any, eIdx: number) => (
-                          <a
-                            key={eIdx}
-                            href={enl.url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center px-2 py-0.5 bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 rounded text-4xs font-bold transition-colors"
-                          >
-                            <ExternalLink className="w-2.5 h-2.5 mr-1 text-blue-600" />
-                            <span className="truncate max-w-[150px]">{enl.titulo}</span>
-                          </a>
-                        ))}
-                      </div>
-                    )}
                   </div>
-
-                  {/* Socorristas galardonados */}
-                  <div className="pt-3 mt-3 border-t border-slate-200/60 flex items-center justify-between">
-                    <div className="flex items-center space-x-1">
-                      <Medal className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-                      <span className="text-3xs font-bold text-gray-700">
-                        {socorristas.length} {socorristas.length === 1 ? 'socorrista condecorado' : 'socorristas condecorados'}
-                      </span>
+                  <div className="mt-3.5 sm:mt-4">
+                    <div className="text-3xl sm:text-4xl font-black tracking-tight text-gray-900 tabular-nums">
+                      {item.value}
                     </div>
-                    <Link
-                      to="/meritos"
-                      className="text-3xs font-bold text-emerald-700 hover:text-emerald-800"
-                    >
-                      Detalles →
-                    </Link>
+                    <div className="mt-1 flex items-center space-x-1.5 text-xs text-gray-500 font-medium">
+                      <span>{item.trend}</span>
+                    </div>
                   </div>
                 </div>
               );
             })}
           </div>
-        )}
-      </div>
+        </div>
+      );
+    }
+
+    if (sec.type === 'junta_directiva') {
+      return (
+        <div key={sec.id}>
+          {sec.title && <h2 className="text-base font-bold text-slate-900 mb-3">{sec.title}</h2>}
+          <JuntaDirectivaSection />
+        </div>
+      );
+    }
+
+    if (sec.type === 'graficas') {
+      const seccionalCfg = visibleInnerItems.find((i) => i.key === 'elementos_seccional');
+      const generoCfg = visibleInnerItems.find((i) => i.key === 'distribucion_genero');
+      const showSeccional = !sec.items || Boolean(seccionalCfg);
+      const showGenero = !sec.items || Boolean(generoCfg);
+      if (!showSeccional && !showGenero) return null;
+
+      return (
+        <div
+          key={sec.id}
+          className={`grid grid-cols-1 ${showSeccional && showGenero ? 'lg:grid-cols-2' : ''} gap-5 sm:gap-6`}
+        >
+          {showSeccional && (
+            <div className="bg-white/95 backdrop-blur-md shadow-xs border border-gray-200/80 rounded-3xl p-6 sm:p-7 flex flex-col justify-between">
+              <div className="flex items-center justify-between mb-4">
+                <div>
+                  <h3 className="text-base font-bold text-gray-900 tracking-tight">
+                    {seccionalCfg?.title || 'Elementos por Seccional'}
+                  </h3>
+                  <p className="text-xs text-gray-500 font-medium">
+                    {seccionalCfg?.subtitle || 'Distribución geográfica del personal'}
+                  </p>
+                </div>
+                <span className="text-2xs font-bold uppercase tracking-wider text-emerald-800 bg-emerald-50 px-2.5 py-1 rounded-full border border-emerald-200">
+                  {seccionalCfg?.badge || 'Personal Activo'}
+                </span>
+              </div>
+              <div className="h-72 w-full pt-2">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={stats.charts.elementosPorSeccional} margin={{ top: 10, right: 10, left: -20, bottom: 20 }}>
+                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f1f5f9" />
+                    <XAxis dataKey="nombre" tick={{ fontSize: 11, fill: '#64748b' }} axisLine={{ stroke: '#e2e8f0' }} tickLine={false} />
+                    <YAxis tick={{ fontSize: 11, fill: '#64748b' }} axisLine={false} tickLine={false} />
+                    <Tooltip
+                      contentStyle={{
+                        backgroundColor: '#0a2014',
+                        borderRadius: '16px',
+                        border: '1px solid rgba(255,255,255,0.1)',
+                        color: '#fff',
+                        fontSize: '12px',
+                        fontWeight: 600,
+                        boxShadow: '0 10px 25px -5px rgba(0, 0, 0, 0.3)'
+                      }}
+                      cursor={{ fill: 'rgba(16, 185, 129, 0.06)' }}
+                    />
+                    <Bar dataKey="cantidad" fill="#10b981" name="Elementos" radius={[8, 8, 0, 0]} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            </div>
+          )}
+
+          {showGenero && (
+            <div
+              style={{
+                backgroundColor: colors.cardBg || undefined,
+                borderColor: colors.cardBorder || undefined
+              }}
+              className="bg-white/95 backdrop-blur-md shadow-xs border border-gray-200/80 rounded-3xl p-6 sm:p-7 flex flex-col justify-between"
+            >
+              <div className="flex items-center justify-between mb-3">
+                <div>
+                  <h3 className="text-base font-bold text-gray-900 tracking-tight">
+                    {generoCfg?.title || 'Distribución por Género'}
+                  </h3>
+                  <p className="text-xs text-gray-500 font-medium">
+                    {generoCfg?.subtitle || 'Equidad e integración en la institución'}
+                  </p>
+                </div>
+                <div className="flex items-center space-x-2 text-2xs font-bold">
+                  <span className="flex items-center text-emerald-800 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200/60">
+                    <span className="w-2 h-2 rounded-full bg-emerald-500 mr-1.5"></span> Hombres
+                  </span>
+                  <span className="flex items-center text-amber-800 bg-amber-50 px-2 py-0.5 rounded-full border border-amber-200/60">
+                    <span className="w-2 h-2 rounded-full bg-amber-500 mr-1.5"></span> Mujeres
+                  </span>
+                </div>
+              </div>
+
+              <div className="relative w-full h-60 min-h-[240px] flex items-center justify-center my-1">
+                <ResponsiveContainer width="100%" height="100%" minWidth={220} minHeight={240}>
+                  <PieChart margin={{ top: 0, right: 0, bottom: 0, left: 0 }}>
+                    <Pie
+                      data={genderData}
+                      cx="50%"
+                      cy="50%"
+                      innerRadius={65}
+                      outerRadius={95}
+                      paddingAngle={4}
+                      dataKey="value"
+                      stroke="none"
+                      animationDuration={800}
+                    >
+                      {genderData.map((entry, index) => (
+                        <Cell key={`cell-${index}`} fill={entry.color || COLORS[index % COLORS.length]} />
+                      ))}
+                    </Pie>
+                    <Tooltip
+                      formatter={(val: any, name: any) => [
+                        `${val} socorristas (${((Number(val) / (totalGender || 1)) * 100).toFixed(1)}%)`,
+                        name
+                      ]}
+                      contentStyle={{
+                        backgroundColor: '#0a2014',
+                        borderRadius: '16px',
+                        border: '1px solid rgba(255,255,255,0.15)',
+                        color: '#fff',
+                        fontSize: '12px',
+                        fontWeight: 600,
+                        boxShadow: '0 10px 25px -5px rgba(0, 0, 0, 0.3)'
+                      }}
+                    />
+                  </PieChart>
+                </ResponsiveContainer>
+
+                <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-gray-400">Total Personal</span>
+                  <span className="text-2xl sm:text-3xl font-black text-gray-900 tracking-tight leading-none mt-0.5 tabular-nums">
+                    {totalGender}
+                  </span>
+                  <span className="text-[10px] font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200/60 mt-1">
+                    Socorristas
+                  </span>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5 pt-3 border-t border-gray-100">
+                <div className="bg-emerald-50/60 border border-emerald-100/80 rounded-2xl p-2.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-bold text-emerald-950 flex items-center">
+                      <span className="w-2 h-2 rounded-full bg-emerald-500 mr-1.5"></span>
+                      Hombres
+                    </span>
+                    <span className="font-black text-emerald-900 tabular-nums">{stats.kpis.hombres || 0}</span>
+                  </div>
+                  <div className="mt-1.5 flex items-center justify-between text-[11px] text-emerald-800">
+                    <span className="font-medium">Proporción</span>
+                    <span className="font-bold tabular-nums">
+                      {totalGender > 0 ? ((stats.kpis.hombres / totalGender) * 100).toFixed(1) : 0}%
+                    </span>
+                  </div>
+                  <div className="w-full bg-emerald-200/50 h-1.5 rounded-full mt-1.5 overflow-hidden">
+                    <div
+                      className="bg-emerald-500 h-full rounded-full transition-all duration-500"
+                      style={{ width: `${totalGender > 0 ? (stats.kpis.hombres / totalGender) * 100 : 0}%` }}
+                    />
+                  </div>
+                </div>
+
+                <div className="bg-amber-50/60 border border-amber-100/80 rounded-2xl p-2.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-bold text-amber-950 flex items-center">
+                      <span className="w-2 h-2 rounded-full bg-amber-500 mr-1.5"></span>
+                      Mujeres
+                    </span>
+                    <span className="font-black text-amber-900 tabular-nums">{stats.kpis.mujeres || 0}</span>
+                  </div>
+                  <div className="mt-1.5 flex items-center justify-between text-[11px] text-amber-800">
+                    <span className="font-medium">Proporción</span>
+                    <span className="font-bold tabular-nums">
+                      {totalGender > 0 ? ((stats.kpis.mujeres / totalGender) * 100).toFixed(1) : 0}%
+                    </span>
+                  </div>
+                  <div className="w-full bg-amber-200/50 h-1.5 rounded-full mt-1.5 overflow-hidden">
+                    <div
+                      className="bg-amber-500 h-full rounded-full transition-all duration-500"
+                      style={{ width: `${totalGender > 0 ? (stats.kpis.mujeres / totalGender) * 100 : 0}%` }}
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    if (sec.type === 'cumple_aniversarios') {
+      const cumpleCfg = visibleInnerItems.find((i) => i.key === 'cumpleaneros');
+      const anivCfg = visibleInnerItems.find((i) => i.key === 'aniversarios');
+      const showCumple = !sec.items || Boolean(cumpleCfg);
+      const showAniv = !sec.items || Boolean(anivCfg);
+      if (!showCumple && !showAniv) return null;
+
+      const cumpleTitle = (cumpleCfg?.title || 'Cumpleañeros de {mes}').replace(
+        '{mes}',
+        stats.currentMonthName
+      );
+      const anivTitle = (anivCfg?.title || 'Aniversarios de {mes}').replace(
+        '{mes}',
+        stats.currentMonthName
+      );
+
+      return (
+        <div
+          key={sec.id}
+          className={`grid grid-cols-1 ${showCumple && showAniv ? 'lg:grid-cols-2' : ''} gap-5 sm:gap-6`}
+        >
+          {showCumple && (
+            <div ref={birthdaysRef} className="bg-white/95 backdrop-blur-md shadow-xs border border-gray-200/80 rounded-3xl p-6 sm:p-7 flex flex-col justify-between">
+              <div className="flex items-center justify-between mb-4">
+                <div className="flex items-center space-x-2.5">
+                  <div className="w-9 h-9 rounded-2xl bg-pink-500/10 border border-pink-500/20 text-pink-600 flex items-center justify-center shadow-2xs">
+                    <Cake className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="text-base font-bold text-gray-900 tracking-tight">{cumpleTitle}</h3>
+                    <p className="text-xs text-gray-500 font-medium">
+                      {stats.cumpleañeros.length}{' '}
+                      {stats.cumpleañeros.length === 1 ? 'elemento activo cumpleañero' : 'elementos activos cumpleañeros'}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center space-x-1.5 no-export-btn">
+                  <button
+                    onClick={() => exportToExcel(stats.cumpleañeros.map((s: any) => ({
+                      Nombre: `${s.primer_nombre} ${s.primer_apellido}`,
+                      Seccional: s.seccional_nombre,
+                      Día: s.dia,
+                      'Edad que cumple': s.edad
+                    })), `cumpleaneros_activos_${stats.currentMonthName}`)}
+                    className="p-2 rounded-xl bg-gray-100 hover:bg-gray-200 text-gray-700 transition-colors cursor-pointer shadow-2xs"
+                    title="Descargar lista en Excel"
+                  >
+                    <FileText className="w-4 h-4 text-emerald-700" />
+                  </button>
+                  <button
+                    disabled={exportingImageKey === 'cumple'}
+                    onClick={() => exportToImage(birthdaysRef, `cumpleaneros_activos_${stats.currentMonthName}`, 'cumple')}
+                    className="p-2 rounded-xl bg-gray-100 hover:bg-gray-200 text-gray-700 transition-colors cursor-pointer shadow-2xs disabled:opacity-50"
+                    title={exportingImageKey === 'cumple' ? 'Generando imagen del listado completo...' : 'Descargar listado completo en imagen'}
+                  >
+                    {exportingImageKey === 'cumple' ? (
+                      <RefreshCw className="w-4 h-4 text-pink-600 animate-spin" />
+                    ) : (
+                      <ImageIcon className="w-4 h-4 text-blue-700" />
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex-1 overflow-y-auto max-h-80 pr-1 divide-y divide-gray-100 custom-scrollbar">
+                {stats.cumpleañeros.length > 0 ? (
+                  stats.cumpleañeros.map((person: any) => (
+                    <div key={person.id} className="py-3 flex items-center space-x-3.5 hover:bg-gray-50/80 px-2 rounded-2xl transition-colors">
+                      <div className="flex-shrink-0">
+                        <DashboardPersonAvatar
+                          fotoUrl={person.foto_url}
+                          initials={`${person.primer_nombre?.[0] || ''}${person.primer_apellido?.[0] || ''}`}
+                          variant="pink"
+                        />
+                      </div>
+                      <div className="flex-1 min-w-0">
+                        <p className="text-xs sm:text-sm font-bold text-gray-900 truncate">
+                          {person.primer_nombre} {person.primer_apellido}
+                        </p>
+                        <p className="text-2xs sm:text-xs text-gray-500 truncate">{person.seccional_nombre}</p>
+                      </div>
+                      <div className="text-right flex-shrink-0">
+                        <span className="inline-block px-2.5 py-0.5 rounded-full text-xs font-bold text-pink-700 bg-pink-50 border border-pink-200 tabular-nums">
+                          Día {person.dia}
+                        </span>
+                        <p className="text-2xs text-gray-400 mt-0.5 tabular-nums">{person.edad} años</p>
+                      </div>
+                    </div>
+                  ))
+                ) : (
+                  <div className="py-10 text-center text-xs text-gray-400 font-medium">
+                    No hay elementos activos cumpleañeros en este mes.
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {showAniv && (
+            <div ref={anniversariesRef} className="bg-white/95 backdrop-blur-md shadow-xs border border-gray-200/80 rounded-3xl p-6 sm:p-7 flex flex-col justify-between">
+              <div className="flex items-center justify-between mb-4">
+                <div className="flex items-center space-x-2.5">
+                  <div className="w-9 h-9 rounded-2xl bg-blue-500/10 border border-blue-500/20 text-blue-600 flex items-center justify-center shadow-2xs">
+                    <Calendar className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="text-base font-bold text-gray-900 tracking-tight">{anivTitle}</h3>
+                    <p className="text-xs text-gray-500 font-medium">
+                      {stats.aniversarios.length}{' '}
+                      {stats.aniversarios.length === 1 ? 'elemento activo en aniversario' : 'elementos activos en aniversario'}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center space-x-1.5 no-export-btn">
+                  <button
+                    onClick={() => exportToExcel(stats.aniversarios.map((s: any) => ({
+                      Nombre: `${s.primer_nombre} ${s.primer_apellido}`,
+                      Seccional: s.seccional_nombre,
+                      Día: s.dia,
+                      'Años en la institución': s.años
+                    })), `aniversarios_activos_${stats.currentMonthName}`)}
+                    className="p-2 rounded-xl bg-gray-100 hover:bg-gray-200 text-gray-700 transition-colors cursor-pointer shadow-2xs"
+                    title="Descargar lista en Excel"
+                  >
+                    <FileText className="w-4 h-4 text-emerald-700" />
+                  </button>
+                  <button
+                    disabled={exportingImageKey === 'aniversario'}
+                    onClick={() => exportToImage(anniversariesRef, `aniversarios_activos_${stats.currentMonthName}`, 'aniversario')}
+                    className="p-2 rounded-xl bg-gray-100 hover:bg-gray-200 text-gray-700 transition-colors cursor-pointer shadow-2xs disabled:opacity-50"
+                    title={exportingImageKey === 'aniversario' ? 'Generando imagen del listado completo...' : 'Descargar listado completo en imagen'}
+                  >
+                    {exportingImageKey === 'aniversario' ? (
+                      <RefreshCw className="w-4 h-4 text-blue-600 animate-spin" />
+                    ) : (
+                      <ImageIcon className="w-4 h-4 text-blue-700" />
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex-1 overflow-y-auto max-h-80 pr-1 divide-y divide-gray-100 custom-scrollbar">
+                {stats.aniversarios.length > 0 ? (
+                  stats.aniversarios.map((person: any) => (
+                    <div key={person.id} className="py-3 flex items-center space-x-3.5 hover:bg-gray-50/80 px-2 rounded-2xl transition-colors">
+                      <div className="flex-shrink-0">
+                        <DashboardPersonAvatar
+                          fotoUrl={person.foto_url}
+                          initials={`${person.primer_nombre?.[0] || ''}${person.primer_apellido?.[0] || ''}`}
+                          variant="blue"
+                        />
+                      </div>
+                      <div className="flex-1 min-w-0">
+                        <p className="text-xs sm:text-sm font-bold text-gray-900 truncate">
+                          {person.primer_nombre} {person.primer_apellido}
+                        </p>
+                        <p className="text-2xs sm:text-xs text-gray-500 truncate">{person.seccional_nombre}</p>
+                      </div>
+                      <div className="text-right flex-shrink-0">
+                        <span className="inline-block px-2.5 py-0.5 rounded-full text-xs font-bold text-blue-700 bg-blue-50 border border-blue-200 tabular-nums">
+                          Día {person.dia}
+                        </span>
+                        <p className="text-2xs text-gray-400 mt-0.5 tabular-nums">
+                          {person.años} {person.años === 1 ? 'año' : 'años'} de servicio
+                        </p>
+                      </div>
+                    </div>
+                  ))
+                ) : (
+                  <div className="py-10 text-center text-xs text-gray-400 font-medium">
+                    No hay elementos activos con aniversario en este mes.
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    if (sec.type === 'meritos') {
+      return (
+        <div key={sec.id} className="bg-white/95 backdrop-blur-md shadow-xs border border-gray-200/80 rounded-3xl p-6 sm:p-7">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-4 border-b border-gray-100 gap-3">
+            <div className="flex items-center space-x-3">
+              <div className="w-10 h-10 rounded-2xl bg-amber-500/10 border border-amber-500/20 text-amber-600 flex items-center justify-center shadow-2xs shrink-0">
+                <Award className="w-5 h-5 text-amber-600" />
+              </div>
+              <div>
+                <div className="flex items-center gap-2">
+                  <h3 className="text-base font-bold text-gray-900 tracking-tight">
+                    {sec.title || 'Méritos y Condecoraciones Institucionales'}
+                  </h3>
+                  <span className="px-2 py-0.5 rounded-full text-3xs font-extrabold uppercase bg-amber-50 text-amber-800 border border-amber-200">
+                    {sec.eyebrow || 'Honor y Distinción'}
+                  </span>
+                </div>
+                <p className="text-xs text-gray-500 font-medium">
+                  {sec.subtitle || 'Reconocimientos al valor, misiones humanitarias y trayectoria del personal socorrista'}
+                </p>
+              </div>
+            </div>
+
+            <Link
+              to={sec.ctaUrl || '/meritos'}
+              className="inline-flex items-center px-4 py-2 rounded-xl bg-slate-900 hover:bg-black text-white text-xs font-semibold shadow-xs transition-colors self-start sm:self-auto cursor-pointer"
+            >
+              <span>{sec.ctaLabel || 'Ver todos los méritos'}</span>
+              <ChevronRight className="w-4 h-4 ml-1" />
+            </Link>
+          </div>
+
+          {recentMeritos.length === 0 ? (
+            <div className="py-10 text-center text-xs text-gray-400 font-medium space-y-2">
+              <Award className="w-8 h-8 mx-auto text-gray-300 stroke-[1.5]" />
+              <p>Aún no se han registrado reconocimientos o condecoraciones en el sistema.</p>
+              <Link to="/meritos" className="inline-block text-xs font-bold text-emerald-700 hover:text-emerald-800">
+                + Registrar el primer mérito
+              </Link>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 pt-5">
+              {recentMeritos.map((merito: any, idx: number) => {
+                const socorristas = Array.isArray(merito.socorristas_asignados) ? merito.socorristas_asignados : [];
+                const enlaces = Array.isArray(merito.enlaces) ? merito.enlaces : [];
+                return (
+                  <div
+                    key={merito.id || idx}
+                    className="bg-slate-50/70 hover:bg-white rounded-2xl border border-slate-200/80 hover:border-amber-300 p-4 shadow-2xs hover:shadow-md transition-all flex flex-col justify-between group"
+                  >
+                    <div className="space-y-2.5">
+                      <div className="flex items-start justify-between gap-2">
+                        <span className="text-3xs font-extrabold uppercase tracking-wider text-amber-800 bg-amber-50 px-2 py-0.5 rounded border border-amber-200">
+                          {merito.categoria || 'Mérito'}
+                        </span>
+                        <span className="text-3xs text-gray-400 font-medium flex items-center shrink-0">
+                          <Calendar className="w-3 h-3 mr-1 text-gray-400" />
+                          {merito.fecha_merito || 'Reciente'}
+                        </span>
+                      </div>
+
+                      <div>
+                        <h4 className="text-sm font-bold text-gray-900 leading-snug group-hover:text-amber-900 transition-colors">
+                          {merito.titulo}
+                        </h4>
+                        <p className="text-3xs text-gray-500 font-medium mt-0.5">
+                          Otorgado por: <strong className="text-gray-700">{merito.institucion_otorgante || 'Cruz Verde Salvadoreña'}</strong>
+                        </p>
+                      </div>
+
+                      {merito.descripcion && (
+                        <p className="text-xs text-gray-600 line-clamp-2 leading-relaxed">
+                          {merito.descripcion}
+                        </p>
+                      )}
+
+                      {enlaces.length > 0 && (
+                        <div className="pt-1 flex flex-wrap gap-1.5">
+                          {enlaces.map((enl: any, eIdx: number) => (
+                            <a
+                              key={eIdx}
+                              href={enl.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center px-2 py-0.5 bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 rounded text-4xs font-bold transition-colors"
+                            >
+                              <ExternalLink className="w-2.5 h-2.5 mr-1 text-blue-600" />
+                              <span className="truncate max-w-[150px]">{enl.titulo}</span>
+                            </a>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="pt-3 mt-3 border-t border-slate-200/60 flex items-center justify-between">
+                      <div className="flex items-center space-x-1">
+                        <Medal className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                        <span className="text-3xs font-bold text-gray-700">
+                          {socorristas.length} {socorristas.length === 1 ? 'socorrista condecorado' : 'socorristas condecorados'}
+                        </span>
+                      </div>
+                      <Link to="/meritos" className="text-3xs font-bold text-emerald-700 hover:text-emerald-800">
+                        Detalles →
+                      </Link>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    return (
+      <DashboardCustomWidgets key={sec.id} section={sec} audienceCtx={audienceCtx} />
+    );
+  };
+
+  return (
+    <div className="space-y-6 sm:space-y-8 animate-in fade-in duration-200">
+      {visibleSections.map((sec) => renderConfiguredSection(sec))}
 
       {/* ========================================================================= */}
       {/* MODAL DETALLES DEL ANUNCIO (ESTILO APPLE)                                 */}

@@ -123,6 +123,7 @@ const PERMISSION_CATEGORIES: Record<string, { label: string; keys: string[] }> =
     keys: [
       'ver_todas_seccionales',
       'ver_personas_conectadas',
+      'edit_dashboard_builder',
       'personalizar_colores',
       'view_config',
       'view_activity',
