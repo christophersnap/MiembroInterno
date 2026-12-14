@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { useParams, Link, useNavigate } from 'react-router-dom';
+import { useParams, Link, useNavigate, Navigate } from 'react-router-dom';
 import { ArrowLeft, Edit, CheckCircle, XCircle, Plus, Save, X, Crop, Camera, Shield, Award, PhoneCall, Sparkles, Phone, AlertCircle, AlertTriangle, Lock, Printer, FileCheck2, ChevronDown } from 'lucide-react';
 import Cropper from 'react-easy-crop';
 import { getCroppedImgResult } from '../utils/cropImage';
@@ -50,12 +50,45 @@ import {
   saveSocorristaKycData,
   validateConoceSocorrista,
 } from '../utils/conoceSocorrista';
+import {
+  BadgeId,
+  DEFAULT_INSIGNIAS_CATALOG,
+  VerificationBadgeDefinition,
+  computeBadgeOnlyVisibility,
+  fetchSocorristaInsignias,
+  fetchSocorristaProfileSettings,
+  saveSocorristaInsignias,
+} from '../lib/perfilSocialConfig';
+import VerificationBadgesList, { BadgeGlyph } from '../components/socorristas/VerificationBadgesList';
+import SocialPeerProfileView from '../components/socorristas/SocialPeerProfileView';
 
 export default function SocorristaProfile() {
   const { id } = useParams();
   const navigate = useNavigate();
-  const { role, permissions, watermarkEnabled, userName, canAccessSeccionalSocorristas, getAllowedSocorristaSeccionalIds } = useAuth();
+  const {
+    role,
+    tipoCuenta,
+    socorristaId: mySocorristaId,
+    permissions,
+    watermarkEnabled,
+    userName,
+    canAccessSeccionalSocorristas,
+    getAllowedSocorristaSeccionalIds,
+  } = useAuth();
   const [socorrista, setSocorrista] = useState<any>(null);
+  const [assignedBadges, setAssignedBadges] = useState<BadgeId[]>([]);
+  const [badgesCatalog, setBadgesCatalog] = useState<VerificationBadgeDefinition[]>(
+    DEFAULT_INSIGNIAS_CATALOG
+  );
+  const [showBadgePicker, setShowBadgePicker] = useState(false);
+  const [savingBadges, setSavingBadges] = useState(false);
+  const isSocorristaViewer =
+    (tipoCuenta === 'socorrista' || role === 'socorrista') &&
+    role !== 'admin' &&
+    role !== 'superadmin' &&
+    !permissions?.edit_socorristas;
+  const canManageBadges =
+    role === 'admin' || role === 'superadmin' || Boolean(permissions?.view_accesos);
   const [showPhotoModal, setShowPhotoModal] = useState(false);
   const [meritosList, setMeritosList] = useState<any[]>([]);
   const [loadingMeritos, setLoadingMeritos] = useState<boolean>(false);
@@ -436,6 +469,19 @@ export default function SocorristaProfile() {
     };
     
     fetchAuxData();
+
+    const fetchBadges = async () => {
+      if (!id) return;
+      try {
+        const [settingsRes, socBadges] = await Promise.all([
+          fetchSocorristaProfileSettings(),
+          fetchSocorristaInsignias(Number(id)),
+        ]);
+        setBadgesCatalog(settingsRes.settings.insignias_catalog);
+        setAssignedBadges(socBadges);
+      } catch {}
+    };
+    fetchBadges();
   }, [id]);
 
   useEffect(() => {
@@ -968,13 +1014,36 @@ export default function SocorristaProfile() {
     }
   };
 
+  // Si es una cuenta de socorrista viendo a otro elemento, mostrar perfil social limitado
+  if (isSocorristaViewer && id) {
+    if (mySocorristaId && Number(id) === Number(mySocorristaId)) {
+      return <Navigate to="/mi-perfil" replace />;
+    }
+    return (
+      <SocialPeerProfileView
+        targetSocorristaId={Number(id)}
+        onBack={() => navigate(-1)}
+      />
+    );
+  }
+
   if (loading) return (
     <div className="flex flex-col items-center justify-center h-64">
       <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary"></div>
       <p className="mt-4 text-gray-500 font-medium">Cargando perfil...</p>
     </div>
   );
-  if (!socorrista || socorrista.error) return <div className="text-center py-10 text-red-500">Elemento no encontrado.</div>;
+  if (!socorrista || socorrista.error) {
+    if (id && /^\d+$/.test(id) && computeBadgeOnlyVisibility(assignedBadges, badgesCatalog)) {
+      return (
+        <SocialPeerProfileView
+          targetSocorristaId={Number(id)}
+          onBack={() => navigate(-1)}
+        />
+      );
+    }
+    return <div className="text-center py-10 text-red-500">Elemento no encontrado.</div>;
+  }
 
   const isVigente = (fecha_vencimiento: string) => {
     return new Date(fecha_vencimiento) >= new Date();
@@ -985,7 +1054,40 @@ export default function SocorristaProfile() {
   const canDownloadConoceSocorrista =
     role === 'admin' || Boolean(permissions.descargar_ficha_conoce_socorrista);
 
+  const handleToggleProfileBadge = async (badgeId: BadgeId) => {
+    if (!id || !canManageBadges) return;
+    const next: BadgeId[] = assignedBadges.includes(badgeId)
+      ? assignedBadges.filter((b) => b !== badgeId)
+      : [...assignedBadges, badgeId];
+    setAssignedBadges(next);
+    setSavingBadges(true);
+    try {
+      const res = await saveSocorristaInsignias(Number(id), next);
+      if (!res.ok) {
+        setAssignedBadges(assignedBadges);
+      } else {
+        await logActivity('Actualizó insignias de socorrista', 'Socorristas', String(id), {
+          carnet: socorrista?.carnet,
+          insignias: next,
+        });
+      }
+    } finally {
+      setSavingBadges(false);
+    }
+  };
+
   if (!canViewThisSocorrista) {
+    const badgeVisible =
+      socorrista?.estado === 'Activo' &&
+      Boolean(computeBadgeOnlyVisibility(assignedBadges, badgesCatalog));
+    if (badgeVisible && id) {
+      return (
+        <SocialPeerProfileView
+          targetSocorristaId={Number(id)}
+          onBack={() => navigate(-1)}
+        />
+      );
+    }
     return (
       <div className="max-w-xl mx-auto mt-10 bg-white rounded-2xl border border-rose-200 shadow-sm p-8 text-center space-y-4">
         <div className="w-14 h-14 rounded-2xl bg-rose-50 text-rose-600 flex items-center justify-center mx-auto border border-rose-100">
@@ -1712,10 +1814,56 @@ export default function SocorristaProfile() {
                   </div>
                 )}
               </div>
-              <div className="ml-6">
-                <h3 className="text-2xl leading-6 font-bold text-gray-900">
-                  {socorrista.primer_nombre} {socorrista.segundo_nombre} {socorrista.primer_apellido} {socorrista.segundo_apellido}
-                </h3>
+              <div className="ml-6 flex-1 min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-2xl leading-6 font-bold text-gray-900">
+                    {socorrista.primer_nombre} {socorrista.segundo_nombre} {socorrista.primer_apellido} {socorrista.segundo_apellido}
+                  </h3>
+                  <VerificationBadgesList
+                    assignedIds={assignedBadges}
+                    catalog={badgesCatalog}
+                    size="md"
+                  />
+                  {canManageBadges && (
+                    <button
+                      type="button"
+                      onClick={() => setShowBadgePicker((v) => !v)}
+                      className="ml-1 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold transition-colors cursor-pointer"
+                      title="Asignar o quitar insignias de verificación"
+                    >
+                      <Award className="w-3.5 h-3.5" />
+                      <span>Insignias</span>
+                    </button>
+                  )}
+                </div>
+                {canManageBadges && showBadgePicker && (
+                  <div className="mt-2.5 p-3 rounded-xl bg-slate-50 border border-slate-200 flex flex-wrap items-center gap-1.5">
+                    {badgesCatalog.map((b) => {
+                      const active = assignedBadges.includes(b.id);
+                      return (
+                        <button
+                          key={b.id}
+                          type="button"
+                          disabled={savingBadges}
+                          onClick={() => handleToggleProfileBadge(b.id)}
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50 ${
+                            active
+                              ? 'bg-slate-900 border-slate-900 text-white shadow-2xs'
+                              : 'bg-white border-slate-200 text-slate-600 hover:border-slate-400 hover:text-slate-900'
+                          }`}
+                        >
+                          <BadgeGlyph
+                            icono={b.icono}
+                            color={active ? b.color : '#94a3b8'}
+                            estilo={active ? b.estilo : 'outline'}
+                            className="w-4 h-4 shrink-0"
+                          />
+                          <span>{b.nombre}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
                 <p className="mt-1 max-w-2xl text-sm text-gray-500 font-mono text-lg">
                   Carnet: <span className="font-bold text-gray-900">{socorrista.carnet}</span>
                 </p>

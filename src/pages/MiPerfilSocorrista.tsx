@@ -17,7 +17,6 @@ import {
   FileText,
   IdCard,
   RotateCcw,
-  BadgeCheck,
   MapPin,
   Phone,
   Mail,
@@ -26,9 +25,11 @@ import {
   Briefcase,
   HeartPulse,
   ShieldCheck,
-  ChevronRight,
   History,
   Sparkles,
+  Users,
+  Search,
+  ChevronRight,
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../contexts/AuthContext';
@@ -41,12 +42,27 @@ import {
   SolicitudCambioPerfil,
   normalizeFieldValue,
 } from '../utils/socorristaPerfilCambios';
+import {
+  BadgeId,
+  DEFAULT_INSIGNIAS_CATALOG,
+  DEFAULT_PEER_VISIBILITY,
+  PeerProfileVisibilityConfig,
+  VerificationBadgeDefinition,
+  fetchAllSocorristasInsigniasMap,
+  fetchSocorristaInsignias,
+  fetchSocorristaProfileSettings,
+  resolveGeneratedCarnetUrl,
+} from '../lib/perfilSocialConfig';
+import VerificationBadgesList from '../components/socorristas/VerificationBadgesList';
+import GeneratedCarnetModal from '../components/socorristas/GeneratedCarnetModal';
+import SocialPeerProfileView from '../components/socorristas/SocialPeerProfileView';
+import MiSeccionalDirectory from '../components/socorristas/MiSeccionalDirectory';
 
 const TIPOS_SANGRE = ['O+', 'O-', 'A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'Desconocido'];
 const CLASES_LICENCIA_VEHICULO = ['Particular', 'Liviana', 'Pesada', 'Pesada T', 'Juvenil'];
 const ESTADOS_CIVILES = ['Soltero/a', 'Casado/a', 'Acompañado/a', 'Divorciado/a', 'Viudo/a'];
 
-type ProfileSocialTab = 'perfil' | 'cursos' | 'meritos' | 'solicitudes';
+type ProfileSocialTab = 'perfil' | 'seccional' | 'cursos' | 'meritos' | 'solicitudes';
 
 function formatPhoneSv(raw: string): string {
   const digits = String(raw || '').replace(/\D/g, '').slice(0, 8);
@@ -92,6 +108,25 @@ export default function MiPerfilSocorrista() {
   const [solicitudesCambio, setSolicitudesCambio] = useState<SolicitudCambioPerfil[]>([]);
   const [tableMissing, setTableMissing] = useState(false);
 
+  // Carnet oficial YA generado (no inventa uno nuevo)
+  const [carnetGeneradoUrl, setCarnetGeneradoUrl] = useState<string | null>(null);
+  const [fechaGeneracionCarnet, setFechaGeneracionCarnet] = useState<string | null>(null);
+
+  // Insignias y configuración social de compañeros de seccional
+  const [assignedBadges, setAssignedBadges] = useState<BadgeId[]>([]);
+  const [badgesCatalog, setBadgesCatalog] = useState<VerificationBadgeDefinition[]>(
+    DEFAULT_INSIGNIAS_CATALOG
+  );
+  const [peerVisibility, setPeerVisibility] = useState<PeerProfileVisibilityConfig>({
+    ...DEFAULT_PEER_VISIBILITY,
+  });
+
+  // Directorio "Mi Seccional" y visor de compañero
+  const [compas, setCompas] = useState<any[]>([]);
+  const [loadingCompas, setLoadingCompas] = useState(false);
+  const [compasSearch, setCompasSearch] = useState('');
+  const [selectedPeerId, setSelectedPeerId] = useState<number | null>(null);
+
   const [activeTab, setActiveTab] = useState<ProfileSocialTab>('perfil');
   const [showEditSheet, setShowEditSheet] = useState(false);
   const [showCarnetModal, setShowCarnetModal] = useState(false);
@@ -128,6 +163,71 @@ export default function MiPerfilSocorrista() {
     setComentario('');
   }, []);
 
+  const loadCompasSeccional = useCallback(
+    async (seccionalIdVal: number | null | undefined, vis: PeerProfileVisibilityConfig) => {
+      if (!vis.directorio_seccional_habilitado) {
+        setCompas([]);
+        return;
+      }
+      setLoadingCompas(true);
+      try {
+        const { data: rpcRes, error: rpcErr } = await supabase.rpc('get_compas_seccional_socorrista');
+        if (!rpcErr && rpcRes && rpcRes.ok && Array.isArray(rpcRes.items)) {
+          setCompas(rpcRes.items);
+          return;
+        }
+
+        // Respaldo si aún no se aplica Migración 66
+        if (!seccionalIdVal) {
+          setCompas([]);
+          return;
+        }
+        const [listRes, mapRes] = await Promise.all([
+          supabase
+            .from('socorristas')
+            .select(
+              'id, primer_nombre, segundo_nombre, primer_apellido, segundo_apellido, foto_url, carnet, seccional_id, cargo_institucional, cargo_administrativo, segundo_cargo_administrativo, cargo_jdn, estado, seccionales(nombre)'
+            )
+            .eq('seccional_id', seccionalIdVal)
+            .neq('id', socorristaId || 0)
+            .order('primer_nombre', { ascending: true }),
+          fetchAllSocorristasInsigniasMap(),
+        ]);
+
+        if (!listRes.error && Array.isArray(listRes.data)) {
+          const onlyActive = listRes.data.filter(
+            (r: any) => String(r.estado || 'Activo').trim().toLowerCase() === 'activo'
+          );
+          setCompas(
+            onlyActive.map((r: any) => ({
+              id: r.id,
+              primer_nombre: r.primer_nombre,
+              segundo_nombre: r.segundo_nombre,
+              primer_apellido: r.primer_apellido,
+              segundo_apellido: r.segundo_apellido,
+              foto_url: vis.foto_perfil ? r.foto_url : null,
+              carnet: vis.carnet_numero ? r.carnet : null,
+              seccional_id: r.seccional_id,
+              seccional_nombre: vis.seccional
+                ? Array.isArray(r.seccionales)
+                  ? r.seccionales[0]?.nombre
+                  : r.seccionales?.nombre
+                : null,
+              cargo_institucional: vis.cargo_institucional ? r.cargo_institucional : null,
+              estado: vis.estado ? r.estado : null,
+              insignia_ids: vis.insignias ? mapRes.map[Number(r.id)] || [] : [],
+            }))
+          );
+        }
+      } catch {
+        setCompas([]);
+      } finally {
+        setLoadingCompas(false);
+      }
+    },
+    [socorristaId]
+  );
+
   const loadProfileData = useCallback(async () => {
     if (!socorristaId) {
       setLoading(false);
@@ -136,7 +236,7 @@ export default function MiPerfilSocorrista() {
 
     setLoading(true);
     try {
-      const [socRes, cursosRes, cambiosRes] = await Promise.all([
+      const [socRes, cursosRes, cambiosRes, settingsRes, myBadges] = await Promise.all([
         supabase
           .from('socorristas')
           .select('*, seccionales(id, nombre)')
@@ -153,8 +253,15 @@ export default function MiPerfilSocorrista() {
           .eq('socorrista_id', socorristaId)
           .order('fecha_solicitud', { ascending: false })
           .limit(30),
+        fetchSocorristaProfileSettings(),
+        fetchSocorristaInsignias(socorristaId),
       ]);
 
+      setBadgesCatalog(settingsRes.settings.insignias_catalog);
+      setPeerVisibility(settingsRes.settings.peer_visibility);
+      setAssignedBadges(myBadges);
+
+      let resolvedSecId: number | null = null;
       if (!socRes.error && socRes.data) {
         const secName = Array.isArray(socRes.data.seccionales)
           ? socRes.data.seccionales[0]?.nombre
@@ -163,8 +270,14 @@ export default function MiPerfilSocorrista() {
           ...socRes.data,
           seccional_nombre: secName || 'Sin seccional',
         };
+        resolvedSecId = socRes.data.seccional_id || null;
         setSocorrista(formatted);
         populateEditForm(formatted);
+
+        // Resolver carnet oficial YA generado
+        const resolvedCarnet = await resolveGeneratedCarnetUrl(socRes.data);
+        setCarnetGeneradoUrl(resolvedCarnet.url);
+        setFechaGeneracionCarnet(resolvedCarnet.fechaGeneracion);
       }
 
       if (!cursosRes.error && Array.isArray(cursosRes.data)) {
@@ -191,7 +304,7 @@ export default function MiPerfilSocorrista() {
         setSolicitudesCambio((cambiosRes.data || []) as SolicitudCambioPerfil[]);
       }
 
-      // Méritos del socorrista (tabla meritos con respaldo en configuracion.sistema_meritos)
+      // Méritos del socorrista
       let loadedMeritos: any[] = [];
       try {
         const { data: meritosData, error: meritosErr } = await supabase
@@ -228,21 +341,52 @@ export default function MiPerfilSocorrista() {
         loadedMeritos = [];
       }
       setMeritos(loadedMeritos);
+
+      // Cargar compañeros de la misma seccional en paralelo
+      loadCompasSeccional(resolvedSecId, settingsRes.settings.peer_visibility);
     } catch (err) {
       console.error('Error cargando perfil del socorrista:', err);
     } finally {
       setLoading(false);
     }
-  }, [socorristaId, populateEditForm]);
+  }, [socorristaId, populateEditForm, loadCompasSeccional]);
 
   useEffect(() => {
     loadProfileData();
+  }, [loadProfileData]);
+
+  useEffect(() => {
+    const refreshBadgesAndSettings = () => {
+      loadProfileData();
+    };
+    window.addEventListener('perfil_social_settings_updated', refreshBadgesAndSettings);
+    window.addEventListener('socorrista_insignias_updated', refreshBadgesAndSettings);
+    return () => {
+      window.removeEventListener('perfil_social_settings_updated', refreshBadgesAndSettings);
+      window.removeEventListener('socorrista_insignias_updated', refreshBadgesAndSettings);
+    };
   }, [loadProfileData]);
 
   const pendingRequest = useMemo(
     () => solicitudesCambio.find((s) => s.estado === 'pendiente') || null,
     [solicitudesCambio]
   );
+
+  const filteredCompas = useMemo(() => {
+    const q = compasSearch.trim().toLowerCase();
+    if (!q) return compas;
+    return compas.filter((c) => {
+      const full = [c.primer_nombre, c.segundo_nombre, c.primer_apellido, c.segundo_apellido]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+      return (
+        full.includes(q) ||
+        String(c.carnet || '').toLowerCase().includes(q) ||
+        String(c.cargo_institucional || '').toLowerCase().includes(q)
+      );
+    });
+  }, [compas, compasSearch]);
 
   const openEditSheet = () => {
     if (!socorrista || pendingRequest) return;
@@ -430,6 +574,16 @@ export default function MiPerfilSocorrista() {
     }
   };
 
+  // Si seleccionó ver el perfil de un compañero de su seccional
+  if (selectedPeerId !== null) {
+    return (
+      <SocialPeerProfileView
+        targetSocorristaId={selectedPeerId}
+        onBack={() => setSelectedPeerId(null)}
+      />
+    );
+  }
+
   if (loading) {
     return (
       <div className="max-w-3xl mx-auto pb-12 sm:py-6 sm:px-4 space-y-4">
@@ -493,13 +647,42 @@ export default function MiPerfilSocorrista() {
     ? `@${String(socorristaCarnet).trim()}`
     : '@socorrista';
 
+  const socialTabs: {
+    id: ProfileSocialTab;
+    label: string;
+    count?: number;
+    highlight?: boolean;
+    icon: any;
+  }[] = [{ id: 'perfil', label: 'Perfil', icon: User }];
+
+  if (peerVisibility.directorio_seccional_habilitado) {
+    socialTabs.push({
+      id: 'seccional',
+      label: 'Seccional',
+      count: compas.length,
+      icon: Users,
+    });
+  }
+
+  socialTabs.push(
+    { id: 'cursos', label: 'Cursos', count: cursos.length, icon: BookOpen },
+    { id: 'meritos', label: 'Méritos', count: meritos.length, icon: Award },
+    {
+      id: 'solicitudes',
+      label: 'Cambios',
+      count: solicitudesCambio.length,
+      highlight: Boolean(pendingRequest),
+      icon: History,
+    }
+  );
+
   return (
     <div className="max-w-3xl mx-auto pb-16 sm:py-6 sm:px-4">
       {/* ===================================================================== */}
       {/* PERFIL SOCIAL ESTILO iOS + FACEBOOK + TIKTOK                          */}
       {/* ===================================================================== */}
       <div className="bg-white sm:rounded-3xl border-b sm:border border-slate-200/80 shadow-xs overflow-hidden">
-        {/* Portada institucional estilo Facebook */}
+        {/* Portada institucional */}
         <div className="relative h-40 sm:h-52 bg-gradient-to-br from-[#062816] via-[#0c4a2a] to-[#136c3e] overflow-hidden">
           <div
             className="absolute inset-0 opacity-20 pointer-events-none"
@@ -511,13 +694,11 @@ export default function MiPerfilSocorrista() {
           <div className="absolute -right-8 -top-10 w-48 h-48 rounded-full border border-white/10 pointer-events-none" />
           <div className="absolute right-8 top-4 w-24 h-24 rounded-full border border-white/10 pointer-events-none" />
 
-          {/* Texto institucional discreto arriba a la izquierda */}
           <div className="absolute top-4 left-4 sm:left-6 flex items-center gap-2 text-white/80">
             <ShieldCheck className="w-4 h-4 text-emerald-300" />
             <span className="text-xs font-semibold tracking-tight">Cruz Verde Salvadoreña</span>
           </div>
 
-          {/* Botón rápido de carnet en esquina superior derecha */}
           <button
             type="button"
             onClick={() => setShowCarnetModal(true)}
@@ -528,7 +709,7 @@ export default function MiPerfilSocorrista() {
           </button>
         </div>
 
-        {/* Avatar circular superpuesto + Identidad centrada estilo TikTok/iOS */}
+        {/* Avatar circular superpuesto + Identidad centrada */}
         <div className="px-5 sm:px-8 pb-6">
           <div className="-mt-16 sm:-mt-20 flex flex-col items-center text-center">
             <div className="relative">
@@ -561,25 +742,24 @@ export default function MiPerfilSocorrista() {
               </button>
             </div>
 
-            {/* Nombre + Insignia verificada */}
-            <div className="mt-3.5 flex items-center justify-center gap-1.5 max-w-full">
+            {/* Nombre + Insignias verificadas asignadas por administración */}
+            <div className="mt-3.5 flex flex-wrap items-center justify-center gap-2 max-w-full">
               <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 leading-tight">
                 {fullName}
               </h1>
-              {isActivo && (
-                <BadgeCheck
-                  className="w-5 h-5 text-emerald-600 shrink-0"
-                  aria-label="Socorrista activo verificado"
-                />
-              )}
+              <VerificationBadgesList
+                assignedIds={assignedBadges}
+                catalog={badgesCatalog}
+                size="md"
+              />
             </div>
 
-            {/* Handle (@carnet) estilo TikTok */}
+            {/* Handle (@carnet) */}
             <p className="mt-0.5 text-sm font-mono font-semibold text-slate-500 tabular-nums">
               {handleLabel}
             </p>
 
-            {/* Bio institucional limpia (sin exceso de chips) */}
+            {/* Bio institucional limpia */}
             <p className="mt-2 text-sm text-slate-600 max-w-md leading-relaxed">
               <span className="font-semibold text-slate-800">
                 {socorrista.cargo_institucional || 'Socorrista Voluntario'}
@@ -625,7 +805,7 @@ export default function MiPerfilSocorrista() {
               </button>
             </div>
 
-            {/* Botonera principal estilo TikTok / Facebook / iOS */}
+            {/* Botonera principal */}
             <div className="mt-5 w-full max-w-sm grid grid-cols-2 gap-2.5">
               <button
                 type="button"
@@ -649,22 +829,13 @@ export default function MiPerfilSocorrista() {
           </div>
         </div>
 
-        {/* Barra de pestañas estilo red social (TikTok / Instagram / Facebook) */}
-        <div className="border-t border-slate-100 grid grid-cols-4 bg-white">
-          {(
-            [
-              { id: 'perfil', label: 'Perfil', icon: User },
-              { id: 'cursos', label: `Cursos`, count: cursos.length, icon: BookOpen },
-              { id: 'meritos', label: `Méritos`, count: meritos.length, icon: Award },
-              {
-                id: 'solicitudes',
-                label: 'Cambios',
-                count: solicitudesCambio.length,
-                highlight: Boolean(pendingRequest),
-                icon: History,
-              },
-            ] as const
-          ).map((tab) => {
+        {/* Barra de pestañas estilo red social */}
+        <div
+          className={`border-t border-slate-100 grid bg-white overflow-x-auto ${
+            socialTabs.length === 5 ? 'grid-cols-5' : 'grid-cols-4'
+          }`}
+        >
+          {socialTabs.map((tab) => {
             const Icon = tab.icon;
             const active = activeTab === tab.id;
             return (
@@ -672,16 +843,16 @@ export default function MiPerfilSocorrista() {
                 key={tab.id}
                 type="button"
                 onClick={() => setActiveTab(tab.id)}
-                className={`relative min-h-[48px] flex items-center justify-center gap-1.5 text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
+                className={`relative min-h-[48px] px-1 flex items-center justify-center gap-1 text-[11px] sm:text-xs font-semibold transition-colors cursor-pointer ${
                   active ? 'text-slate-900' : 'text-slate-400 hover:text-slate-700'
                 }`}
               >
                 <Icon className="w-4 h-4 shrink-0" />
                 <span className="truncate">{tab.label}</span>
-                {'count' in tab && tab.count > 0 && (
+                {typeof tab.count === 'number' && tab.count > 0 && (
                   <span
-                    className={`text-[11px] font-bold tabular-nums ${
-                      'highlight' in tab && tab.highlight
+                    className={`hidden sm:inline text-[11px] font-bold tabular-nums ${
+                      tab.highlight
                         ? 'text-amber-600'
                         : active
                         ? 'text-slate-600'
@@ -692,7 +863,7 @@ export default function MiPerfilSocorrista() {
                   </span>
                 )}
                 {active && (
-                  <span className="absolute bottom-0 inset-x-4 h-[2.5px] rounded-full bg-slate-900" />
+                  <span className="absolute bottom-0 inset-x-3 h-[2.5px] rounded-full bg-slate-900" />
                 )}
               </button>
             );
@@ -769,7 +940,6 @@ export default function MiPerfilSocorrista() {
       <div className="px-4 sm:px-0 mt-5 space-y-5">
         {activeTab === 'perfil' && (
           <>
-            {/* Grupo iOS 1: Acerca de mí / Contacto y Residencia */}
             <section className="space-y-2">
               <div className="flex items-center justify-between px-1">
                 <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
@@ -811,7 +981,6 @@ export default function MiPerfilSocorrista() {
               </div>
             </section>
 
-            {/* Grupo iOS 2: Identidad Institucional (Fija - Solo lectura) */}
             <section className="space-y-2">
               <div className="flex items-center justify-between px-1">
                 <div className="flex items-center gap-1.5">
@@ -864,7 +1033,6 @@ export default function MiPerfilSocorrista() {
               </div>
             </section>
 
-            {/* Grupo iOS 3: Licencias de Conducir */}
             <section className="space-y-2">
               <div className="px-1">
                 <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
@@ -925,7 +1093,6 @@ export default function MiPerfilSocorrista() {
               </div>
             </section>
 
-            {/* Grupo iOS 4: Contactos de Emergencia */}
             <section className="space-y-2">
               <div className="px-1">
                 <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
@@ -963,7 +1130,6 @@ export default function MiPerfilSocorrista() {
               </div>
             </section>
 
-            {/* Grupo iOS 5: Perfil Personal, Salud y Tallas */}
             <section className="space-y-2">
               <div className="px-1">
                 <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
@@ -1020,6 +1186,19 @@ export default function MiPerfilSocorrista() {
               </div>
             </section>
           </>
+        )}
+
+        {/* PESTAÑA: COMPAÑEROS DE MI SECCIONAL */}
+        {activeTab === 'seccional' && peerVisibility.directorio_seccional_habilitado && (
+          <MiSeccionalDirectory
+            embedded
+            preloadedItems={compas}
+            preloadedLoading={loadingCompas}
+            preloadedVisibility={peerVisibility}
+            preloadedCatalog={badgesCatalog}
+            seccionalNombreOverride={socorrista.seccional_nombre}
+            onSelectPeer={(peerId) => setSelectedPeerId(peerId)}
+          />
         )}
 
         {/* PESTAÑA: CURSOS */}
@@ -1192,83 +1371,17 @@ export default function MiPerfilSocorrista() {
       </div>
 
       {/* ===================================================================== */}
-      {/* MODAL ESTILO APPLE WALLET: CARNET DIGITAL                             */}
+      {/* MODAL: CARNET DIGITAL OFICIAL YA GENERADO (NO CREA UNO NUEVO)         */}
       {/* ===================================================================== */}
-      {showCarnetModal && (
-        <div
-          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4"
-          onClick={() => setShowCarnetModal(false)}
-        >
-          <div
-            className="w-full max-w-sm bg-gradient-to-br from-[#072b18] via-[#0e4e2d] to-[#0a3620] text-white rounded-[28px] shadow-2xl border border-white/15 overflow-hidden"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="px-5 pt-5 pb-4 flex items-center justify-between border-b border-white/10">
-              <div>
-                <p className="text-[10px] font-bold uppercase tracking-widest text-emerald-300">
-                  Credencial Institucional
-                </p>
-                <p className="text-sm font-bold text-white">Cruz Verde Salvadoreña</p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowCarnetModal(false)}
-                className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="p-6 flex flex-col items-center text-center">
-              {socorrista.foto_url ? (
-                <img
-                  src={socorrista.foto_url}
-                  alt={fullName}
-                  referrerPolicy="no-referrer"
-                  className="w-24 h-24 rounded-full object-cover ring-4 ring-white/20 shadow-lg"
-                />
-              ) : (
-                <div className="w-24 h-24 rounded-full bg-white/15 ring-4 ring-white/20 flex items-center justify-center text-2xl font-bold">
-                  {initials}
-                </div>
-              )}
-
-              <div className="mt-4 flex items-center gap-1.5">
-                <h3 className="text-lg font-bold tracking-tight">{fullName}</h3>
-                {isActivo && <BadgeCheck className="w-4 h-4 text-emerald-300 shrink-0" />}
-              </div>
-              <p className="text-xs text-emerald-200 mt-0.5">
-                {socorrista.cargo_institucional || 'Socorrista Voluntario'} · {socorrista.seccional_nombre}
-              </p>
-
-              <div className="mt-5 w-full rounded-2xl bg-black/25 border border-white/10 p-4 grid grid-cols-2 gap-3 text-left text-xs">
-                <div>
-                  <p className="text-white/50 text-[10px] uppercase tracking-wider">Carnet</p>
-                  <p className="mt-0.5 font-mono font-bold text-emerald-300 tabular-nums">
-                    {socorrista.carnet || 'Sin asignar'}
-                  </p>
-                </div>
-                <div>
-                  <p className="text-white/50 text-[10px] uppercase tracking-wider">Estado</p>
-                  <p className="mt-0.5 font-semibold text-white">{socorrista.estado || 'Activo'}</p>
-                </div>
-                <div>
-                  <p className="text-white/50 text-[10px] uppercase tracking-wider">DUI</p>
-                  <p className="mt-0.5 font-mono text-white/90 tabular-nums">
-                    {socorrista.dui || 'N/A'}
-                  </p>
-                </div>
-                <div>
-                  <p className="text-white/50 text-[10px] uppercase tracking-wider">Tipo sangre</p>
-                  <p className="mt-0.5 font-bold text-rose-300">
-                    {socorrista.tipo_sangre || 'N/A'}
-                  </p>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
+      <GeneratedCarnetModal
+        open={showCarnetModal}
+        onClose={() => setShowCarnetModal(false)}
+        carnetUrl={carnetGeneradoUrl}
+        carnetNumber={socorrista.carnet}
+        fullName={fullName}
+        fechaGeneracion={fechaGeneracionCarnet}
+        allowDownload={true}
+      />
 
       {/* ===================================================================== */}
       {/* HOJA MODAL ESTILO iOS: EDITAR PERFIL (SOLICITUD DE APROBACIÓN)        */}
@@ -1282,7 +1395,6 @@ export default function MiPerfilSocorrista() {
             className="w-full sm:max-w-2xl max-h-[92vh] bg-[#f8fafc] sm:rounded-3xl rounded-t-3xl shadow-2xl border border-slate-200 flex flex-col overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
-            {/* Header iOS */}
             <div className="px-5 py-4 bg-white border-b border-slate-200/80 flex items-center justify-between shrink-0">
               <div>
                 <h2 className="text-base font-bold text-slate-900">Editar perfil</h2>
@@ -1300,9 +1412,7 @@ export default function MiPerfilSocorrista() {
               </button>
             </div>
 
-            {/* Formulario con scroll */}
             <form onSubmit={handleSubmitChanges} className="flex-1 overflow-y-auto p-5 space-y-5">
-              {/* Foto de perfil centrada estilo Instagram/TikTok */}
               <div className="bg-white rounded-2xl border border-slate-200/80 p-5 flex flex-col items-center text-center">
                 <div className="relative">
                   {newPhotoPreview || socorrista.foto_url ? (
@@ -1347,7 +1457,6 @@ export default function MiPerfilSocorrista() {
                 </p>
               </div>
 
-              {/* Bloque 1: Contacto */}
               <div className="bg-white rounded-2xl border border-slate-200/80 p-4 sm:p-5 space-y-4">
                 <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
                   Contacto y residencia
@@ -1417,13 +1526,11 @@ export default function MiPerfilSocorrista() {
                 </div>
               </div>
 
-              {/* Bloque 2: Licencias */}
               <div className="bg-white rounded-2xl border border-slate-200/80 p-4 sm:p-5 space-y-4">
                 <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
                   Licencias de conducir
                 </h3>
 
-                {/* Vehículo */}
                 <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/70 space-y-3">
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-bold text-slate-800">Licencia de Vehículo</span>
@@ -1477,7 +1584,6 @@ export default function MiPerfilSocorrista() {
                   )}
                 </div>
 
-                {/* Motocicleta */}
                 <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/70 space-y-3">
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-bold text-slate-800">Licencia de Motocicleta</span>
@@ -1517,7 +1623,6 @@ export default function MiPerfilSocorrista() {
                 </div>
               </div>
 
-              {/* Bloque 3: Contactos de emergencia */}
               <div className="bg-white rounded-2xl border border-slate-200/80 p-4 sm:p-5 space-y-3.5 text-xs">
                 <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
                   Contactos de emergencia
@@ -1567,7 +1672,6 @@ export default function MiPerfilSocorrista() {
                 </div>
               </div>
 
-              {/* Bloque 4: Profesión, Salud y Tallas */}
               <div className="bg-white rounded-2xl border border-slate-200/80 p-4 sm:p-5 space-y-3.5 text-xs">
                 <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
                   Salud, profesión y tallas
@@ -1663,7 +1767,6 @@ export default function MiPerfilSocorrista() {
                 </div>
               </div>
 
-              {/* Nota para el administrador */}
               <div className="bg-white rounded-2xl border border-slate-200/80 p-4 sm:p-5">
                 <label className="block text-xs font-bold uppercase tracking-wider text-slate-400 mb-2">
                   Nota opcional para administración
@@ -1677,7 +1780,6 @@ export default function MiPerfilSocorrista() {
                 />
               </div>
 
-              {/* Pie fijo dentro del modal */}
               <div className="sticky bottom-0 -mx-5 -mb-5 px-5 py-3.5 bg-white/95 backdrop-blur-md border-t border-slate-200/80 flex items-center justify-end gap-2.5">
                 <button
                   type="button"

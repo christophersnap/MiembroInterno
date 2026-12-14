@@ -5,7 +5,7 @@ import {
   Building2, KeyRound, CheckCircle2, 
   AlertTriangle, Eye, Mail, Copy,
   Sliders, Database, Search, Pencil, ChevronDown, Plus,
-  Lock, Unlock, IdCard, UserCheck, ArrowLeftRight
+  Lock, Unlock, IdCard, UserCheck, ArrowLeftRight, Award
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { createClient } from '@supabase/supabase-js';
@@ -13,6 +13,7 @@ import { logActivity } from '../lib/logger';
 import { useSettings } from '../contexts/SettingsContext';
 import SolicitudesRegistroTab from '../components/accesos/SolicitudesRegistroTab';
 import CambiosPerfilTab from '../components/accesos/CambiosPerfilTab';
+import PerfilesInsigniasTab from '../components/accesos/PerfilesInsigniasTab';
 import ResetPasswordModal from '../components/accesos/ResetPasswordModal';
 import PermisosIndividualesModal from '../components/accesos/PermisosIndividualesModal';
 import BloqueoLoginDetalleModal, {
@@ -40,11 +41,12 @@ export default function Accesos() {
   const { refreshSettings } = useSettings();
   const [searchParams] = useSearchParams();
   const initialTabParam = searchParams.get('tab');
-  const [activeTab, setActiveTab] = useState<'usuarios' | 'socorristas' | 'cambios_perfil' | 'solicitudes' | 'roles' | 'ajustes'>(() => {
+  const [activeTab, setActiveTab] = useState<'usuarios' | 'socorristas' | 'cambios_perfil' | 'perfiles_insignias' | 'solicitudes' | 'roles' | 'ajustes'>(() => {
     if (
       initialTabParam === 'usuarios' ||
       initialTabParam === 'socorristas' ||
       initialTabParam === 'cambios_perfil' ||
+      initialTabParam === 'perfiles_insignias' ||
       initialTabParam === 'solicitudes' ||
       initialTabParam === 'roles' ||
       initialTabParam === 'ajustes'
@@ -60,6 +62,7 @@ export default function Accesos() {
       tabParam === 'usuarios' ||
       tabParam === 'socorristas' ||
       tabParam === 'cambios_perfil' ||
+      tabParam === 'perfiles_insignias' ||
       tabParam === 'solicitudes' ||
       tabParam === 'roles' ||
       tabParam === 'ajustes'
@@ -2999,6 +3002,19 @@ NOTIFY pgrst, 'reload schema';`;
 
         <button
           type="button"
+          onClick={() => setActiveTab('perfiles_insignias')}
+          className={`px-3.5 py-2 rounded-xl text-xs font-semibold transition-all inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
+            activeTab === 'perfiles_insignias'
+              ? 'bg-white text-slate-900 shadow-xs'
+              : 'text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          <Award className="w-3.5 h-3.5" />
+          <span>Perfiles e Insignias</span>
+        </button>
+
+        <button
+          type="button"
           onClick={() => setActiveTab('solicitudes')}
           className={`px-3.5 py-2 rounded-xl text-xs font-semibold transition-all inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 tabular-nums ${
             activeTab === 'solicitudes'
@@ -3961,6 +3977,11 @@ NOTIFY pgrst, 'reload schema';`;
           onRefresh={fetchData}
           onNotify={notifyStatus}
         />
+      )}
+
+      {/* TAB 3B: PERFILES ENTRE SOCORRISTAS E INSIGNIAS */}
+      {activeTab === 'perfiles_insignias' && (
+        <PerfilesInsigniasTab seccionales={seccionales} onNotify={notifyStatus} />
       )}
 
       {/* TAB 4: SOLICITUDES DE REGISTRO */}

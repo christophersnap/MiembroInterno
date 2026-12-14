@@ -39,6 +39,7 @@ export default function Layout() {
     user,
     userName,
     role,
+    tipoCuenta,
     socorristaId,
     directorSeccionalId,
     userSeccionalId,
@@ -59,6 +60,10 @@ export default function Layout() {
   const [showSoporteModal, setShowSoporteModal] = useState(false);
 
   const isAdmin = role === 'admin' || role === 'superadmin';
+  const isSocorristaMember =
+    (tipoCuenta === 'socorrista' || role === 'socorrista') &&
+    !isAdmin &&
+    !permissions.edit_socorristas;
   const effectiveSeccionalId = directorSeccionalId || userSeccionalId;
   const canViewOnlineUsers = isAdmin || Boolean(permissions.ver_personas_conectadas);
   const canViewSoporte = isAdmin || Boolean(permissions.view_soporte ?? true);
@@ -596,7 +601,7 @@ export default function Layout() {
     { name: 'Archivos', href: '/archivos', icon: FolderDown, show: permissions.view_archivos ?? true, category: 'principal' },
     
     // Operaciones
-    { name: 'Socorristas', href: '/socorristas', icon: Users, show: permissions.view_socorristas, category: 'operaciones' },
+    { name: isSocorristaMember ? 'Mi Seccional' : 'Socorristas', href: '/socorristas', icon: Users, show: permissions.view_socorristas, category: 'operaciones' },
     { name: 'Vehículos', href: '/vehiculos', icon: Truck, show: permissions.view_vehiculos ?? true, category: 'operaciones' },
     { name: 'Cursos', href: '/cursos', icon: BookOpen, show: permissions.view_cursos, category: 'operaciones' },
     { name: 'Méritos y Premios', href: '/meritos', icon: Award, show: Boolean(role === 'admin' || (permissions.view_meritos ?? true)), category: 'operaciones' },

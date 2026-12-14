@@ -163,6 +163,34 @@ export default function Login() {
     setResolvedCarnetLabel('');
   };
 
+  const formatCarnetMask = (rawValue: string): string => {
+    let val = rawValue.toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (!val || val === 'C' || val === 'CV') return '';
+    if (val.startsWith('CVS')) {
+      val = val.substring(3);
+    }
+    // Primeros 4 caracteres: dígitos (0000), siguientes 2: letras/dígitos (AA)
+    const numPart = val.substring(0, 4).replace(/[^0-9]/g, '');
+    const restAfterNum = val.length > 4 ? val.substring(4) : '';
+    const suffixPart = restAfterNum.substring(0, 2).replace(/[^A-Z0-9]/g, '');
+
+    let formatted = 'CVS';
+    if (numPart.length > 0) formatted += '-' + numPart;
+    if (numPart.length === 4 && suffixPart.length > 0) formatted += '-' + suffixPart;
+    return formatted;
+  };
+
+  const handleCarnetInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const nextRaw = e.target.value;
+    if (error) setError(null);
+    // Permitir borrar por completo sin quedar atrapado en "CVS"
+    if (nextRaw.trim() === '' || nextRaw.trim().toUpperCase() === 'CV' || nextRaw.trim().toUpperCase() === 'C') {
+      setCarnetInput('');
+      return;
+    }
+    setCarnetInput(formatCarnetMask(nextRaw));
+  };
+
   const handleContinueStep1 = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -179,16 +207,16 @@ export default function Login() {
       return;
     }
 
-    // Método Carnet
-    const rawCarnet = carnetInput.trim();
-    if (!rawCarnet) {
-      setError('Ingresa tu número de carnet institucional (ej. CVS-0001-24).');
+    // Método Carnet con máscara CVS-0000-AA
+    const rawCarnet = carnetInput.trim().toUpperCase();
+    if (!rawCarnet || !/^CVS-\d{4}-[A-Z0-9]{2}$/.test(rawCarnet)) {
+      setError('Ingresa tu número de carnet completo con formato CVS-0000-AA (ej. CVS-1024-SV).');
       return;
     }
 
     const cleanCarnet = looksLikeCarnet(rawCarnet)
       ? normalizeCarnetInput(rawCarnet)
-      : rawCarnet.toUpperCase().replace(/\s+/g, '');
+      : rawCarnet;
 
     setCheckingStep1(true);
     try {
@@ -578,17 +606,15 @@ export default function Login() {
                       autoComplete="username"
                       autoFocus
                       required
+                      maxLength={11}
                       value={carnetInput}
-                      onChange={(e) => {
-                        setCarnetInput(e.target.value.toUpperCase());
-                        if (error) setError(null);
-                      }}
-                      className="focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-600 block w-full pl-10 pr-3.5 text-sm font-mono uppercase tracking-wide border-slate-300 rounded-xl py-2.5 border outline-none transition-all"
-                      placeholder="CVS-0001-24"
+                      onChange={handleCarnetInputChange}
+                      className="focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-600 block w-full pl-10 pr-3.5 text-sm font-mono uppercase tracking-widest border-slate-300 rounded-xl py-2.5 border outline-none transition-all"
+                      placeholder="CVS-0000-AA"
                     />
                   </div>
                   <p className="mt-1.5 text-[11px] text-slate-500">
-                    Ingresa tu código de carnet vinculado para acceder a tu perfil institucional.
+                    Formato: <span className="font-mono font-semibold text-slate-700">CVS-0000-AA</span> (se formatea automáticamente al escribir).
                   </p>
                 </div>
               )}

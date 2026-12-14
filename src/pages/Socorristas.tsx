@@ -22,6 +22,9 @@ import {
   User,
   MapPin,
   Phone,
+  Award,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { logActivity } from '../lib/logger';
@@ -30,6 +33,18 @@ import { useAuth } from '../contexts/AuthContext';
 import { parseCargosSecundarios } from '../utils/cargosCatalog';
 import { getElSalvadorDateString } from '../utils/dateUtils';
 import SocorristasExcelModal, { ExcelExportPreset } from '../components/socorristas/SocorristasExcelModal';
+import MiSeccionalDirectory from '../components/socorristas/MiSeccionalDirectory';
+import VerificationBadgesList, { BadgeGlyph } from '../components/socorristas/VerificationBadgesList';
+import SocialPeerProfileView from '../components/socorristas/SocialPeerProfileView';
+import {
+  BadgeId,
+  DEFAULT_INSIGNIAS_CATALOG,
+  VerificationBadgeDefinition,
+  VisibleBadgedElement,
+  fetchAllSocorristasInsigniasMap,
+  fetchSocorristaProfileSettings,
+  fetchVisibleBadgedElements,
+} from '../lib/perfilSocialConfig';
 import {
   ConoceSocorristaExtraData,
   extractKycFromSocorrista,
@@ -81,6 +96,7 @@ type ViewMode = 'list' | 'grid';
 export default function Socorristas() {
   const {
     role,
+    tipoCuenta,
     permissions,
     userSeccionalId,
     userSeccionalNombre,
@@ -90,6 +106,12 @@ export default function Socorristas() {
     canAccessSeccionalSocorristas,
     getAllowedSocorristaSeccionalIds,
   } = useAuth();
+
+  const isSocorristaMember =
+    (tipoCuenta === 'socorrista' || role === 'socorrista') &&
+    role !== 'admin' &&
+    role !== 'superadmin' &&
+    !permissions.edit_socorristas;
 
   const [socorristas, setSocorristas] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
@@ -196,6 +218,16 @@ export default function Socorristas() {
   const [showExcelModal, setShowExcelModal] = useState(false);
   const [previewCarnet, setPreviewCarnet] = useState<{ url: string; name: string } | null>(null);
 
+  // Insignias y referentes institucionales visibles en Socorristas
+  const [badgesCatalog, setBadgesCatalog] = useState<VerificationBadgeDefinition[]>(
+    DEFAULT_INSIGNIAS_CATALOG
+  );
+  const [insigniasMap, setInsigniasMap] = useState<Record<number, BadgeId[]>>({});
+  const [badgedReferentes, setBadgedReferentes] = useState<VisibleBadgedElement[]>([]);
+  const [showReferentesPanel, setShowReferentesPanel] = useState(false);
+  const [referentesBadgeFilter, setReferentesBadgeFilter] = useState<'todas' | BadgeId>('todas');
+  const [selectedReferenteId, setSelectedReferenteId] = useState<number | null>(null);
+
   // Paginación y ordenamiento
   const [pageSize, setPageSize] = useState(20);
   const [currentPage, setCurrentPage] = useState(1);
@@ -230,8 +262,38 @@ export default function Socorristas() {
   ]);
 
   useEffect(() => {
+    if (isSocorristaMember) {
+      setLoading(false);
+      return;
+    }
     fetchSocorristas();
-  }, []);
+  }, [isSocorristaMember]);
+
+  useEffect(() => {
+    if (isSocorristaMember) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const [profileSettingsRes, map] = await Promise.all([
+          fetchSocorristaProfileSettings(),
+          fetchAllSocorristasInsigniasMap(),
+        ]);
+        if (cancelled) return;
+        const catalog = profileSettingsRes.settings.insignias_catalog;
+        setBadgesCatalog(catalog);
+        setInsigniasMap(map);
+        const referentes = await fetchVisibleBadgedElements('socorristas', catalog);
+        if (!cancelled) {
+          setBadgedReferentes(referentes);
+        }
+      } catch (err) {
+        console.warn('No se pudieron cargar insignias en Socorristas:', err);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [isSocorristaMember]);
 
   const fetchSocorristas = async (manualRetry = false) => {
     if (manualRetry) setLoading(true);
@@ -716,6 +778,19 @@ export default function Socorristas() {
       paginatedData.some((p) => canAccessSeccionalSocorristas(p.seccional_id, 'edit'))
   );
 
+  if (isSocorristaMember) {
+    return <MiSeccionalDirectory />;
+  }
+
+  if (selectedReferenteId !== null) {
+    return (
+      <SocialPeerProfileView
+        targetSocorristaId={selectedReferenteId}
+        onBack={() => setSelectedReferenteId(null)}
+      />
+    );
+  }
+
   if (loading) {
     return (
       <div className="flex flex-col items-center justify-center h-64">
@@ -959,6 +1034,206 @@ export default function Socorristas() {
           </button>
         </div>
       )}
+
+      {/* Referentes Institucionales con Insignia (acordeón no invasivo, cerrado por defecto) */}
+      {badgedReferentes.length > 0 && (() => {
+        const activeBadgesInList = badgesCatalog.filter(
+          (b) =>
+            b.enabled &&
+            b.visible_otros_usuarios &&
+            b.mostrar_en_socorristas &&
+            badgedReferentes.some((el) => el.insignia_ids.includes(b.id))
+        );
+        const filteredReferentes =
+          referentesBadgeFilter === 'todas'
+            ? badgedReferentes
+            : badgedReferentes.filter((el) => el.insignia_ids.includes(referentesBadgeFilter));
+
+        return (
+          <div className="bg-white border border-slate-200/80 rounded-2xl overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setShowReferentesPanel((prev) => !prev)}
+              aria-expanded={showReferentesPanel}
+              className="w-full px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-slate-50/80 transition-colors cursor-pointer"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="flex items-center gap-1 shrink-0">
+                  {activeBadgesInList.length > 0 ? (
+                    activeBadgesInList.slice(0, 5).map((b) => (
+                      <span
+                        key={b.id}
+                        title={`${b.nombre}: ${b.tooltip}`}
+                        className="inline-flex items-center justify-center"
+                      >
+                        <BadgeGlyph icono={b.icono} color={b.color} estilo={b.estilo} className="w-4 h-4" />
+                      </span>
+                    ))
+                  ) : (
+                    <Award className="w-4 h-4 text-emerald-600" />
+                  )}
+                </div>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="text-sm font-semibold text-slate-900">
+                      Referentes Institucionales con Insignia
+                    </span>
+                    <span className="text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200/80 rounded-md px-1.5 py-0.5 tabular-nums">
+                      {badgedReferentes.length}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-500 truncate">
+                    Personal destacado habilitado para consulta institucional según su insignia
+                  </p>
+                </div>
+              </div>
+
+              <span className="inline-flex items-center gap-1 text-xs font-semibold text-slate-600 shrink-0">
+                <span className="hidden sm:inline">
+                  {showReferentesPanel ? 'Ocultar' : 'Ver referentes'}
+                </span>
+                {showReferentesPanel ? (
+                  <ChevronUp className="w-4 h-4 text-slate-500" />
+                ) : (
+                  <ChevronDown className="w-4 h-4 text-slate-500" />
+                )}
+              </span>
+            </button>
+
+            {showReferentesPanel && (
+              <div className="border-t border-slate-100 px-4 py-3.5 bg-slate-50/40 space-y-3">
+                {activeBadgesInList.length > 1 && (
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={() => setReferentesBadgeFilter('todas')}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
+                        referentesBadgeFilter === 'todas'
+                          ? 'bg-slate-900 text-white border-slate-900'
+                          : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                      }`}
+                    >
+                      <span>Todas</span>
+                      <span className="tabular-nums opacity-80">({badgedReferentes.length})</span>
+                    </button>
+                    {activeBadgesInList.map((badge) => {
+                      const count = badgedReferentes.filter((el) =>
+                        el.insignia_ids.includes(badge.id)
+                      ).length;
+                      const active = referentesBadgeFilter === badge.id;
+                      return (
+                        <button
+                          key={badge.id}
+                          type="button"
+                          onClick={() => setReferentesBadgeFilter(badge.id)}
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
+                            active
+                              ? 'bg-slate-900 text-white border-slate-900'
+                              : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                          }`}
+                        >
+                          <BadgeGlyph
+                            icono={badge.icono}
+                            color={badge.color}
+                            estilo={badge.estilo}
+                            className="w-3.5 h-3.5"
+                          />
+                          <span>{badge.nombre}</span>
+                          <span className="tabular-nums opacity-75">({count})</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                  {filteredReferentes.map((el) => {
+                    const v = el.visibilidad_insignia;
+                    const fullName = [el.primer_nombre, el.primer_apellido]
+                      .filter(Boolean)
+                      .join(' ')
+                      .trim() || 'Elemento';
+                    const initials =
+                      ((el.primer_nombre?.[0] || '') + (el.primer_apellido?.[0] || '')).toUpperCase() ||
+                      'CV';
+                    const canOpenFullProfile = canAccessSeccionalSocorristas(el.seccional_id, 'view');
+
+                    const cardInner = (
+                      <div className="flex items-center gap-3 p-3 rounded-xl bg-white border border-slate-200/80 hover:border-emerald-300 hover:shadow-xs transition-all text-left w-full">
+                        <div className="w-10 h-10 rounded-full overflow-hidden shrink-0 bg-emerald-50 text-emerald-700 border border-emerald-100 flex items-center justify-center font-bold text-xs">
+                          {v.foto_perfil && el.foto_url ? (
+                            <img
+                              src={el.foto_url}
+                              alt={fullName}
+                              className="w-full h-full object-cover"
+                            />
+                          ) : (
+                            <span>{initials}</span>
+                          )}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="text-sm font-semibold text-slate-900 truncate">
+                              {fullName}
+                            </span>
+                            {v.insignias && (
+                              <VerificationBadgesList
+                                assignedIds={el.insignia_ids}
+                                catalog={badgesCatalog}
+                                size="sm"
+                              />
+                            )}
+                          </div>
+                          <div className="mt-0.5 flex items-center gap-1.5 text-xs text-slate-500 flex-wrap">
+                            {v.carnet_numero && el.carnet && (
+                              <span className="font-mono font-semibold text-slate-700 tabular-nums">
+                                {el.carnet}
+                              </span>
+                            )}
+                            {v.seccional && el.seccional_nombre && (
+                              <>
+                                {v.carnet_numero && el.carnet && <span aria-hidden="true">·</span>}
+                                <span className="truncate">{el.seccional_nombre}</span>
+                              </>
+                            )}
+                          </div>
+                          {v.cargo_institucional && el.cargo_institucional && (
+                            <p className="text-[11px] text-slate-500 truncate mt-0.5">
+                              {el.cargo_institucional}
+                            </p>
+                          )}
+                          {v.telefono && el.telefono && (
+                            <p className="text-[11px] text-slate-600 tabular-nums mt-0.5 flex items-center gap-1">
+                              <Phone className="w-3 h-3 text-slate-400 shrink-0" />
+                              <span>{el.telefono}</span>
+                            </p>
+                          )}
+                        </div>
+                        <Eye className="w-4 h-4 text-slate-400 shrink-0" />
+                      </div>
+                    );
+
+                    return canOpenFullProfile ? (
+                      <Link key={el.id} to={`/socorristas/${el.id}`} className="block">
+                        {cardInner}
+                      </Link>
+                    ) : (
+                      <button
+                        key={el.id}
+                        type="button"
+                        onClick={() => setSelectedReferenteId(el.id)}
+                        className="block w-full cursor-pointer"
+                      >
+                        {cardInner}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {/* Contenedor Principal (Full-Width) */}
       <div className="bg-white border border-slate-200/80 rounded-2xl p-3.5 sm:p-5 space-y-4">
@@ -1304,13 +1579,20 @@ export default function Socorristas() {
                         </div>
 
                         <div className="min-w-0 flex-1">
-                          <h3
-                            className={`text-sm font-bold leading-snug truncate ${
-                              isInactive ? 'text-slate-500' : 'text-slate-900'
-                            }`}
-                          >
-                            {person.primer_nombre} {person.primer_apellido}
-                          </h3>
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <h3
+                              className={`text-sm font-bold leading-snug truncate ${
+                                isInactive ? 'text-slate-500' : 'text-slate-900'
+                              }`}
+                            >
+                              {person.primer_nombre} {person.primer_apellido}
+                            </h3>
+                            <VerificationBadgesList
+                              assignedIds={insigniasMap[Number(person.id)] || []}
+                              catalog={badgesCatalog}
+                              size="sm"
+                            />
+                          </div>
                           <div className="flex items-center gap-1.5 text-xs text-slate-500 mt-0.5 flex-wrap">
                             <span
                               className={`font-mono font-semibold tabular-nums ${
@@ -1587,7 +1869,7 @@ export default function Socorristas() {
                     </div>
 
                     <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex items-center gap-1.5 min-w-0">
                         <p
                           className={`text-sm font-bold leading-tight truncate ${
                             isInactive ? 'text-slate-500' : 'text-slate-900'
@@ -1595,6 +1877,11 @@ export default function Socorristas() {
                         >
                           {person.primer_nombre} {person.primer_apellido}
                         </p>
+                        <VerificationBadgesList
+                          assignedIds={insigniasMap[Number(person.id)] || []}
+                          catalog={badgesCatalog}
+                          size="sm"
+                        />
                       </div>
 
                       <div className="mt-0.5 flex items-center gap-1.5 text-xs text-slate-500 flex-wrap">
@@ -1889,6 +2176,11 @@ export default function Socorristas() {
                                   <span>
                                     {person.primer_nombre} {person.primer_apellido}
                                   </span>
+                                  <VerificationBadgesList
+                                    assignedIds={insigniasMap[Number(person.id)] || []}
+                                    catalog={badgesCatalog}
+                                    size="sm"
+                                  />
                                   {person.carnet_generado_url && (
                                     <span
                                       title="Carnet digital generado"
