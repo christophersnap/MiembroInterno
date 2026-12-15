@@ -99,6 +99,7 @@ ${config.correoFooterTexto}`;
           codigoSolicitud: solicitud.folio,
           seccionalNombre: solicitud.seccional_nombre,
           director: solicitud.director_nombre,
+          subdirector: solicitud.subdirector_nombre || undefined,
           solicitante: solicitud.nombre_solicitante,
           telefonoSolicitante: solicitud.telefono_solicitante,
           correoSolicitante: solicitud.correo_electronico,

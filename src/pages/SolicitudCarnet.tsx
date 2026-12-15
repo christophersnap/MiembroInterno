@@ -100,28 +100,54 @@ export default function SolicitudCarnet() {
     setSocorrista(null);
 
     try {
-      const { data, error } = await supabase
-        .from('socorristas')
-        .select(`
-          id,
-          carnet,
-          dui,
-          primer_nombre,
-          segundo_nombre,
-          primer_apellido,
-          segundo_apellido,
-          estado,
-          cargo_institucional,
-          foto_url,
-          seccional_id,
-          seccionales (id, nombre)
-        `)
-        .eq('carnet', carnet)
-        .single();
+      const cleanCarnet = carnet.trim().toUpperCase();
+      const baseCols = `
+        id,
+        carnet,
+        dui,
+        primer_nombre,
+        segundo_nombre,
+        primer_apellido,
+        segundo_apellido,
+        estado,
+        cargo_institucional,
+        foto_url,
+        seccional_id
+      `;
 
-      if (error || !data) {
+      let socRow: any = null;
+      const exactRes = await supabase
+        .from('socorristas')
+        .select(baseCols)
+        .eq('carnet', cleanCarnet)
+        .maybeSingle();
+
+      if (!exactRes.error && exactRes.data) {
+        socRow = exactRes.data;
+      } else {
+        const ilikeRes = await supabase
+          .from('socorristas')
+          .select(baseCols)
+          .ilike('carnet', cleanCarnet)
+          .limit(1);
+        if (!ilikeRes.error && ilikeRes.data && ilikeRes.data.length > 0) {
+          socRow = ilikeRes.data[0];
+        }
+      }
+
+      let data: any = socRow;
+      if (data && data.seccional_id) {
+        const { data: secRow } = await supabase
+          .from('seccionales')
+          .select('id, nombre')
+          .eq('id', data.seccional_id)
+          .maybeSingle();
+        data = { ...data, seccionales: secRow || null };
+      }
+
+      if (!data) {
         setSearchError("Socorrista no registrado en el sistema.");
-      } else if (data.estado !== 'Activo') {
+      } else if (String(data.estado || '').trim().toLowerCase() !== 'activo') {
         setSearchError("Socorrista inactivo. Debe solicitar a su director el cambio de estado a Activo.");
       } else {
         const reqMap = await fetchLatestCarnetRequestsMap([data.id]);

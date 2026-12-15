@@ -4,7 +4,7 @@
  */
 
 import React, { Suspense } from 'react';
-import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
+import { BrowserRouter as Router, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import Layout from './components/Layout';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { SettingsProvider } from './contexts/SettingsContext';
@@ -45,7 +45,8 @@ const PublicSolicitudPdf = React.lazy(() => import('./pages/PublicSolicitudPdf')
 const Soporte = React.lazy(() => import('./pages/Soporte'));
 
 const ProtectedRoute = ({ children, requiredPermission, anyPermission }: { children: React.ReactNode, requiredPermission?: string, anyPermission?: string[] }) => {
-  const { user, permissions, requiresPasswordReset, loading } = useAuth();
+  const { user, permissions, requiresPasswordReset, isSocorristaInactivo, loading } = useAuth();
+  const location = useLocation();
 
   if (loading) {
     return <div className="flex items-center justify-center h-screen"><div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary"></div></div>;
@@ -57,6 +58,11 @@ const ProtectedRoute = ({ children, requiredPermission, anyPermission }: { child
 
   if (requiresPasswordReset) {
     return <ForcePasswordReset />;
+  }
+
+  // Elemento con cuenta pero en estado Inactivo: bloquear navegación y dirigir directo a su perfil
+  if (isSocorristaInactivo && location.pathname !== '/mi-perfil') {
+    return <Navigate to="/mi-perfil" replace />;
   }
 
   if (requiredPermission && !permissions[requiredPermission]) {
@@ -71,9 +77,12 @@ const ProtectedRoute = ({ children, requiredPermission, anyPermission }: { child
 };
 
 const HomeIndexRoute = () => {
-  const { permissions, socorristaId, tipoCuenta, role, loading } = useAuth();
+  const { permissions, socorristaId, tipoCuenta, role, isSocorristaInactivo, loading } = useAuth();
   if (loading) {
     return <div className="flex items-center justify-center h-screen"><div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary"></div></div>;
+  }
+  if (isSocorristaInactivo) {
+    return <Navigate to="/mi-perfil" replace />;
   }
   const isSocorristaOnly = (tipoCuenta === 'socorrista' || role === 'socorrista') && Boolean(socorristaId) && !permissions.view_dashboard;
   if (isSocorristaOnly) {

@@ -37,6 +37,7 @@ import {
   validateSocorristaNameForCarnet,
 } from '../utils/solicitudesCarnet';
 import { getElSalvadorDateTime, getElSalvadorIsoTimestamp } from '../utils/dateUtils';
+import { fetchSeccionalesSafe } from '../utils/seccionales';
 
 interface StagedPhoto {
   file: File;
@@ -165,7 +166,10 @@ export default function SolicitudCarnetLote() {
     setLoading(true);
     setErrorMsg(null);
     try {
-      const { data: secData } = await supabase.from('seccionales').select('id, nombre').order('nombre');
+      const { data: secData } = await fetchSeccionalesSafe<{ id: number; nombre: string }>({
+        columns: 'id, nombre, oculta',
+        fallbackColumns: 'id, nombre',
+      });
       const allSecs = secData || [];
 
       if (accessScopeInfo.mode === 'all') {
@@ -176,6 +180,11 @@ export default function SolicitudCarnetLote() {
       } else {
         setSeccionalesList([]);
       }
+
+      const secById: Record<number, { id: number; nombre: string }> = {};
+      allSecs.forEach((sec: any) => {
+        if (sec?.id != null) secById[Number(sec.id)] = sec;
+      });
 
       let query = supabase
         .from('socorristas')
@@ -190,8 +199,7 @@ export default function SolicitudCarnetLote() {
           estado,
           cargo_institucional,
           foto_url,
-          seccional_id,
-          seccionales (id, nombre)
+          seccional_id
         `)
         .eq('estado', 'Activo')
         .order('primer_apellido', { ascending: true });
@@ -218,10 +226,11 @@ export default function SolicitudCarnetLote() {
       if (socErr) throw socErr;
 
       const mapped = (socData || []).map((s: any) => {
-        const secObj = Array.isArray(s.seccionales) ? s.seccionales[0] : s.seccionales;
+        const secObj = s.seccional_id != null ? secById[Number(s.seccional_id)] : null;
         const nameValidation = validateSocorristaNameForCarnet(s);
         return {
           ...s,
+          seccionales: secObj || null,
           seccional_nombre: secObj?.nombre || 'N/A',
           nombre_completo: `${s.primer_nombre || ''} ${s.segundo_nombre || ''} ${s.primer_apellido || ''} ${s.segundo_apellido || ''}`
             .replace(/\s+/g, ' ')

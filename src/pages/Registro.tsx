@@ -63,6 +63,11 @@ export default function Registro() {
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [inactiveNotice, setInactiveNotice] = useState<{
+    estado: string;
+    seccional?: string;
+    message: string;
+  } | null>(null);
   const [registroExitoso, setRegistroExitoso] = useState(false);
 
   const soloTexto = (val: string) =>
@@ -71,6 +76,7 @@ export default function Registro() {
   const handleCarnetChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     setCarnet(normalizeCarnetInput(e.target.value));
     setError(null);
+    setInactiveNotice(null);
     setDuiRequiredHint(false);
   };
 
@@ -92,6 +98,7 @@ export default function Registro() {
   const handleVerifyCarnet = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setInactiveNotice(null);
     setDuiRequiredHint(false);
 
     const cleanCarnet = normalizeCarnetInput(carnet);
@@ -127,10 +134,32 @@ export default function Registro() {
       }
 
       if (!data?.ok) {
+        if (data?.code === 'ELEMENTO_INACTIVO') {
+          const estadoActual = String(data?.estado_socorrista || 'Inactivo').trim();
+          setInactiveNotice({
+            estado: estadoActual,
+            seccional: data?.seccional_nombre ? String(data.seccional_nombre) : undefined,
+            message:
+              data?.error ||
+              'Tu expediente se encuentra en estado Inactivo. Solicita a tu Director cambiar el estado del elemento a miembro Activo para poder registrar tu cuenta y acceder al sistema.',
+          });
+          return;
+        }
         if (data?.code === 'DUI_REQUERIDO') {
           setDuiRequiredHint(true);
         }
         setError(data?.error || 'No se pudo validar tu número de carnet.');
+        return;
+      }
+
+      // Validación defensiva adicional en cliente si el expediente no está en estado Activo
+      const estadoSocorrista = String(data.estado_socorrista || 'Activo').trim();
+      if (estadoSocorrista.toLowerCase() !== 'activo') {
+        setInactiveNotice({
+          estado: estadoSocorrista || 'Inactivo',
+          seccional: data.seccional_nombre ? String(data.seccional_nombre) : undefined,
+          message: `Tu expediente se encuentra en estado ${estadoSocorrista || 'Inactivo'}. Solicita a tu Director cambiar el estado del elemento a miembro Activo para poder registrar tu cuenta y acceder al sistema.`,
+        });
         return;
       }
 
@@ -141,7 +170,7 @@ export default function Registro() {
         seccional_id: data.seccional_id ? Number(data.seccional_id) : null,
         seccional_nombre: String(data.seccional_nombre || 'Cruz Verde Salvadoreña'),
         tiene_dui: Boolean(data.tiene_dui),
-        estado_socorrista: String(data.estado_socorrista || 'Activo'),
+        estado_socorrista: estadoSocorrista,
       });
       setCarnet(String(data.carnet || cleanCarnet));
       setStep(2);
@@ -190,6 +219,16 @@ export default function Registro() {
     if (!verifiedInfo) {
       setStep(1);
       setError('Primero debes verificar tu número de carnet.');
+      return;
+    }
+    if (String(verifiedInfo.estado_socorrista || 'Activo').trim().toLowerCase() !== 'activo') {
+      setStep(1);
+      setInactiveNotice({
+        estado: verifiedInfo.estado_socorrista || 'Inactivo',
+        seccional: verifiedInfo.seccional_nombre,
+        message:
+          'Solicita a tu Director cambiar el estado del elemento a miembro Activo para poder registrar tu cuenta y acceder al sistema.',
+      });
       return;
     }
 
@@ -511,6 +550,34 @@ export default function Registro() {
 
       <div className="mt-6 sm:mx-auto sm:w-full sm:max-w-xl">
         <div className="bg-white py-7 px-6 sm:px-9 rounded-2xl border border-slate-200/90 shadow-xs">
+          {inactiveNotice && (
+            <div className="mb-5 rounded-2xl bg-amber-50 border border-amber-300/90 p-4 space-y-2 shadow-2xs">
+              <div className="flex items-start gap-3">
+                <div className="w-9 h-9 rounded-xl bg-amber-100 border border-amber-200 text-amber-700 flex items-center justify-center shrink-0">
+                  <AlertCircle className="w-5 h-5" />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="text-sm font-bold text-amber-950">
+                      Registro bloqueado por estado del elemento
+                    </p>
+                    <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-200/80 text-amber-950">
+                      Estado: {inactiveNotice.estado}
+                    </span>
+                  </div>
+                  <p className="mt-1.5 text-xs sm:text-sm font-medium text-amber-900 leading-relaxed">
+                    {inactiveNotice.message}
+                  </p>
+                  {inactiveNotice.seccional && (
+                    <p className="mt-1.5 text-xs text-amber-800/90">
+                      Seccional registrada: <strong>{inactiveNotice.seccional}</strong>
+                    </p>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
           {error && (
             <div className="mb-5 rounded-xl bg-rose-50 border border-rose-200 p-3.5 flex items-start gap-2.5">
               <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />

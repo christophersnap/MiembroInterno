@@ -32,6 +32,7 @@ import { useAuth } from '../../contexts/AuthContext';
 import { logActivity } from '../../lib/logger';
 import SmartStorageImage from '../common/SmartStorageImage';
 import PaginationBar from '../common/PaginationBar';
+import { fetchSeccionalesSafe } from '../../utils/seccionales';
 import CarnetPhotoCaptureModal, { CarnetPhotoReadyMeta } from '../common/CarnetPhotoCaptureModal';
 import CorregirSolicitudCarnetModal from './CorregirSolicitudCarnetModal';
 import {
@@ -247,7 +248,10 @@ export default function SolicitudesCarnetTab() {
     setLoading(true);
     setFeedbackError(null);
     try {
-      const { data: secData } = await supabase.from('seccionales').select('id, nombre').order('nombre');
+      const { data: secData } = await fetchSeccionalesSafe<{ id: number; nombre: string }>({
+        columns: 'id, nombre, oculta',
+        fallbackColumns: 'id, nombre',
+      });
       const secList = secData || [];
       setSeccionales(secList);
       const secNameById = new Map<number, string>();

@@ -10,11 +10,13 @@ import { useSettings } from '../../contexts/SettingsContext';
 import { getApiUrl } from '../../lib/api';
 import ModalDisenadorCorreos from './ModalDisenadorCorreos';
 import { formatFechaSV } from '../../utils/dateUtils';
+import { fetchSeccionalesSafe, formatDirectorSeccional } from '../../utils/seccionales';
 
 interface SeccionalInfo {
   id: number;
   nombre: string;
   director?: string;
+  director_carnet?: string;
   correo?: string;
 }
 
@@ -42,9 +44,9 @@ export default function ConfiguracionCorreos() {
     remitente: 'sistema@cruzverdesv.org',
     cc: 'presidencia@cruzverdesv.org',
     telefono: '2284-5792',
-    asunto: 'Solicitud de Compra/Mantenimiento - [DIRECTOR] - Seccional [SECCIONAL] - [FECHA]',
+    asunto: 'Solicitud de Mantenimiento - [DIRECTOR] - Seccional [SECCIONAL] - [FECHA]',
     enviarCopiaSeccional: true,
-    titulo: '¡Confirmamos de recibido tu solicitud de Compra y Mantenimiento!',
+    titulo: '¡Confirmamos de recibido tu solicitud de Mantenimiento!',
     subtitulo: 'Tu solicitud ha ingresado a la bandeja del Departamento Administrativo para su revisión',
     footer: 'Cualquier duda o consulta puedes enviar un correo a administracion@cruzverdesv.org o comunicarte al 2284-5792'
   });
@@ -71,11 +73,11 @@ export default function ConfiguracionCorreos() {
   const loadAll = async () => {
     setLoading(true);
     try {
-      // 1. Cargar Seccionales
-      const { data: secData } = await supabase
-        .from('seccionales')
-        .select('id, nombre, director, correo')
-        .order('nombre');
+      // 1. Cargar Seccionales visibles con director y carnet
+      const { data: secData } = await fetchSeccionalesSafe<any>({
+        columns: 'id, nombre, director, director_carnet, correo, oculta',
+        fallbackColumns: 'id, nombre, director, correo',
+      });
 
       if (secData && secData.length > 0) {
         setSeccionales(secData);
@@ -237,12 +239,12 @@ export default function ConfiguracionCorreos() {
 
       await refreshSettings();
       await logActivity(
-        `Actualizó plantilla de correo para ${activeFormTab === 'compra' ? 'Solicitudes de Compra' : 'Solicitudes de Combustible'}`,
+        `Actualizó plantilla de correo para ${activeFormTab === 'compra' ? 'Solicitudes de Mantenimiento' : 'Solicitudes de Combustible'}`,
         'Configuración',
         `correo_${activeFormTab}`
       );
 
-      setSaveSuccessMsg(`¡Plantilla de correo para ${activeFormTab === 'compra' ? 'Solicitudes de Compra' : 'Solicitudes de Combustible'} guardada exitosamente!`);
+      setSaveSuccessMsg(`¡Plantilla de correo para ${activeFormTab === 'compra' ? 'Solicitudes de Mantenimiento' : 'Solicitudes de Combustible'} guardada exitosamente!`);
       setTimeout(() => setSaveSuccessMsg(null), 4000);
 
     } catch (err: any) {
@@ -265,7 +267,7 @@ export default function ConfiguracionCorreos() {
   // Parsear asunto para la previsualización
   const currentConfig = activeFormTab === 'compra' ? configCompra : configCombustible;
   const currentSecNombre = selectedSeccional?.nombre || 'Santa Anita';
-  const currentDirectorNombre = selectedSeccional?.director || 'Lic. Roberto Gómez';
+  const currentDirectorNombre = formatDirectorSeccional(selectedSeccional, 'Lic. Roberto Gómez');
   const currentSecEmail = getSeccionalEmail(selectedSeccional);
 
   const previewSubject = currentConfig.asunto
@@ -334,7 +336,7 @@ ${currentConfig.footer}
             <span className="text-xs font-mono font-normal opacity-85">&lt;{remitenteGlobal}&gt;</span>
           </h2>
           <p className="text-xs text-emerald-100/90 max-w-2xl leading-relaxed">
-            Todos los correos de <strong>Notificaciones de Acceso</strong>, <strong>Solicitudes de Compra</strong> y <strong>Solicitudes de Combustible</strong> se emiten desde este remitente con leyenda de <em>No Responder</em> para que la gente no responda a una casilla desatendida.
+            Todos los correos de <strong>Notificaciones de Acceso</strong>, <strong>Solicitudes de Mantenimiento</strong> y <strong>Solicitudes de Combustible</strong> se emiten desde este remitente con leyenda de <em>No Responder</em> para que la gente no responda a una casilla desatendida.
           </p>
         </div>
 
@@ -375,7 +377,7 @@ ${currentConfig.footer}
               }`}
             >
               <ShoppingCart className="w-4 h-4" />
-              <span>Solicitud de Compra</span>
+              <span>Solicitud de Mantenimiento</span>
             </button>
 
             <button
@@ -435,7 +437,7 @@ ${currentConfig.footer}
                   ) : (
                     <Fuel className="w-4 h-4 mr-2 text-emerald-600" />
                   )}
-                  Plantilla: {activeFormTab === 'compra' ? 'Solicitud de Compra / Mantenimiento' : 'Solicitud de Combustible'}
+                  Plantilla: {activeFormTab === 'compra' ? 'Solicitud de Mantenimiento' : 'Solicitud de Combustible'}
                 </h3>
                 <span className="text-2xs text-gray-500">
                   Modifique las direcciones de destino, el asunto y el cuerpo del correo
@@ -444,7 +446,7 @@ ${currentConfig.footer}
               <span className={`text-2xs px-2.5 py-1 rounded-full font-bold ${
                 activeFormTab === 'compra' ? 'bg-blue-100 text-blue-800' : 'bg-emerald-100 text-emerald-800'
               }`}>
-                {activeFormTab === 'compra' ? 'Compras & Mantenimiento' : 'Dotación Combustible'}
+                {activeFormTab === 'compra' ? 'Solicitud de Mantenimiento' : 'Dotación Combustible'}
               </span>
             </div>
 
@@ -776,7 +778,7 @@ ${currentConfig.footer}
                         <mark className="bg-yellow-200 text-gray-900 px-1 py-0.5 rounded">solicitud</mark>
                         <br />
                         de{' '}
-                        <mark className="bg-yellow-200 text-gray-900 px-1 py-0.5 rounded">Compra y Mantenimiento</mark>!
+                        <mark className="bg-yellow-200 text-gray-900 px-1 py-0.5 rounded">Mantenimiento</mark>!
                       </>
                     ) : (
                       <>

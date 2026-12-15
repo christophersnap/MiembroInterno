@@ -7,9 +7,18 @@ import {
   ACTIVIDADES_COMBUSTIBLE_OPTIONS,
 } from '../../types/combustible';
 import { getElSalvadorDateString } from '../../utils/dateUtils';
+import { formatDirectorSeccional, formatSubdirectorSeccional } from '../../utils/seccionales';
 
 interface CombustibleFormProps {
-  seccionales: { id: number; nombre: string; director?: string; correo?: string }[];
+  seccionales: {
+    id: number;
+    nombre: string;
+    director?: string;
+    director_carnet?: string;
+    subdirector?: string;
+    subdirector_carnet?: string;
+    correo?: string;
+  }[];
   isAdmin: boolean;
   canSelectAnySeccional?: boolean;
   userSeccionalId?: number | null;
@@ -93,15 +102,18 @@ export default function CombustibleForm({
 
   const getDirectorDisplay = () => {
     if (selectedSec) {
-      if (selectedSec.director && selectedSec.director !== 'N/A') {
-        return `(${selectedSec.nombre.toUpperCase()}) - ${selectedSec.director}`;
-      }
-      return `(${selectedSec.nombre.toUpperCase()}) - ${defaultDirector || 'Director Asignado'}`;
+      const directorWithCarnet = formatDirectorSeccional(selectedSec, defaultDirector || 'Director Asignado');
+      return `(${selectedSec.nombre.toUpperCase()}) - ${directorWithCarnet}`;
     }
     if (userSeccionalNombre) {
       return `(${userSeccionalNombre.toUpperCase()}) - ${defaultDirector || 'Director Asignado'}`;
     }
     return '';
+  };
+
+  const getSubdirectorDisplay = () => {
+    if (!selectedSec) return '';
+    return formatSubdirectorSeccional(selectedSec);
   };
 
   const getCorreoSeccional = () => {
@@ -192,10 +204,14 @@ export default function CombustibleForm({
         ? `Otros: ${actividadOtra.trim()}`
         : actividadSeleccionada;
 
+    const subdirectorDisplay = getSubdirectorDisplay();
     const payload: Omit<SolicitudCombustible, 'id' | 'folio' | 'estado' | 'created_at'> = {
       seccional_id: resolvedId,
       seccional_nombre: resolvedNombre,
       director_nombre: getDirectorDisplay(),
+      ...(selectedSec?.director_carnet ? { director_carnet: selectedSec.director_carnet } : {}),
+      ...(subdirectorDisplay ? { subdirector_nombre: subdirectorDisplay } : {}),
+      ...(selectedSec?.subdirector_carnet ? { subdirector_carnet: selectedSec.subdirector_carnet } : {}),
       correo_electronico: getCorreoSeccional(),
       actividad: actividadFinal,
       entrego_liquidacion_anterior: entregoLiquidacion === 'Si',
@@ -336,7 +352,15 @@ export default function CombustibleForm({
               placeholder="Seleccione una seccional para cargar automáticamente el Director..."
               className="w-full px-4 py-2.5 bg-gray-50 border border-gray-200 rounded-lg text-sm text-gray-700 font-medium cursor-not-allowed outline-none select-none"
             />
-            <p className="text-2xs text-gray-500 mt-1">Asignado de forma automática según la seccional seleccionada.</p>
+            <p className="text-2xs text-gray-500 mt-1">Asignado de forma automática con nombre completo y carnet según la seccional seleccionada.</p>
+            {getSubdirectorDisplay() && (
+              <div className="mt-2 px-3.5 py-2 bg-gray-50 border border-gray-200 rounded-lg text-xs text-gray-700 flex items-center justify-between gap-2">
+                <span>
+                  <strong className="text-gray-800">Subdirector(a):</strong> {getSubdirectorDisplay()}
+                </span>
+                <span className="text-[10px] font-semibold text-gray-500 shrink-0">Automático</span>
+              </div>
+            )}
           </div>
 
           {/* Campo 3: Correo Electronico de la Seccional - Solo Lectura */}

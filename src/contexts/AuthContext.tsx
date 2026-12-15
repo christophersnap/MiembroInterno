@@ -69,6 +69,8 @@ interface AuthContextType {
   tipoCuenta: 'sistema' | 'socorrista';
   socorristaId: number | null;
   socorristaCarnet: string | null;
+  socorristaEstado: string | null;
+  isSocorristaInactivo: boolean;
   permissions: Record<string, boolean>;
   customPermissions: Record<string, any>;
   moduleScopes: Record<ScopedModuleKey, ModuleScope>;
@@ -104,6 +106,8 @@ const AuthContext = createContext<AuthContextType>({
   tipoCuenta: 'sistema',
   socorristaId: null,
   socorristaCarnet: null,
+  socorristaEstado: null,
+  isSocorristaInactivo: false,
   permissions: {},
   customPermissions: {},
   moduleScopes: DEFAULT_MODULE_SCOPES,
@@ -141,6 +145,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [tipoCuenta, setTipoCuenta] = useState<'sistema' | 'socorrista'>('sistema');
   const [socorristaId, setSocorristaId] = useState<number | null>(null);
   const [socorristaCarnet, setSocorristaCarnet] = useState<string | null>(null);
+  const [socorristaEstado, setSocorristaEstado] = useState<string | null>(null);
   const [permissions, setPermissions] = useState<Record<string, boolean>>({});
   const [customPermissions, setCustomPermissions] = useState<Record<string, any>>({});
   const [moduleScopes, setModuleScopes] = useState<Record<ScopedModuleKey, ModuleScope>>(DEFAULT_MODULE_SCOPES);
@@ -222,6 +227,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setTipoCuenta('sistema');
         setSocorristaId(null);
         setSocorristaCarnet(null);
+        setSocorristaEstado(null);
         setPermissions({});
         setCustomPermissions({});
         setModuleScopes(DEFAULT_MODULE_SCOPES);
@@ -259,7 +265,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           can_upload_files,
           custom_permissions,
           requires_password_reset,
-          socorristas (primer_nombre, primer_apellido, carnet, seccional_id)
+          socorristas (primer_nombre, primer_apellido, carnet, seccional_id, estado)
         `)
         .eq('id', userId)
         .single();
@@ -275,7 +281,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             can_upload_files,
             custom_permissions,
             requires_password_reset,
-            socorristas (primer_nombre, primer_apellido, carnet, seccional_id)
+            socorristas (primer_nombre, primer_apellido, carnet, seccional_id, estado)
           `)
           .eq('id', userId)
           .single();
@@ -288,7 +294,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               socorrista_id,
               can_upload_files,
               requires_password_reset,
-              socorristas (primer_nombre, primer_apellido, carnet, seccional_id)
+              socorristas (primer_nombre, primer_apellido, carnet, seccional_id, estado)
             `)
             .eq('id', userId)
             .single();
@@ -362,9 +368,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setRequiresPasswordReset(!!roleData.requires_password_reset);
 
         const roleDisplayName = String(roleData.nombre_usuario || roleData.nombre_completo || '').trim();
+        let resolvedSocEstado: string | null = null;
         if (roleData.socorristas) {
           const socorrista = roleData.socorristas as any;
           setSocorristaCarnet(socorrista.carnet || null);
+          resolvedSocEstado = socorrista.estado ? String(socorrista.estado) : null;
           setUserName(roleDisplayName || `${socorrista.primer_nombre} ${socorrista.primer_apellido}`);
           if (socorrista.seccional_id) {
             detectedSeccionalId = socorrista.seccional_id;
@@ -373,10 +381,26 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           setSocorristaCarnet(null);
           setUserName(roleDisplayName || metaDisplayName || user?.email || 'Usuario');
         }
+
+        // Respaldo: si tiene socorrista_id pero no vino estado en el join, consultarlo directamente
+        if (!resolvedSocEstado && roleData.socorrista_id) {
+          try {
+            const { data: socStateRow } = await supabase
+              .from('socorristas')
+              .select('estado')
+              .eq('id', roleData.socorrista_id)
+              .maybeSingle();
+            if (socStateRow?.estado) {
+              resolvedSocEstado = String(socStateRow.estado);
+            }
+          } catch {}
+        }
+        setSocorristaEstado(resolvedSocEstado);
       } else {
         setTipoCuenta('sistema');
         setSocorristaId(null);
         setSocorristaCarnet(null);
+        setSocorristaEstado(null);
         setUserName(metaDisplayName || user?.email || 'Usuario');
       }
 
@@ -519,6 +543,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           view_anuncios: isSocorristaBase ? Boolean(permData.permissions.view_anuncios ?? false) : canViewAnuncios,
           crear_anuncios: canCreateAnuncios,
           edit_anuncios: permData.permissions.edit_anuncios ?? canCreateAnuncios,
+          ver_conteo_interacciones_anuncios: permData.permissions.ver_conteo_interacciones_anuncios ?? true,
+          ver_detalle_interacciones_anuncios: permData.permissions.ver_detalle_interacciones_anuncios ?? (currentRole === 'admin'),
           view_noticias_ajustes: permData.permissions.view_noticias_ajustes ?? (currentRole === 'admin'),
           edit_noticias_banner: permData.permissions.edit_noticias_banner ?? permData.permissions.view_noticias_ajustes ?? (currentRole === 'admin'),
           view_formularios: isSocorristaBase ? Boolean(permData.permissions.view_formularios ?? false) : canViewFormularios,
@@ -558,6 +584,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             view_solicitudes_carnet: true, corregir_solicitudes_carnet: true, edit_solicitudes_carnet: true,
             view_archivos: true, subir_archivos: true, edit_archivos: true,
             view_anuncios: true, crear_anuncios: true, edit_anuncios: true,
+            ver_conteo_interacciones_anuncios: true, ver_detalle_interacciones_anuncios: true,
             view_noticias_ajustes: true, edit_noticias_banner: true,
             view_formularios: true, crear_formularios: true, edit_formularios: true, ver_todos_formularios: true,
             view_meritos: true, edit_meritos: true,
@@ -587,6 +614,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             view_solicitudes_carnet: false, corregir_solicitudes_carnet: false, edit_solicitudes_carnet: false,
             view_archivos: true, subir_archivos: canUploadFiles, edit_archivos: canUploadFiles,
             view_anuncios: true, crear_anuncios: false, edit_anuncios: false,
+            ver_conteo_interacciones_anuncios: true, ver_detalle_interacciones_anuncios: false,
             view_noticias_ajustes: false, edit_noticias_banner: false,
             view_formularios: true, crear_formularios: false, edit_formularios: false,
             view_meritos: true, edit_meritos: false,
@@ -616,6 +644,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             view_solicitudes_carnet: false, corregir_solicitudes_carnet: false, edit_solicitudes_carnet: false,
             view_archivos: true, subir_archivos: canUploadFiles, edit_archivos: canUploadFiles,
             view_anuncios: true, crear_anuncios: false, edit_anuncios: false,
+            ver_conteo_interacciones_anuncios: true, ver_detalle_interacciones_anuncios: false,
             view_noticias_ajustes: false, edit_noticias_banner: false,
             view_formularios: true, crear_formularios: false, edit_formularios: false,
             view_meritos: true, edit_meritos: true,
@@ -645,6 +674,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             view_solicitudes_carnet: false, corregir_solicitudes_carnet: false, edit_solicitudes_carnet: false,
             view_archivos: false, subir_archivos: false, edit_archivos: false,
             view_anuncios: false, crear_anuncios: false, edit_anuncios: false,
+            ver_conteo_interacciones_anuncios: true, ver_detalle_interacciones_anuncios: false,
             view_noticias_ajustes: false, edit_noticias_banner: false,
             view_formularios: false, crear_formularios: false, edit_formularios: false,
             view_meritos: false, edit_meritos: false,
@@ -964,6 +994,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
+  const isSocorristaInactivo = Boolean(
+    user &&
+    user.email !== 'christopher.snap@gmail.com' &&
+    role !== 'admin' &&
+    socorristaId &&
+    socorristaEstado &&
+    socorristaEstado.trim().toLowerCase() !== 'activo'
+  );
+
   return (
     <AuthContext.Provider value={{ 
       user, 
@@ -972,6 +1011,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       tipoCuenta,
       socorristaId, 
       socorristaCarnet,
+      socorristaEstado,
+      isSocorristaInactivo,
       permissions, 
       customPermissions,
       moduleScopes,

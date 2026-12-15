@@ -19,12 +19,14 @@ import {
   CompraConfig,
   DEFAULT_COMPRA_CONFIG,
   parseCompraConfigFromMap,
+  resolveCompraVisibleFields,
+  formatSolicitudMantenimientoFechaHoraSV,
 } from '../types/compra';
 import SmartStorageImage from '../components/common/SmartStorageImage';
 import PdfWatermarkOverlay from '../components/common/PdfWatermarkOverlay';
-import { formatFechaHoraSV, formatFechaSV } from '../utils/dateUtils';
+import { formatFechaHoraSV } from '../utils/dateUtils';
 import { isSolicitudFinalizada } from '../utils/solicitudLimite';
-import { extractSolicitudMilestoneDates } from '../utils/solicitudHistorial';
+import { buildSolicitudTimeline, extractSolicitudMilestoneDates } from '../utils/solicitudHistorial';
 
 export default function PublicSolicitudPdf() {
   const { tipo, folio } = useParams<{ tipo: string; folio: string }>();
@@ -153,7 +155,7 @@ export default function PublicSolicitudPdf() {
           }
         } catch (localErr) {}
 
-        throw new Error('No se encontró ninguna solicitud de compra con el folio ' + cleanFolio);
+        throw new Error('No se encontró ninguna solicitud de mantenimiento con el folio ' + cleanFolio);
       }
     } catch (err: any) {
       setError(err.message || 'Error al cargar el documento oficial');
@@ -217,7 +219,7 @@ export default function PublicSolicitudPdf() {
             <div>
               <div className="flex items-center space-x-2">
                 <span className="text-xs font-black tracking-tight text-gray-900">
-                  {isComb ? 'Documento de Combustible' : 'Solicitud de Compra'}
+                  {isComb ? 'Documento de Combustible' : 'Solicitud de Mantenimiento'}
                 </span>
                 <span className="font-mono text-xs font-bold px-2 py-0.5 rounded bg-slate-100 text-slate-800 border border-slate-200">
                   {folioActual}
@@ -435,7 +437,12 @@ export default function PublicSolicitudPdf() {
                 </div>
                 <div>
                   <span className="text-3xs font-bold text-gray-400 uppercase block">Director / Responsable</span>
-                  <span className="font-semibold text-gray-800">{solicitudCombustible.director_nombre || 'N/A'}</span>
+                  <span className="font-semibold text-gray-800 block">{solicitudCombustible.director_nombre || 'N/A'}</span>
+                  {solicitudCombustible.subdirector_nombre && (
+                    <span className="text-3xs text-gray-600 block mt-0.5">
+                      Subdirector(a): <strong>{solicitudCombustible.subdirector_nombre}</strong>
+                    </span>
+                  )}
                 </div>
                 <div>
                   <span className="text-3xs font-bold text-gray-400 uppercase block">Solicitante</span>
@@ -598,16 +605,20 @@ export default function PublicSolicitudPdf() {
         })()}
 
         {!isComb && solicitudCompra && (() => {
+          const visible = resolveCompraVisibleFields(compraConfig);
           const esCompFinalizada = isSolicitudFinalizada(solicitudCompra.estado);
           const compMilestones = extractSolicitudMilestoneDates(solicitudCompra);
-          const compFechaSolicitudTexto = solicitudCompra.created_at
-            ? formatFechaHoraSV(solicitudCompra.created_at)
-            : `${formatFechaSV(solicitudCompra.fecha_solicitud)}${solicitudCompra.hora_solicitud ? ` · ${solicitudCompra.hora_solicitud}` : ''}`;
+          const compFechaHoraSV = formatSolicitudMantenimientoFechaHoraSV(solicitudCompra);
           const compFechaResRaw =
             compMilestones.fechaFinalizacionIso ||
             solicitudCompra.fecha_autorizacion ||
             (esCompFinalizada ? solicitudCompra.updated_at : null);
           const compFechaResTexto = compFechaResRaw ? formatFechaHoraSV(compFechaResRaw) : null;
+          const compTimeline = buildSolicitudTimeline({
+            ...solicitudCompra,
+            solicitante_nombre: solicitudCompra.solicitado_por,
+            solicitante_email: solicitudCompra.user_email,
+          });
           const compAdminFirma = (
             solicitudCompra.aprobado_por ||
             solicitudCompra.finalizado_por ||
@@ -616,25 +627,33 @@ export default function PublicSolicitudPdf() {
           ).trim();
 
           return (
-          <div className="relative z-10 space-y-6 text-gray-900 font-sans">
+          <div className="relative z-10 space-y-5 text-gray-900 font-sans">
             {/* Encabezado */}
-            <div className="flex items-center justify-between border-b-2 border-slate-900 pb-4 gap-4">
+            <div className="flex items-center justify-between border-b-2 border-emerald-800 pb-4 gap-4">
               <div className="flex items-center space-x-4">
-                <img 
-                  src={compraConfig.pdfLogoUrl || "https://upload.wikimedia.org/wikipedia/commons/thumb/c/c2/Cruz_Verde_Salvadore%C3%B1a.png/120px-Cruz_Verde_Salvadore%C3%B1a.png"} 
-                  alt="Cruz Verde" 
-                  className="h-16 w-auto object-contain"
-                  crossOrigin="anonymous"
-                />
+                {compraConfig.pdfMostrarLogo !== false && (
+                  <SmartStorageImage
+                    src={compraConfig.pdfLogoUrl || "https://upload.wikimedia.org/wikipedia/commons/thumb/c/c2/Cruz_Verde_Salvadore%C3%B1a.png/120px-Cruz_Verde_Salvadore%C3%B1a.png"}
+                    alt="Cruz Verde Salvadoreña"
+                    className="h-16 w-auto max-w-[120px] object-contain shrink-0"
+                    fallback={
+                      <div className="w-16 h-16 rounded-full border-2 border-green-800 bg-white flex flex-col items-center justify-center text-center p-1 shrink-0">
+                        <span className="text-[7px] font-bold text-green-900 leading-none">CRUZ VERDE</span>
+                        <span className="text-2xl font-black text-green-800 leading-none my-0.5">+</span>
+                        <span className="text-[7px] font-bold text-green-900 leading-none">EL SALVADOR</span>
+                      </div>
+                    }
+                  />
+                )}
                 <div>
-                  <h1 className="text-lg font-black tracking-tight text-gray-950 uppercase">
-                    {compraConfig.pdfTitulo || "Cruz Verde Salvadoreña"}
+                  <h1 className="text-lg font-black tracking-tight text-emerald-950 uppercase">
+                    {compraConfig.pdfTitulo || "CRUZ VERDE SALVADOREÑA"}
                   </h1>
-                  <p className="text-xs font-bold text-emerald-800 tracking-wider uppercase">
-                    {compraConfig.pdfDepartamento || "Departamento Administrativo"}
+                  <p className="text-xs font-extrabold text-emerald-800 tracking-wider uppercase">
+                    {compraConfig.pdfSubtitulo || "HOJA DE SOLICITUD DE MANTENIMIENTO."}
                   </p>
-                  <p className="text-xs font-bold text-gray-700 uppercase">
-                    {compraConfig.pdfSubtitulo || "Hoja de Solicitud de Compra y Mantenimiento"}
+                  <p className="text-xs text-gray-600 font-semibold mt-0.5">
+                    {compraConfig.pdfDepartamento || "DEPARTAMENTO ADMINISTRATIVO."}
                   </p>
                 </div>
               </div>
@@ -642,14 +661,14 @@ export default function PublicSolicitudPdf() {
               <div className="text-right shrink-0 space-y-1.5">
                 <div>
                   <span className="text-3xs font-bold text-gray-400 uppercase tracking-widest mr-1.5">FOLIO</span>
-                  <span className="text-sm font-mono font-black text-gray-900 border border-slate-300 bg-slate-50 px-2.5 py-0.5 rounded-md inline-block">
+                  <span className="text-sm font-mono font-black text-emerald-900 border border-emerald-200 bg-emerald-50/50 px-2.5 py-0.5 rounded-md inline-block">
                     {solicitudCompra.folio}
                   </span>
                 </div>
                 <div className="bg-gray-50/90 border border-gray-200 rounded-lg px-2.5 py-1.5 text-[10px] space-y-0.5 min-w-[215px]">
                   <div className="flex items-center justify-between gap-2.5">
                     <span className="text-gray-500 text-[9px] font-bold uppercase">Solicitud:</span>
-                    <span className="font-mono font-bold text-gray-900 tabular-nums">{compFechaSolicitudTexto}</span>
+                    <span className="font-mono font-bold text-gray-900 tabular-nums">{compFechaHoraSV.completa}</span>
                   </div>
                   <div className="flex items-center justify-between gap-2.5">
                     <span className="text-blue-700 text-[9px] font-bold uppercase">Aprobación:</span>
@@ -667,64 +686,57 @@ export default function PublicSolicitudPdf() {
               </div>
             </div>
 
-            {/* Estado Banner / Resolución Finalizada */}
-            {esCompFinalizada ? (
-              <div className="rounded-lg border border-emerald-300 bg-emerald-50/80 p-3.5 grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs">
-                <div>
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-800 block">
-                    Fecha de Solicitud
-                  </span>
-                  <span className="font-bold font-mono text-gray-900 block mt-0.5 text-[11px]">
-                    {compFechaSolicitudTexto}
-                  </span>
-                </div>
-                <div>
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-800 block">
-                    Fecha de Aprobación
-                  </span>
-                  <span className="font-bold font-mono text-gray-900 block mt-0.5 text-[11px]">
-                    {compMilestones.fechaAprobacionTexto || 'No registrada'}
-                  </span>
-                </div>
-                <div>
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-800 block">
-                    Fecha de Finalización
-                  </span>
-                  <span className="font-bold font-mono text-emerald-950 block mt-0.5 text-[11px]">
-                    {compMilestones.fechaFinalizacionTexto || compFechaResTexto || 'Registrada al finalizar'}
-                  </span>
-                </div>
-                <div>
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-800 block">
-                    Estado Oficial
-                  </span>
-                  <span className="font-black uppercase tracking-wide text-emerald-900 block mt-0.5">
-                    FINALIZADO
-                  </span>
-                  {(compMilestones.finalizadoPor || solicitudCompra.autorizado_por) && (
-                    <span className="text-[10px] text-emerald-800 block">
-                      Por: <strong>{compMilestones.finalizadoPor || solicitudCompra.autorizado_por}</strong>
-                    </span>
-                  )}
-                </div>
+            {/* Banner de Trazabilidad Oficial (Solicitud / Aprobado / Finalizado / Estado) */}
+            <div className={`rounded-lg border p-3.5 grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs ${
+              esCompFinalizada
+                ? 'border-emerald-300 bg-emerald-50/80'
+                : solicitudCompra.estado === 'Aprobada'
+                ? 'border-blue-200 bg-blue-50/70'
+                : solicitudCompra.estado === 'Rechazada'
+                ? 'border-rose-200 bg-rose-50/70'
+                : 'border-amber-200 bg-amber-50/70'
+            }`}>
+              <div>
+                <span className="text-[10px] font-bold uppercase tracking-wider text-gray-600 block">
+                  Fecha y Hora de Solicitud
+                </span>
+                <span className="font-bold font-mono text-gray-900 block mt-0.5 text-[11px]">
+                  {compFechaHoraSV.completa}
+                </span>
               </div>
-            ) : (
-              <div className={`p-3 rounded-lg border flex items-center justify-between text-xs font-bold ${
-                solicitudCompra.estado === 'Aprobada' ? 'bg-emerald-50 border-emerald-300 text-emerald-900' :
-                solicitudCompra.estado === 'Pendiente' ? 'bg-amber-50 border-amber-300 text-amber-900' :
-                solicitudCompra.estado === 'Rechazada' ? 'bg-rose-50 border-rose-300 text-rose-900' :
-                'bg-blue-50 border-blue-300 text-blue-900'
-              }`}>
-                <span>Estado de la Solicitud: {solicitudCompra.estado.toUpperCase()}</span>
-                {solicitudCompra.autorizado_por && (
-                  <span className="font-normal text-3xs">
-                    Autorizado por: <strong>{solicitudCompra.autorizado_por}</strong>
-                  </span>
+              <div>
+                <span className="text-[10px] font-bold uppercase tracking-wider text-blue-800 block">
+                  Registro de Aprobado
+                </span>
+                <span className="font-bold font-mono text-gray-900 block mt-0.5 text-[11px]">
+                  {compMilestones.fechaAprobacionTexto || 'Pendiente'}
+                </span>
+                {compMilestones.aprobadoPor && (
+                  <span className="text-[10px] text-gray-600 block">Por: <strong>{compMilestones.aprobadoPor}</strong></span>
                 )}
               </div>
-            )}
+              <div>
+                <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-800 block">
+                  Registro de Finalizado
+                </span>
+                <span className="font-bold font-mono text-emerald-950 block mt-0.5 text-[11px]">
+                  {compMilestones.fechaFinalizacionTexto || (esCompFinalizada && compFechaResTexto ? compFechaResTexto : 'Pendiente')}
+                </span>
+                {compMilestones.finalizadoPor && (
+                  <span className="text-[10px] text-emerald-800 block">Por: <strong>{compMilestones.finalizadoPor}</strong></span>
+                )}
+              </div>
+              <div>
+                <span className="text-[10px] font-bold uppercase tracking-wider text-gray-600 block">
+                  Estado Actual
+                </span>
+                <span className="font-black uppercase tracking-wide text-gray-900 block mt-0.5">
+                  {esCompFinalizada ? 'FINALIZADO' : solicitudCompra.estado.toUpperCase()}
+                </span>
+              </div>
+            </div>
 
-            {/* Datos Generales */}
+            {/* Datos Generales (solo campos activos en formulario) */}
             <div className="grid grid-cols-2 gap-4 text-xs border border-gray-200 rounded-lg p-4 bg-gray-50/30">
               <div>
                 <span className="text-3xs font-bold text-gray-400 uppercase block">Seccional Solicitante</span>
@@ -732,25 +744,41 @@ export default function PublicSolicitudPdf() {
               </div>
               <div>
                 <span className="text-3xs font-bold text-gray-400 uppercase block">Solicitado Por</span>
-                <span className="font-semibold text-gray-800">{solicitudCompra.solicitado_por} ({solicitudCompra.cargo})</span>
+                <span className="font-semibold text-gray-800">
+                  {solicitudCompra.solicitado_por}
+                  {visible.cargo && solicitudCompra.cargo ? ` (${solicitudCompra.cargo})` : ''}
+                </span>
               </div>
+              {solicitudCompra.director_nombre && (
+                <div className="col-span-2">
+                  <span className="text-3xs font-bold text-gray-400 uppercase block">Director(a) Aval</span>
+                  <span className="font-semibold text-gray-800 block">{solicitudCompra.director_nombre}</span>
+                  {solicitudCompra.subdirector_nombre && (
+                    <span className="text-3xs text-gray-600 block mt-0.5">
+                      Subdirector(a): <strong>{solicitudCompra.subdirector_nombre}</strong>
+                    </span>
+                  )}
+                </div>
+              )}
               <div>
                 <span className="text-3xs font-bold text-gray-400 uppercase block">Tipo de Solicitud</span>
                 <span className="font-medium text-gray-800">{solicitudCompra.tipo_solicitud}</span>
               </div>
-              <div>
-                <span className="text-3xs font-bold text-gray-400 uppercase block">Prioridad</span>
-                <span className="font-bold text-slate-800">{solicitudCompra.prioridad || 'Normal'}</span>
-              </div>
+              {visible.urgencia && (
+                <div>
+                  <span className="text-3xs font-bold text-gray-400 uppercase block">Prioridad</span>
+                  <span className="font-bold text-slate-800">{solicitudCompra.prioridad || 'Normal'}</span>
+                </div>
+              )}
             </div>
 
             {/* Detalle del requerimiento */}
             <div className="border border-gray-200 rounded-lg p-4 space-y-3">
-              <h2 className="text-xs font-bold uppercase tracking-wider text-slate-900 border-b pb-1">
-                Descripción y Justificación de la Compra / Reparación
+              <h2 className="text-xs font-bold uppercase tracking-wider text-emerald-900 border-b pb-1">
+                Descripción y Detalle del Mantenimiento
               </h2>
               
-              {solicitudCompra.es_para_vehiculo && solicitudCompra.vehiculo_placa && (
+              {visible.vehiculo && solicitudCompra.es_para_vehiculo && solicitudCompra.vehiculo_placa && (
                 <div className="flex items-center space-x-2 text-xs font-semibold text-emerald-900 bg-emerald-50/80 p-2 rounded border border-emerald-200">
                   <Truck className="w-4 h-4 text-emerald-700" />
                   <span>Unidad / Vehículo: Placa {solicitudCompra.vehiculo_placa} {solicitudCompra.vehiculo_descripcion ? `- ${solicitudCompra.vehiculo_descripcion}` : ''}</span>
@@ -761,21 +789,75 @@ export default function PublicSolicitudPdf() {
                 {solicitudCompra.descripcion}
               </p>
 
-              <div className="grid grid-cols-2 gap-4 text-xs pt-2">
-                {solicitudCompra.proveedor_sugerido && (
-                  <div>
-                    <span className="text-3xs font-bold text-gray-400 uppercase block">Proveedor Sugerido / Comercio</span>
-                    <span className="font-medium text-gray-800">{solicitudCompra.proveedor_sugerido}</span>
-                  </div>
-                )}
-                <div>
-                  <span className="text-3xs font-bold text-gray-400 uppercase block">Monto Estimado / Presupuesto</span>
-                  <span className="font-mono font-bold text-sm text-emerald-800">
-                    ${Number(solicitudCompra.monto_estimado || 0).toFixed(2)}
+              {(visible.costo || visible.proveedor || (visible.cotizaciones && (solicitudCompra.cotizaciones_archivos?.length || 0) > 0)) && (
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-4 text-xs pt-2 border-t border-gray-100">
+                  {visible.proveedor && solicitudCompra.proveedor_sugerido && (
+                    <div>
+                      <span className="text-3xs font-bold text-gray-400 uppercase block">Proveedor / Taller Sugerido</span>
+                      <span className="font-medium text-gray-800">{solicitudCompra.proveedor_sugerido}</span>
+                    </div>
+                  )}
+                  {visible.costo && (
+                    <div>
+                      <span className="text-3xs font-bold text-gray-400 uppercase block">Costo Estimado</span>
+                      <span className="font-mono font-bold text-sm text-emerald-800">
+                        {solicitudCompra.monto_estimado !== undefined && solicitudCompra.monto_estimado !== null && Number(solicitudCompra.monto_estimado) > 0
+                          ? `$${Number(solicitudCompra.monto_estimado).toFixed(2)} USD`
+                          : 'Por cotizar'}
+                      </span>
+                    </div>
+                  )}
+                  {visible.cotizaciones && (solicitudCompra.cotizaciones_archivos?.length || 0) > 0 && (
+                    <div>
+                      <span className="text-3xs font-bold text-gray-400 uppercase block">Cotizaciones Adjuntas</span>
+                      <span className="font-semibold text-gray-800">{solicitudCompra.cotizaciones_archivos?.length} archivo(s)</span>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Historial completo de cambios de estado y hora */}
+            {visible.historialEstados && compTimeline.length > 0 && (
+              <div className="border border-gray-200 rounded-lg overflow-hidden">
+                <div className="bg-gray-50 px-3.5 py-2 border-b border-gray-200 flex items-center justify-between">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-gray-700">
+                    Registro de Cambios de Estado y Hora (El Salvador)
+                  </span>
+                  <span className="text-[10px] font-mono text-gray-500">
+                    {compTimeline.length} {compTimeline.length === 1 ? 'registro' : 'registros'}
                   </span>
                 </div>
+                <table className="w-full text-[11px] border-collapse">
+                  <thead>
+                    <tr className="bg-white border-b border-gray-200 text-left text-[10px] font-bold uppercase text-gray-500">
+                      <th className="py-2 px-3">Estado</th>
+                      <th className="py-2 px-3">Fecha y Hora (SV)</th>
+                      <th className="py-2 px-3">Responsable</th>
+                      <th className="py-2 px-3">Observación</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-gray-100">
+                    {compTimeline.map((entry, idx) => (
+                      <tr key={idx} className={idx % 2 === 1 ? 'bg-gray-50/50' : 'bg-white'}>
+                        <td className="py-2 px-3 font-bold text-gray-900">
+                          {entry.estado_anterior ? `${entry.estado_anterior} → ${entry.estado_nuevo}` : entry.estado_nuevo}
+                        </td>
+                        <td className="py-2 px-3 font-mono tabular-nums text-gray-700 whitespace-nowrap">
+                          {formatFechaHoraSV(entry.fecha)}
+                        </td>
+                        <td className="py-2 px-3 font-medium text-gray-800">
+                          {entry.usuario_nombre || 'Sistema'}
+                        </td>
+                        <td className="py-2 px-3 text-gray-600">
+                          {entry.comentario || '—'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               </div>
-            </div>
+            )}
 
             {/* Firmas y Sellos */}
             <div className="pt-10 grid grid-cols-3 gap-6 items-end text-center border-t border-gray-200">
@@ -789,12 +871,11 @@ export default function PublicSolicitudPdf() {
               </div>
 
               <div className="flex flex-col items-center justify-end">
-                {compraConfig.pdfSelloImgUrl ? (
-                  <img 
-                    src={compraConfig.pdfSelloImgUrl} 
-                    alt="Sello" 
-                    className="h-14 object-contain mx-auto mb-1" 
-                    crossOrigin="anonymous" 
+                {compraConfig.pdfMostrarSelloImg && compraConfig.pdfSelloImgUrl ? (
+                  <SmartStorageImage
+                    src={compraConfig.pdfSelloImgUrl}
+                    alt="Sello"
+                    className="h-14 object-contain mx-auto mb-1"
                   />
                 ) : (
                   <div className="w-36 h-24 rounded-md border border-dashed border-gray-300/60 flex items-center justify-center p-2 mb-1">
@@ -828,7 +909,7 @@ export default function PublicSolicitudPdf() {
 
             {/* Pie de página institucional */}
             <div className="pt-6 border-t border-gray-100 text-center text-4xs text-gray-400 space-y-0.5">
-              <p>Cruz Verde Salvadoreña • Departamento Administrativo</p>
+              <p>Cruz Verde Salvadoreña • {compraConfig.pdfDepartamento || 'Departamento Administrativo'}</p>
               <p>Documento oficial emitido con código: {solicitudCompra.folio}</p>
             </div>
           </div>

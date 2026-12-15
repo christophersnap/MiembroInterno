@@ -40,6 +40,7 @@ import {
 import { optimizeImageForUpload, getExtensionFromFile } from '../utils/imageOptimizer';
 import ConoceSocorristaFormFields from '../components/socorristas/ConoceSocorristaFormFields';
 import ConoceSocorristaPrintModal from '../components/socorristas/ConoceSocorristaPrintModal';
+import { filterVisibleSeccionales, isMissingSeccionalV70ColumnError } from '../utils/seccionales';
 import {
   ConoceSocorristaExtraData,
   EMPTY_CONOCE_SOCORRISTA_DATA,
@@ -468,7 +469,7 @@ export default function SocorristaProfile() {
         if (cData) setAvailableCursos(cData);
         
         const { data: sData } = await supabase.from('seccionales').select('*').eq('estado', 'Activa').order('nombre');
-        if (sData) setSeccionales(sData);
+        if (sData) setSeccionales(filterVisibleSeccionales(sData));
       } catch (err) {
         console.error('Error fetching aux data:', err);
       }
@@ -855,26 +856,65 @@ export default function SocorristaProfile() {
 
       const prevSeccionalId = socorrista?.seccional_id;
       const seccionalChanged = String(prevSeccionalId) !== String(targetSeccionalId);
-      const fullName = `${cleanPrimerNombre} ${cleanPrimerApellido}`.trim();
+      const fullName = [cleanPrimerNombre, cleanSegundoNombre, cleanPrimerApellido, cleanSegundoApellido]
+        .map((p) => String(p || '').trim())
+        .filter(Boolean)
+        .join(' ');
+      const cleanCarnet = String(editForm.carnet || socorrista?.carnet || '').trim().toUpperCase() || null;
+
+      const updateSeccionalAuthority = async (
+        secId: number | string,
+        payload: Record<string, any>,
+        fallbackPayload: Record<string, any>
+      ) => {
+        const { error: secUpdErr } = await supabase.from('seccionales').update(payload).eq('id', secId);
+        if (secUpdErr && isMissingSeccionalV70ColumnError(secUpdErr)) {
+          await supabase.from('seccionales').update(fallbackPayload).eq('id', secId);
+        }
+      };
 
       try {
         if (seccionalChanged && prevSeccionalId) {
           if (socorrista?.segundo_cargo_administrativo === 'Director de Seccional') {
-            await supabase.from('seccionales').update({ director: null }).eq('id', prevSeccionalId);
+            await updateSeccionalAuthority(
+              prevSeccionalId,
+              { director: null, director_carnet: null, director_socorrista_id: null },
+              { director: null }
+            );
           } else if (socorrista?.segundo_cargo_administrativo === 'Subdirector de Seccional') {
-            await supabase.from('seccionales').update({ subdirector: null }).eq('id', prevSeccionalId);
+            await updateSeccionalAuthority(
+              prevSeccionalId,
+              { subdirector: null, subdirector_carnet: null, subdirector_socorrista_id: null },
+              { subdirector: null }
+            );
           }
         }
 
         if (editForm.segundo_cargo_administrativo === 'Director de Seccional') {
-          await supabase.from('seccionales').update({ director: fullName }).eq('id', targetSeccionalId);
+          await updateSeccionalAuthority(
+            targetSeccionalId,
+            { director: fullName, director_carnet: cleanCarnet, director_socorrista_id: Number(id) },
+            { director: fullName }
+          );
         } else if (editForm.segundo_cargo_administrativo === 'Subdirector de Seccional') {
-          await supabase.from('seccionales').update({ subdirector: fullName }).eq('id', targetSeccionalId);
+          await updateSeccionalAuthority(
+            targetSeccionalId,
+            { subdirector: fullName, subdirector_carnet: cleanCarnet, subdirector_socorrista_id: Number(id) },
+            { subdirector: fullName }
+          );
         } else if (socorrista?.segundo_cargo_administrativo && !editForm.segundo_cargo_administrativo) {
           if (socorrista.segundo_cargo_administrativo === 'Director de Seccional') {
-            await supabase.from('seccionales').update({ director: null }).eq('id', targetSeccionalId);
+            await updateSeccionalAuthority(
+              targetSeccionalId,
+              { director: null, director_carnet: null, director_socorrista_id: null },
+              { director: null }
+            );
           } else if (socorrista.segundo_cargo_administrativo === 'Subdirector de Seccional') {
-            await supabase.from('seccionales').update({ subdirector: null }).eq('id', targetSeccionalId);
+            await updateSeccionalAuthority(
+              targetSeccionalId,
+              { subdirector: null, subdirector_carnet: null, subdirector_socorrista_id: null },
+              { subdirector: null }
+            );
           }
         }
       } catch (seccErr) {

@@ -299,6 +299,11 @@ export default function CombustiblePdfModal({
               <span className="font-semibold text-gray-900 block">
                 {solicitud.director_nombre}
               </span>
+              {solicitud.subdirector_nombre && (
+                <span className="text-xs text-gray-700 block mt-1">
+                  <strong className="text-gray-600">Subdirector(a):</strong> {solicitud.subdirector_nombre}
+                </span>
+              )}
             </div>
 
             {/* 4. Tipo de Actividad */}

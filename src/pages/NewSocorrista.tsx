@@ -30,6 +30,7 @@ import {
   saveSocorristaKycData,
   validateOnlyExtraKycFields,
 } from '../utils/conoceSocorrista';
+import { filterVisibleSeccionales, isMissingSeccionalV70ColumnError } from '../utils/seccionales';
 
 export default function NewSocorrista() {
   const navigate = useNavigate();
@@ -139,11 +140,12 @@ export default function NewSocorrista() {
           .order('nombre');
 
         if (data) {
+          const visibleData = filterVisibleSeccionales<any>(data);
           const allowedIds = getAddAllowedSocorristaSeccionalIds();
           const filtered =
             allowedIds === 'all'
-              ? data
-              : data.filter((s: any) => allowedIds.includes(Number(s.id)));
+              ? visibleData
+              : visibleData.filter((s: any) => allowedIds.includes(Number(s.id)));
           setSeccionales(filtered);
 
           setFormData((prev) => {
@@ -800,11 +802,36 @@ export default function NewSocorrista() {
         }
 
         try {
-          const fullName = `${cleanPrimerNombre} ${cleanPrimerApellido}`.trim();
+          const fullName = [cleanPrimerNombre, cleanSegundoNombre, cleanPrimerApellido, cleanSegundoApellido]
+            .map((p) => String(p || '').trim())
+            .filter(Boolean)
+            .join(' ');
+          const cleanCarnet = String(carnet || '').trim().toUpperCase() || null;
+
           if (formData.segundo_cargo_administrativo === 'Director de Seccional') {
-            await supabase.from('seccionales').update({ director: fullName }).eq('id', seccionalId);
+            const { error: secUpdErr } = await supabase
+              .from('seccionales')
+              .update({
+                director: fullName,
+                director_carnet: cleanCarnet,
+                director_socorrista_id: insertedRecord.id,
+              })
+              .eq('id', seccionalId);
+            if (secUpdErr && isMissingSeccionalV70ColumnError(secUpdErr)) {
+              await supabase.from('seccionales').update({ director: fullName }).eq('id', seccionalId);
+            }
           } else if (formData.segundo_cargo_administrativo === 'Subdirector de Seccional') {
-            await supabase.from('seccionales').update({ subdirector: fullName }).eq('id', seccionalId);
+            const { error: secUpdErr } = await supabase
+              .from('seccionales')
+              .update({
+                subdirector: fullName,
+                subdirector_carnet: cleanCarnet,
+                subdirector_socorrista_id: insertedRecord.id,
+              })
+              .eq('id', seccionalId);
+            if (secUpdErr && isMissingSeccionalV70ColumnError(secUpdErr)) {
+              await supabase.from('seccionales').update({ subdirector: fullName }).eq('id', seccionalId);
+            }
           }
         } catch (seccErr) {
           console.warn('Error actualizando seccionales:', seccErr);

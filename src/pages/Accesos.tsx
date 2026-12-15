@@ -36,6 +36,7 @@ import { SQL_MIGRATION_48_TEXT, SQL_MIGRATION_49_TEXT } from '../utils/conoceSoc
 import { SQL_MIGRATION_50_TEXT } from '../lib/soporte';
 import { SQL_MIGRATION_51_TEXT } from '../utils/activityFormatter';
 import { getElSalvadorIsoTimestamp } from '../utils/dateUtils';
+import { fetchSeccionalesSafe } from '../utils/seccionales';
 
 export default function Accesos() {
   const { refreshSettings } = useSettings();
@@ -472,11 +473,11 @@ export default function Accesos() {
         setRoles(['admin', 'socorrista', 'instructor', 'director', 'administrativo']);
       }
 
-      // 3. Fetch seccionales
-      const { data: secData } = await supabase
-        .from('seccionales')
-        .select('id, nombre')
-        .order('nombre');
+      // 3. Fetch seccionales visibles
+      const { data: secData } = await fetchSeccionalesSafe<{ id: number; nombre: string }>({
+        columns: 'id, nombre, oculta',
+        fallbackColumns: 'id, nombre',
+      });
       if (secData) setSeccionales(secData);
 
       // 4. Fetch configuracion
@@ -1403,6 +1404,8 @@ export default function Accesos() {
         view_dashboard: true,
         view_directorio: true,
         view_anuncios: true,
+        ver_conteo_interacciones_anuncios: true,
+        ver_detalle_interacciones_anuncios: false,
         view_archivos: true,
         view_soporte: true,
         crear_soporte: true,
@@ -2635,12 +2638,12 @@ NOTIFY pgrst, 'reload schema';`;
     edit_directorio: 'Editar Directorio Institucional',
     view_vehiculos: 'Ver Flota de Vehículos',
     edit_vehiculos: 'Crear y editar Vehículos y Mantenimiento',
-    view_solicitudes_compra: 'Ver Solicitudes de Compra y Mantenimiento',
-    crear_solicitudes_compra: 'Crear Solicitudes de Compra',
-    edit_solicitudes_compra: 'Gestionar Solicitudes de Compra',
-    aprobar_solicitudes_compra: 'Aprobar o rechazar Solicitudes de Compra',
-    view_compra_historial: 'Ver Historial en Solicitudes de Compra',
-    view_compra_plantillas: 'Ver Plantillas en Solicitudes de Compra',
+    view_solicitudes_compra: 'Ver Solicitudes de Mantenimiento',
+    crear_solicitudes_compra: 'Crear Solicitudes de Mantenimiento',
+    edit_solicitudes_compra: 'Gestionar Solicitudes de Mantenimiento',
+    aprobar_solicitudes_compra: 'Aprobar o rechazar Solicitudes de Mantenimiento',
+    view_compra_historial: 'Ver Historial en Solicitudes de Mantenimiento',
+    view_compra_plantillas: 'Ver Plantillas y Campos en Solicitudes de Mantenimiento',
     view_solicitudes_combustible: 'Ver Solicitudes de Combustible',
     crear_solicitudes_combustible: 'Crear Solicitudes de Combustible',
     edit_solicitudes_combustible: 'Gestionar Solicitudes de Combustible',
@@ -2658,6 +2661,8 @@ NOTIFY pgrst, 'reload schema';`;
     view_anuncios: 'Ver Anuncios Institucionales',
     crear_anuncios: 'Publicar Anuncios',
     edit_anuncios: 'Editar Anuncios Institucionales',
+    ver_conteo_interacciones_anuncios: 'Ver cantidad de vistas y reacciones en Anuncios y Noticias',
+    ver_detalle_interacciones_anuncios: 'Ver quiénes vieron y reaccionaron en Anuncios y Noticias',
     view_noticias_ajustes: 'Ver Noticias y ajustes del Banner',
     edit_noticias_banner: 'Configurar slides del Banner de Noticias',
     view_formularios: 'Ver Formularios y respuestas',
@@ -2749,6 +2754,8 @@ NOTIFY pgrst, 'reload schema';`;
         'view_anuncios',
         'crear_anuncios',
         'edit_anuncios',
+        'ver_conteo_interacciones_anuncios',
+        'ver_detalle_interacciones_anuncios',
         'view_formularios',
         'crear_formularios',
         'edit_formularios',

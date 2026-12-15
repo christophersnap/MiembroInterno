@@ -4,7 +4,7 @@ import {
   Calendar, Clock, Download, ExternalLink, Eye, EyeOff, Edit3, 
   Trash2, Search, Filter, RefreshCw, FileText, Upload, X, Copy, Check, 
   Sparkles, SlidersHorizontal, CheckSquare, Square, ArrowRight, ShieldAlert,
-  Info, ShieldCheck, Flame, Volume2, Globe, Image as ImageIcon
+  Info, ShieldCheck, Flame, Volume2, Globe, Image as ImageIcon, Users, UserCheck, ChevronDown
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../contexts/AuthContext';
@@ -16,6 +16,40 @@ import {
   getElSalvadorIsoTimestamp,
   parseElSalvadorDateTimeInputToIso,
 } from '../utils/dateUtils';
+import {
+  AccountTypeKey,
+  AudienceMode,
+  formatRoleLabel,
+} from '../lib/dashboardBuilder';
+import {
+  AnuncioAudienceRule,
+  DEFAULT_ANUNCIO_AUDIENCE,
+  describeAnuncioAudience,
+  normalizeAnuncioAudience,
+  sanitizeAnuncioUrl,
+  serializeAnuncioAudienceForStorage,
+} from '../lib/anunciosAudience';
+
+const KNOWN_ROLES_BASE = [
+  'admin',
+  'director',
+  'subdirector',
+  'coordinador',
+  'instructor',
+  'administrativo',
+  'logistica',
+  'secretaria',
+  'socorrista',
+  'usuario',
+];
+
+interface DestinatarioUsuario {
+  id: string;
+  nombre: string;
+  role: string;
+  tipo_cuenta: string;
+  carnet?: string | null;
+}
 
 export interface AnuncioItem {
   id: string;
@@ -33,6 +67,7 @@ export interface AnuncioItem {
   archivo_nombre?: string | null;
   archivo_url?: string | null;
   archivo_tamano?: string | null;
+  audiencia?: AnuncioAudienceRule | null;
   autor_id?: string;
   autor_nombre?: string;
   vistas_count?: number;
@@ -49,8 +84,11 @@ const TIPOS_ANUNCIO = [
 ];
 
 export default function Anuncios() {
-  const { user, userName, role, permissions } = useAuth();
-  const isAdmin = role === 'admin';
+  const { user, role, permissions } = useAuth();
+  const isAdmin =
+    role === 'admin' ||
+    role === 'superadmin' ||
+    user?.email === 'christopher.snap@gmail.com';
   const canPublish = isAdmin || Boolean(permissions?.edit_anuncios || permissions?.crear_anuncios);
 
   const [anuncios, setAnuncios] = useState<AnuncioItem[]>([]);
@@ -59,6 +97,13 @@ export default function Anuncios() {
   const [selectedTipo, setSelectedTipo] = useState<string>('todos');
   const [selectedEstado, setSelectedEstado] = useState<'todos' | 'activos' | 'inactivos' | 'expirados'>('todos');
   const [selectedUbicacion, setSelectedUbicacion] = useState<'todos' | 'cuadro' | 'ticker'>('todos');
+  const [schemaWarning, setSchemaWarning] = useState<string | null>(null);
+
+  // Catálogos para segmentación de audiencia
+  const [availableRoles, setAvailableRoles] = useState<string[]>(KNOWN_ROLES_BASE);
+  const [destinatarios, setDestinatarios] = useState<DestinatarioUsuario[]>([]);
+  const [userSearchTerm, setUserSearchTerm] = useState('');
+  const [showUserPicker, setShowUserPicker] = useState(false);
 
   // Modal Crear / Editar
   const [showModal, setShowModal] = useState(false);
@@ -77,6 +122,7 @@ export default function Anuncios() {
   const [formFechaExp, setFormFechaExp] = useState('');
   const [formEnlaceUrl, setFormEnlaceUrl] = useState('');
   const [formEnlaceTexto, setFormEnlaceTexto] = useState('Más información');
+  const [formAudiencia, setFormAudiencia] = useState<AnuncioAudienceRule>({ ...DEFAULT_ANUNCIO_AUDIENCE });
   
   // Imagen destacada / Banner del anuncio
   const [formImagenUrl, setFormImagenUrl] = useState('');
@@ -93,6 +139,7 @@ export default function Anuncios() {
 
   // Modal Previsualización Dashboard
   const [previewAnuncio, setPreviewAnuncio] = useState<AnuncioItem | null>(null);
+  const [previewDismissNotice, setPreviewDismissNotice] = useState(false);
 
   // Modal SQL
   const [showSqlModal, setShowSqlModal] = useState(false);
@@ -100,11 +147,89 @@ export default function Anuncios() {
 
   useEffect(() => {
     fetchAnuncios();
+    fetchAudienceCatalogs();
   }, []);
+
+  const fetchAudienceCatalogs = async () => {
+    try {
+      const { data: rolesData } = await supabase.from('role_permissions').select('role');
+      if (Array.isArray(rolesData) && rolesData.length > 0) {
+        const merged = Array.from(
+          new Set([
+            ...KNOWN_ROLES_BASE,
+            ...rolesData.map((r: any) => String(r?.role || '').trim().toLowerCase()).filter(Boolean),
+          ])
+        );
+        setAvailableRoles(merged);
+      }
+    } catch {
+      // Mantener catálogo base de roles
+    }
+
+    try {
+      const { data: rpcUsers, error: rpcErr } = await supabase.rpc('get_anuncios_destinatarios');
+      if (!rpcErr && Array.isArray(rpcUsers)) {
+        setDestinatarios(
+          rpcUsers.map((u: any) => ({
+            id: String(u.id).toLowerCase(),
+            nombre: u.nombre || 'Usuario',
+            role: String(u.role || 'usuario').toLowerCase(),
+            tipo_cuenta: String(u.tipo_cuenta || 'sistema').toLowerCase(),
+            carnet: u.carnet || null,
+          }))
+        );
+        return;
+      }
+
+      // Respaldo si aún no se ejecuta la Migración 68
+      const { data: fallbackUsers } = await supabase
+        .from('user_roles')
+        .select('id, role, tipo_cuenta, nombre_completo, nombre_usuario, activo, socorristas(primer_nombre, primer_apellido, carnet)')
+        .eq('activo', true);
+
+      if (Array.isArray(fallbackUsers)) {
+        setDestinatarios(
+          fallbackUsers
+            .filter((u: any) => !['inactivo', 'pendiente'].includes(String(u.role || '').toLowerCase()))
+            .map((u: any) => {
+              const soc = Array.isArray(u.socorristas) ? u.socorristas[0] : u.socorristas;
+              const nombreSoc = [soc?.primer_nombre, soc?.primer_apellido].filter(Boolean).join(' ').trim();
+              return {
+                id: String(u.id).toLowerCase(),
+                nombre: u.nombre_completo || nombreSoc || u.nombre_usuario || `Usuario ${String(u.id).slice(0, 6)}`,
+                role: String(u.role || 'usuario').toLowerCase(),
+                tipo_cuenta: String(u.tipo_cuenta || (u.role === 'socorrista' ? 'socorrista' : 'sistema')).toLowerCase(),
+                carnet: soc?.carnet || null,
+              };
+            })
+            .sort((a, b) => a.nombre.localeCompare(b.nombre))
+        );
+      }
+    } catch {
+      // Si falla, el usuario siempre puede segmentar por rol y tipo de cuenta
+    }
+  };
 
   const fetchAnuncios = async () => {
     setLoading(true);
     try {
+      let localStoredMap: Record<string, AnuncioAudienceRule> = {};
+      try {
+        const storedRaw = localStorage.getItem('cv_anuncios_local');
+        if (storedRaw) {
+          const parsedLocal = JSON.parse(storedRaw);
+          if (Array.isArray(parsedLocal)) {
+            parsedLocal.forEach((item: any) => {
+              if (item?.id && item?.audiencia) {
+                localStoredMap[item.id] = normalizeAnuncioAudience(item.audiencia);
+              }
+            });
+          }
+        }
+      } catch {
+        // ignore localStorage read errors
+      }
+
       // 1. Intentar Supabase
       const { data, error } = await supabase
         .from('anuncios')
@@ -112,17 +237,32 @@ export default function Anuncios() {
         .order('created_at', { ascending: false });
 
       if (!error && data && data.length > 0) {
-        setAnuncios(data);
+        const normalized = data.map((row: any) => ({
+          ...row,
+          audiencia:
+            row.audiencia !== undefined && row.audiencia !== null
+              ? normalizeAnuncioAudience(row.audiencia)
+              : localStoredMap[row.id] || { ...DEFAULT_ANUNCIO_AUDIENCE },
+        }));
+        setAnuncios(normalized);
         setLoading(false);
         return;
       }
 
       // 2. Intentar API local
-      const res = await fetch('/api/anuncios');
+      const res = await fetch('/api/anuncios?all=true');
       if (res.ok) {
         const localData = await res.json();
         if (localData && localData.length > 0) {
-          setAnuncios(localData);
+          setAnuncios(
+            localData.map((row: any) => ({
+              ...row,
+              mostrar_cuadro_dashboard: Boolean(row.mostrar_cuadro_dashboard),
+              mostrar_ticker_dashboard: Boolean(row.mostrar_ticker_dashboard),
+              activo: Boolean(row.activo),
+              audiencia: normalizeAnuncioAudience(row.audiencia),
+            }))
+          );
           setLoading(false);
           return;
         }
@@ -131,13 +271,23 @@ export default function Anuncios() {
       // 3. Fallback localStorage si no hay datos
       const stored = localStorage.getItem('cv_anuncios_local');
       if (stored) {
-        setAnuncios(JSON.parse(stored));
+        setAnuncios(
+          JSON.parse(stored).map((row: any) => ({
+            ...row,
+            audiencia: normalizeAnuncioAudience(row.audiencia),
+          }))
+        );
       }
     } catch (err) {
       console.warn('Error al cargar anuncios, revisando almacenamiento local:', err);
       const stored = localStorage.getItem('cv_anuncios_local');
       if (stored) {
-        setAnuncios(JSON.parse(stored));
+        setAnuncios(
+          JSON.parse(stored).map((row: any) => ({
+            ...row,
+            audiencia: normalizeAnuncioAudience(row.audiencia),
+          }))
+        );
       }
     } finally {
       setLoading(false);
@@ -170,6 +320,9 @@ export default function Anuncios() {
     setFormFechaExp('');
     setFormEnlaceUrl('');
     setFormEnlaceTexto('Más información');
+    setFormAudiencia({ ...DEFAULT_ANUNCIO_AUDIENCE });
+    setUserSearchTerm('');
+    setShowUserPicker(false);
     setFormImagenUrl('');
     setSelectedImageToUpload(null);
     setImagePreviewUrl(null);
@@ -202,6 +355,10 @@ export default function Anuncios() {
 
     setFormEnlaceUrl(anuncio.enlace_url || '');
     setFormEnlaceTexto(anuncio.enlace_texto || 'Más información');
+    const normalizedAudience = normalizeAnuncioAudience(anuncio.audiencia);
+    setFormAudiencia(normalizedAudience);
+    setUserSearchTerm('');
+    setShowUserPicker(normalizedAudience.userIds.length > 0);
     setFormImagenUrl(anuncio.imagen_url || '');
     setSelectedImageToUpload(null);
     setImagePreviewUrl(anuncio.imagen_url || null);
@@ -327,6 +484,29 @@ export default function Anuncios() {
       return;
     }
 
+    if (
+      formAudiencia.mode === 'incluir' &&
+      formAudiencia.roles.length === 0 &&
+      formAudiencia.accountTypes.length === 0 &&
+      formAudiencia.userIds.length === 0
+    ) {
+      setSaveError('Selecciona al menos un rol, tipo de cuenta o usuario específico para este anuncio, o elige "Todos".');
+      return;
+    }
+
+    const rawLink = formEnlaceUrl.trim();
+    const safeLink = rawLink ? sanitizeAnuncioUrl(rawLink) : null;
+    if (rawLink && !safeLink) {
+      setSaveError('La URL de redirección debe comenzar con https://, http:// o una ruta interna (/...)');
+      return;
+    }
+
+    const rawImageInput = formImagenUrl.trim();
+    if (rawImageInput && !selectedImageToUpload && !sanitizeAnuncioUrl(rawImageInput, { allowBlob: true })) {
+      setSaveError('La URL de imagen debe comenzar con https://, http:// o una ruta interna (/...)');
+      return;
+    }
+
     setSaving(true);
     setSaveError(null);
 
@@ -355,6 +535,7 @@ export default function Anuncios() {
       }
 
       const calculatedExp = calculateExpirationDate(formExpPreset);
+      const serializedAudience = serializeAnuncioAudienceForStorage(formAudiencia);
 
       const anuncioData: Partial<AnuncioItem> = {
         titulo: formTitulo.trim(),
@@ -364,23 +545,39 @@ export default function Anuncios() {
         mostrar_ticker_dashboard: formMostrarTicker,
         activo: formActivo,
         fecha_expiracion: calculatedExp,
-        enlace_url: formEnlaceUrl.trim() || null,
+        enlace_url: safeLink,
         enlace_texto: formEnlaceTexto.trim() || 'Más información',
-        imagen_url: finalImagenUrl.trim() || null,
+        imagen_url: sanitizeAnuncioUrl(finalImagenUrl.trim(), { allowBlob: true }),
         archivo_nombre: finalArchivoNombre.trim() || null,
-        archivo_url: finalArchivoUrl.trim() || null,
+        archivo_url: sanitizeAnuncioUrl(finalArchivoUrl.trim(), { allowBlob: true }),
         archivo_tamano: finalArchivoTamano.trim() || null,
+        audiencia: serializedAudience,
         autor_id: user?.id,
         autor_nombre: 'Cruz Verde Salvadoreña',
         updated_at: getElSalvadorIsoTimestamp()
       };
 
+      const isMissingAudienceCol = (err: any) =>
+        Boolean(err?.message && /audiencia/i.test(String(err.message)));
+
       if (editingAnuncio) {
         // Actualizar en Supabase
-        const { error: sbError } = await supabase
+        let { error: sbError } = await supabase
           .from('anuncios')
           .update(anuncioData)
           .eq('id', editingAnuncio.id);
+
+        if (sbError && isMissingAudienceCol(sbError)) {
+          const { audiencia: _omit, ...withoutAudience } = anuncioData;
+          const retryRes = await supabase
+            .from('anuncios')
+            .update(withoutAudience)
+            .eq('id', editingAnuncio.id);
+          sbError = retryRes.error;
+          setSchemaWarning('Falta ejecutar la Migración 68 en Supabase para guardar la segmentación de usuarios en la nube.');
+        } else if (!sbError) {
+          setSchemaWarning(null);
+        }
 
         if (sbError) {
           // Fallback a API local
@@ -398,7 +595,7 @@ export default function Anuncios() {
 
         logActivity('update', 'Anuncios', editingAnuncio.id, {
           titulo: formTitulo,
-          detalles: `Actualizó el anuncio "${formTitulo}"`
+          detalles: `Actualizó el anuncio "${formTitulo}" (${describeAnuncioAudience(serializedAudience)})`
         });
       } else {
         // Crear nuevo
@@ -410,9 +607,20 @@ export default function Anuncios() {
           created_at: getElSalvadorIsoTimestamp()
         };
 
-        const { error: sbError } = await supabase
+        let { error: sbError } = await supabase
           .from('anuncios')
           .insert([newRecord]);
+
+        if (sbError && isMissingAudienceCol(sbError)) {
+          const { audiencia: _omit, ...withoutAudience } = newRecord;
+          const retryRes = await supabase
+            .from('anuncios')
+            .insert([withoutAudience]);
+          sbError = retryRes.error;
+          setSchemaWarning('Falta ejecutar la Migración 68 en Supabase para guardar la segmentación de usuarios en la nube.');
+        } else if (!sbError) {
+          setSchemaWarning(null);
+        }
 
         if (sbError) {
           // Fallback a API local
@@ -429,7 +637,7 @@ export default function Anuncios() {
 
         logActivity('create', 'Anuncios', newId, {
           titulo: formTitulo,
-          detalles: `Publicó nuevo anuncio institucional: "${formTitulo}"`
+          detalles: `Publicó nuevo anuncio institucional: "${formTitulo}" (${describeAnuncioAudience(serializedAudience)})`
         });
       }
 
@@ -549,38 +757,143 @@ export default function Anuncios() {
   const totalTicker = anuncios.filter(a => a.activo && a.mostrar_ticker_dashboard && (!a.fecha_expiracion || new Date(a.fecha_expiracion) >= now)).length;
   const totalConAdjuntos = anuncios.filter(a => !!a.archivo_url).length;
 
-  const copySqlScript = () => {
-    const sqlText = `-- Migración SQL para Anuncios, Imágenes y Archivos
-CREATE TABLE IF NOT EXISTS public.anuncios (
-  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  titulo TEXT NOT NULL,
-  contenido TEXT NOT NULL,
-  tipo TEXT DEFAULT 'info',
-  prioridad INTEGER DEFAULT 1,
-  mostrar_cuadro_dashboard BOOLEAN DEFAULT true,
-  mostrar_ticker_dashboard BOOLEAN DEFAULT true,
-  activo BOOLEAN DEFAULT true,
-  fecha_expiracion TIMESTAMPTZ,
-  enlace_url TEXT,
-  enlace_texto TEXT DEFAULT 'Más información',
-  imagen_url TEXT,
-  archivo_nombre TEXT,
-  archivo_url TEXT,
-  archivo_tamano TEXT,
-  autor_id UUID REFERENCES auth.users(id) ON DELETE SET NULL,
-  autor_nombre TEXT,
-  vistas_count INTEGER DEFAULT 0,
-  created_at TIMESTAMPTZ DEFAULT timezone('utc'::text, now()) NOT NULL,
-  updated_at TIMESTAMPTZ DEFAULT timezone('utc'::text, now()) NOT NULL
-);
+  const SQL_MIGRACION_68 = `-- 68_anuncios_audiencia_usuarios.sql
+-- Agrega segmentación por audiencia (roles, tipos de cuenta o usuarios) y carrusel seguro
 
--- Migración idónea si la tabla ya existía previamente en Supabase
-ALTER TABLE public.anuncios ADD COLUMN IF NOT EXISTS imagen_url TEXT;
+ALTER TABLE public.anuncios
+  ADD COLUMN IF NOT EXISTS audiencia JSONB NOT NULL DEFAULT '{"mode":"todos","accountTypes":[],"roles":[],"userIds":[]}'::jsonb;
+
+UPDATE public.anuncios
+SET audiencia = '{"mode":"todos","accountTypes":[],"roles":[],"userIds":[]}'::jsonb
+WHERE audiencia IS NULL OR jsonb_typeof(audiencia) <> 'object';
+
+CREATE INDEX IF NOT EXISTS idx_anuncios_audiencia
+  ON public.anuncios USING GIN (audiencia);
+
+CREATE OR REPLACE FUNCTION public.can_manage_anuncios()
+RETURNS BOOLEAN
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_uid UUID := auth.uid();
+  v_email TEXT := lower(COALESCE(auth.jwt() ->> 'email', ''));
+  v_role TEXT := '';
+  v_custom JSONB := '{}'::jsonb;
+  v_role_perms JSONB := '{}'::jsonb;
+BEGIN
+  IF v_uid IS NULL THEN RETURN FALSE; END IF;
+  IF v_email = 'christopher.snap@gmail.com' THEN RETURN TRUE; END IF;
+
+  SELECT lower(COALESCE(ur.role, '')), COALESCE(ur.custom_permissions, '{}'::jsonb)
+  INTO v_role, v_custom
+  FROM public.user_roles ur
+  WHERE ur.id = v_uid AND COALESCE(ur.activo, TRUE) = TRUE
+    AND lower(COALESCE(ur.role, '')) NOT IN ('inactivo', 'pendiente')
+  LIMIT 1;
+
+  IF v_role IN ('admin', 'superadmin', 'administrador') THEN RETURN TRUE; END IF;
+  IF (v_custom ->> 'crear_anuncios') = 'true' OR (v_custom ->> 'edit_anuncios') = 'true' THEN
+    RETURN TRUE;
+  END IF;
+
+  IF v_role IS NOT NULL AND v_role <> '' THEN
+    SELECT COALESCE(rp.permissions, '{}'::jsonb) INTO v_role_perms
+    FROM public.role_permissions rp WHERE lower(rp.role) = v_role LIMIT 1;
+    IF (v_role_perms ->> 'crear_anuncios') = 'true' OR (v_role_perms ->> 'edit_anuncios') = 'true' THEN
+      RETURN TRUE;
+    END IF;
+  END IF;
+
+  RETURN FALSE;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.can_manage_anuncios() FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.can_manage_anuncios() TO authenticated;
+
+CREATE OR REPLACE FUNCTION public.anuncio_visible_para_usuario(p_audiencia JSONB)
+RETURNS BOOLEAN
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_uid UUID := auth.uid();
+  v_email TEXT := lower(COALESCE(auth.jwt() ->> 'email', ''));
+  v_mode TEXT := 'todos';
+  v_role TEXT := '';
+  v_tipo_cuenta TEXT := '';
+  v_socorrista_id INTEGER := NULL;
+  v_activo BOOLEAN := TRUE;
+  v_role_clean TEXT := 'usuario';
+  v_account_clean TEXT := 'sistema';
+  v_roles TEXT[] := ARRAY[]::TEXT[];
+  v_account_types TEXT[] := ARRAY[]::TEXT[];
+  v_user_ids TEXT[] := ARRAY[]::TEXT[];
+  v_is_super BOOLEAN := FALSE;
+  v_is_target BOOLEAN := FALSE;
+BEGIN
+  IF p_audiencia IS NULL OR jsonb_typeof(p_audiencia) <> 'object' THEN RETURN TRUE; END IF;
+  v_mode := lower(COALESCE(NULLIF(TRIM(p_audiencia ->> 'mode'), ''), 'todos'));
+  IF v_mode = 'todos' THEN RETURN TRUE; END IF;
+  IF v_uid IS NULL THEN RETURN FALSE; END IF;
+
+  SELECT ur.role, ur.tipo_cuenta, ur.socorrista_id, COALESCE(ur.activo, TRUE)
+  INTO v_role, v_tipo_cuenta, v_socorrista_id, v_activo
+  FROM public.user_roles ur WHERE ur.id = v_uid LIMIT 1;
+
+  IF v_activo = FALSE THEN RETURN FALSE; END IF;
+
+  v_role_clean := lower(COALESCE(NULLIF(TRIM(v_role), ''), CASE WHEN v_email = 'christopher.snap@gmail.com' THEN 'admin' ELSE 'usuario' END));
+  v_account_clean := lower(COALESCE(NULLIF(TRIM(v_tipo_cuenta), ''), CASE WHEN v_role_clean = 'socorrista' AND v_socorrista_id IS NOT NULL THEN 'socorrista' ELSE 'sistema' END));
+  v_is_super := (v_email = 'christopher.snap@gmail.com') OR (v_role_clean = 'superadmin');
+
+  IF jsonb_typeof(p_audiencia -> 'roles') = 'array' THEN
+    SELECT COALESCE(array_agg(lower(TRIM(val))), ARRAY[]::TEXT[]) INTO v_roles
+    FROM jsonb_array_elements_text(p_audiencia -> 'roles') AS val WHERE TRIM(val) <> '';
+  END IF;
+  IF jsonb_typeof(p_audiencia -> 'accountTypes') = 'array' THEN
+    SELECT COALESCE(array_agg(lower(TRIM(val))), ARRAY[]::TEXT[]) INTO v_account_types
+    FROM jsonb_array_elements_text(p_audiencia -> 'accountTypes') AS val WHERE TRIM(val) <> '';
+  END IF;
+  IF jsonb_typeof(p_audiencia -> 'userIds') = 'array' THEN
+    SELECT COALESCE(array_agg(lower(TRIM(val))), ARRAY[]::TEXT[]) INTO v_user_ids
+    FROM jsonb_array_elements_text(p_audiencia -> 'userIds') AS val WHERE TRIM(val) <> '';
+  END IF;
+
+  IF COALESCE(array_length(v_roles, 1), 0) = 0 AND COALESCE(array_length(v_account_types, 1), 0) = 0 AND COALESCE(array_length(v_user_ids, 1), 0) = 0 THEN
+    RETURN (v_mode = 'excluir');
+  END IF;
+
+  v_is_target := (lower(v_uid::text) = ANY(v_user_ids)) OR (v_account_clean = ANY(v_account_types)) OR (v_role_clean = ANY(v_roles)) OR (v_is_super AND ('admin' = ANY(v_roles) OR 'superadmin' = ANY(v_roles)));
+  IF v_mode = 'incluir' THEN RETURN v_is_target; END IF;
+  RETURN NOT v_is_target;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.anuncio_visible_para_usuario(JSONB) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.anuncio_visible_para_usuario(JSONB) TO authenticated;
 
 ALTER TABLE public.anuncios ENABLE ROW LEVEL SECURITY;
-CREATE POLICY "Usuarios autenticados pueden ver anuncios" ON public.anuncios FOR SELECT TO authenticated USING (activo = true OR EXISTS (SELECT 1 FROM public.user_roles WHERE id = auth.uid() AND role = 'admin'));
-CREATE POLICY "Admin y autorizados pueden insertar anuncios" ON public.anuncios FOR ALL TO authenticated USING (EXISTS (SELECT 1 FROM public.user_roles WHERE id = auth.uid() AND role = 'admin'));`;
-    navigator.clipboard.writeText(sqlText);
+DROP POLICY IF EXISTS "Usuarios autenticados pueden ver anuncios" ON public.anuncios;
+DROP POLICY IF EXISTS "Solo administradores pueden crear anuncios" ON public.anuncios;
+DROP POLICY IF EXISTS "Solo administradores pueden modificar anuncios" ON public.anuncios;
+DROP POLICY IF EXISTS "Solo administradores pueden eliminar anuncios" ON public.anuncios;
+DROP POLICY IF EXISTS "anuncios_select_authenticated" ON public.anuncios;
+DROP POLICY IF EXISTS "anuncios_insert_authorized" ON public.anuncios;
+DROP POLICY IF EXISTS "anuncios_update_authorized" ON public.anuncios;
+DROP POLICY IF EXISTS "anuncios_delete_authorized" ON public.anuncios;
+
+CREATE POLICY "anuncios_select_authenticated" ON public.anuncios FOR SELECT TO authenticated
+  USING (public.can_manage_anuncios() OR (COALESCE(activo, TRUE) = TRUE AND (fecha_expiracion IS NULL OR fecha_expiracion > now()) AND public.anuncio_visible_para_usuario(audiencia)));
+CREATE POLICY "anuncios_insert_authorized" ON public.anuncios FOR INSERT TO authenticated WITH CHECK (public.can_manage_anuncios());
+CREATE POLICY "anuncios_update_authorized" ON public.anuncios FOR UPDATE TO authenticated USING (public.can_manage_anuncios()) WITH CHECK (public.can_manage_anuncios());
+CREATE POLICY "anuncios_delete_authorized" ON public.anuncios FOR DELETE TO authenticated USING (public.can_manage_anuncios());`;
+
+  const copySqlScript = () => {
+    navigator.clipboard.writeText(SQL_MIGRACION_68);
     setSqlCopied(true);
     setTimeout(() => setSqlCopied(false), 2500);
   };
@@ -637,6 +950,22 @@ CREATE POLICY "Admin y autorizados pueden insertar anuncios" ON public.anuncios 
           )}
         </div>
       </div>
+
+      {schemaWarning && (
+        <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start space-x-2.5 text-xs text-amber-900">
+            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+            <span>{schemaWarning}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowSqlModal(true)}
+            className="px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold shrink-0 cursor-pointer"
+          >
+            Ver Script SQL (Migración 68)
+          </button>
+        </div>
+      )}
 
       {/* Tarjetas de Resumen y KPIs */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -824,11 +1153,34 @@ CREATE POLICY "Admin y autorizados pueden insertar anuncios" ON public.anuncios 
                           Sin expiración
                         </span>
                       )}
+
+                      {(() => {
+                        const aud = normalizeAnuncioAudience(anuncio.audiencia);
+                        const audLabel = describeAnuncioAudience(aud);
+                        const badgeStyle =
+                          aud.mode === 'incluir'
+                            ? 'bg-indigo-50 text-indigo-800 border-indigo-200'
+                            : aud.mode === 'excluir'
+                              ? 'bg-rose-50 text-rose-800 border-rose-200'
+                              : 'bg-slate-100 text-slate-700 border-slate-200';
+                        return (
+                          <span
+                            className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-2xs font-semibold border ${badgeStyle}`}
+                            title={audLabel}
+                          >
+                            <Users className="w-3 h-3 mr-1 shrink-0" />
+                            <span className="truncate max-w-[220px]">{audLabel}</span>
+                          </span>
+                        );
+                      })()}
                     </div>
 
                     <div className="flex items-center space-x-1.5">
                       <button
-                        onClick={() => setPreviewAnuncio(anuncio)}
+                        onClick={() => {
+                          setPreviewDismissNotice(false);
+                          setPreviewAnuncio(anuncio);
+                        }}
                         className="p-1.5 text-gray-500 hover:text-primary hover:bg-gray-100 rounded-lg transition-colors"
                         title="Ver cómo se ve en el Dashboard"
                       >
@@ -881,9 +1233,9 @@ CREATE POLICY "Admin y autorizados pueden insertar anuncios" ON public.anuncios 
                   {/* Enlace o Archivo adjunto si existen */}
                   {(anuncio.enlace_url || anuncio.archivo_url) && (
                     <div className="mt-4 flex flex-wrap items-center gap-2 pt-3 border-t border-gray-100">
-                      {anuncio.archivo_url && (
+                      {sanitizeAnuncioUrl(anuncio.archivo_url, { allowBlob: true }) && (
                         <a
-                          href={anuncio.archivo_url}
+                          href={sanitizeAnuncioUrl(anuncio.archivo_url, { allowBlob: true }) || '#'}
                           download={anuncio.archivo_nombre || 'archivo_anuncio'}
                           target="_blank"
                           rel="noopener noreferrer"
@@ -897,10 +1249,10 @@ CREATE POLICY "Admin y autorizados pueden insertar anuncios" ON public.anuncios 
                         </a>
                       )}
 
-                      {anuncio.enlace_url && (
+                      {sanitizeAnuncioUrl(anuncio.enlace_url) && (
                         <a
-                          href={anuncio.enlace_url}
-                          target={anuncio.enlace_url.startsWith('http') ? '_blank' : '_self'}
+                          href={sanitizeAnuncioUrl(anuncio.enlace_url) || '#'}
+                          target={sanitizeAnuncioUrl(anuncio.enlace_url)?.startsWith('http') ? '_blank' : '_self'}
                           rel="noopener noreferrer"
                           className="inline-flex items-center px-3 py-1.5 rounded-xl text-xs font-bold text-blue-800 bg-blue-50 hover:bg-blue-100 border border-blue-200 transition-colors"
                         >
@@ -1128,6 +1480,266 @@ CREATE POLICY "Admin y autorizados pueden insertar anuncios" ON public.anuncios 
                     </div>
                   </label>
                 </div>
+              </div>
+
+              {/* Audiencia / Público Objetivo */}
+              <div className="bg-indigo-50/40 p-4 rounded-2xl border border-indigo-200/80 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h4 className="text-xs font-bold text-indigo-950 uppercase tracking-wider flex items-center">
+                    <Users className="w-3.5 h-3.5 mr-1.5 text-indigo-600" />
+                    ¿A qué usuarios aparecerá este anuncio?
+                  </h4>
+                  <span className="text-[11px] font-semibold text-indigo-700 bg-white px-2.5 py-0.5 rounded-full border border-indigo-200">
+                    {describeAnuncioAudience(formAudiencia)}
+                  </span>
+                </div>
+
+                {/* Selector de modo */}
+                <div className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-white border border-indigo-100">
+                  {(
+                    [
+                      { id: 'todos', label: 'Todos los usuarios' },
+                      { id: 'incluir', label: 'Solo seleccionados' },
+                      { id: 'excluir', label: 'Ocultar a...' },
+                    ] as const
+                  ).map((m: { id: AudienceMode; label: string }) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => setFormAudiencia((prev) => ({ ...prev, mode: m.id }))}
+                      className={`py-2 px-2.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                        formAudiencia.mode === m.id
+                          ? 'bg-indigo-600 text-white shadow-xs'
+                          : 'text-gray-600 hover:text-gray-900 hover:bg-gray-50'
+                      }`}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
+
+                {formAudiencia.mode !== 'todos' && (
+                  <div className="space-y-3 pt-1">
+                    {/* Por Rol específico */}
+                    <div>
+                      <p className="text-[11px] font-bold text-gray-700 mb-1.5">
+                        Por rol de usuario (ej: Directores, Administradores, Socorristas):
+                      </p>
+                      <div className="flex flex-wrap gap-1.5">
+                        {availableRoles.map((r) => {
+                          const active = formAudiencia.roles.includes(r);
+                          return (
+                            <button
+                              key={r}
+                              type="button"
+                              onClick={() =>
+                                setFormAudiencia((prev) => {
+                                  const exists = prev.roles.includes(r);
+                                  return {
+                                    ...prev,
+                                    roles: exists
+                                      ? prev.roles.filter((item) => item !== r)
+                                      : [...prev.roles, r],
+                                  };
+                                })
+                              }
+                              className={`px-2.5 py-1.5 rounded-xl border text-xs font-semibold transition-all cursor-pointer ${
+                                active
+                                  ? formAudiencia.mode === 'incluir'
+                                    ? 'bg-emerald-600 border-emerald-600 text-white shadow-2xs'
+                                    : 'bg-rose-600 border-rose-600 text-white shadow-2xs'
+                                  : 'bg-white border-gray-200 text-gray-700 hover:bg-gray-50'
+                              }`}
+                            >
+                              {formatRoleLabel(r)}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Por Tipo de Cuenta */}
+                    <div>
+                      <p className="text-[11px] font-bold text-gray-700 mb-1.5">Por tipo de cuenta:</p>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        {(
+                          [
+                            { key: 'sistema', label: 'Usuarios del Sistema (Administrativos / Jefaturas)' },
+                            { key: 'socorrista', label: 'Socorristas (Ingreso por Carnet)' },
+                          ] as const
+                        ).map((acc: { key: AccountTypeKey; label: string }) => {
+                          const active = formAudiencia.accountTypes.includes(acc.key);
+                          return (
+                            <button
+                              key={acc.key}
+                              type="button"
+                              onClick={() =>
+                                setFormAudiencia((prev) => {
+                                  const exists = prev.accountTypes.includes(acc.key);
+                                  return {
+                                    ...prev,
+                                    accountTypes: exists
+                                      ? prev.accountTypes.filter((item) => item !== acc.key)
+                                      : [...prev.accountTypes, acc.key],
+                                  };
+                                })
+                              }
+                              className={`px-3 py-2 rounded-xl border text-xs font-semibold text-left transition-colors cursor-pointer ${
+                                active
+                                  ? formAudiencia.mode === 'incluir'
+                                    ? 'bg-emerald-50 border-emerald-400 text-emerald-900'
+                                    : 'bg-rose-50 border-rose-300 text-rose-900'
+                                  : 'bg-white border-gray-200 text-gray-700 hover:bg-gray-50'
+                              }`}
+                            >
+                              {acc.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Usuarios específicos (opcional) */}
+                    <div className="bg-white rounded-xl border border-indigo-100 overflow-hidden">
+                      <button
+                        type="button"
+                        onClick={() => setShowUserPicker((prev) => !prev)}
+                        className="w-full px-3 py-2.5 flex items-center justify-between text-xs font-bold text-gray-800 hover:bg-gray-50 transition-colors cursor-pointer"
+                      >
+                        <span className="flex items-center">
+                          <UserCheck className="w-3.5 h-3.5 mr-1.5 text-indigo-600" />
+                          Usuarios específicos (opcional)
+                          {formAudiencia.userIds.length > 0 && (
+                            <span className="ml-2 px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-800 text-[10px] font-bold">
+                              {formAudiencia.userIds.length} seleccionados
+                            </span>
+                          )}
+                        </span>
+                        <ChevronDown
+                          className={`w-4 h-4 text-gray-400 transition-transform ${
+                            showUserPicker ? 'rotate-180' : ''
+                          }`}
+                        />
+                      </button>
+
+                      {formAudiencia.userIds.length > 0 && (
+                        <div className="px-3 pb-2.5 flex flex-wrap gap-1.5 border-t border-gray-100 pt-2">
+                          {formAudiencia.userIds.map((uid) => {
+                            const label =
+                              formAudiencia.userLabels?.[uid] ||
+                              destinatarios.find((u) => u.id === uid)?.nombre ||
+                              `Usuario (${uid.slice(0, 6)})`;
+                            return (
+                              <span
+                                key={uid}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-indigo-50 text-indigo-900 border border-indigo-200 text-[11px] font-semibold"
+                              >
+                                <span>{label}</span>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setFormAudiencia((prev) => {
+                                      const nextLabels = { ...(prev.userLabels || {}) };
+                                      delete nextLabels[uid];
+                                      return {
+                                        ...prev,
+                                        userIds: prev.userIds.filter((id) => id !== uid),
+                                        userLabels: nextLabels,
+                                      };
+                                    })
+                                  }
+                                  className="text-indigo-500 hover:text-indigo-900 cursor-pointer"
+                                  title="Quitar usuario"
+                                >
+                                  <X className="w-3 h-3" />
+                                </button>
+                              </span>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      {showUserPicker && (
+                        <div className="p-3 border-t border-gray-100 space-y-2 bg-gray-50/50">
+                          <div className="relative">
+                            <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-gray-400" />
+                            <input
+                              type="text"
+                              value={userSearchTerm}
+                              onChange={(e) => setUserSearchTerm(e.target.value)}
+                              placeholder="Buscar por nombre, rol o carnet..."
+                              className="w-full pl-8 pr-3 py-1.5 text-xs border border-gray-300 rounded-lg bg-white focus:ring-indigo-500 focus:border-indigo-500"
+                            />
+                          </div>
+
+                          <div className="max-h-40 overflow-y-auto space-y-1 pr-1">
+                            {destinatarios
+                              .filter((u) => {
+                                const q = userSearchTerm.trim().toLowerCase();
+                                if (!q) return true;
+                                return (
+                                  u.nombre.toLowerCase().includes(q) ||
+                                  u.role.toLowerCase().includes(q) ||
+                                  (u.carnet || '').toLowerCase().includes(q)
+                                );
+                              })
+                              .slice(0, 50)
+                              .map((u) => {
+                                const checked = formAudiencia.userIds.includes(u.id);
+                                return (
+                                  <label
+                                    key={u.id}
+                                    className={`flex items-center justify-between px-2.5 py-1.5 rounded-lg border text-xs cursor-pointer transition-colors ${
+                                      checked
+                                        ? 'bg-indigo-50 border-indigo-300 text-indigo-950'
+                                        : 'bg-white border-gray-200 text-gray-700 hover:bg-gray-50'
+                                    }`}
+                                  >
+                                    <div className="flex items-center space-x-2 min-w-0">
+                                      <input
+                                        type="checkbox"
+                                        checked={checked}
+                                        onChange={() =>
+                                          setFormAudiencia((prev) => {
+                                            const nextLabels = { ...(prev.userLabels || {}) };
+                                            if (checked) {
+                                              delete nextLabels[u.id];
+                                              return {
+                                                ...prev,
+                                                userIds: prev.userIds.filter((id) => id !== u.id),
+                                                userLabels: nextLabels,
+                                              };
+                                            }
+                                            nextLabels[u.id] = u.nombre;
+                                            return {
+                                              ...prev,
+                                              userIds: [...prev.userIds, u.id],
+                                              userLabels: nextLabels,
+                                            };
+                                          })
+                                        }
+                                        className="rounded text-indigo-600 focus:ring-indigo-500 h-3.5 w-3.5"
+                                      />
+                                      <span className="font-semibold truncate">{u.nombre}</span>
+                                    </div>
+                                    <span className="text-[10px] font-semibold text-gray-500 shrink-0 ml-2">
+                                      {formatRoleLabel(u.role)}
+                                      {u.carnet ? ` · ${u.carnet}` : ''}
+                                    </span>
+                                  </label>
+                                );
+                              })}
+                            {destinatarios.length === 0 && (
+                              <p className="text-[11px] text-gray-500 text-center py-2">
+                                No se pudieron cargar usuarios individuales; puedes segmentar por rol o tipo de cuenta.
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* Tiempo de Visualización / Expiración */}
@@ -1423,13 +2035,19 @@ CREATE POLICY "Admin y autorizados pueden insertar anuncios" ON public.anuncios 
             <div className="p-6 space-y-6">
               {/* Vista 1: Cuadro Notificación Superior */}
               <div>
-                <p className="text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">
-                  1. Cuadro de Notificación Superior (con botón de cierre X):
-                </p>
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                  <p className="text-xs font-bold text-gray-500 uppercase tracking-wider">
+                    1. Cuadro de Notificación / Slide en Dashboard:
+                  </p>
+                  <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-indigo-50 text-indigo-800 border border-indigo-200">
+                    <Users className="w-3 h-3 mr-1" />
+                    {describeAnuncioAudience(previewAnuncio.audiencia)}
+                  </span>
+                </div>
                 <div className="p-5 rounded-2xl border border-primary/20 bg-primary/5 relative shadow-xs">
                   <button 
-                    onClick={() => alert('Este botón cerrará la notificación en el Dashboard')}
-                    className="absolute top-4 right-4 text-gray-400 hover:text-gray-700 p-1 rounded-lg hover:bg-white/60 transition-colors"
+                    onClick={() => setPreviewDismissNotice(true)}
+                    className="absolute top-4 right-4 text-gray-400 hover:text-gray-700 p-1 rounded-lg hover:bg-white/60 transition-colors cursor-pointer"
                     title="Cerrar notificación"
                   >
                     <X className="w-5 h-5" />
@@ -1438,17 +2056,22 @@ CREATE POLICY "Admin y autorizados pueden insertar anuncios" ON public.anuncios 
                     <div className="p-2.5 bg-primary text-white rounded-xl flex-shrink-0 shadow-xs">
                       <Megaphone className="w-5 h-5" />
                     </div>
-                    <div>
-                      <span className="inline-block px-2 py-0.5 rounded-full text-2xs font-extrabold uppercase tracking-wider bg-primary/10 text-primary mb-1">
-                        {previewAnuncio.tipo}
-                      </span>
+                    <div className="flex-1 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2 mb-1">
+                        <span className="inline-block px-2 py-0.5 rounded-full text-2xs font-extrabold uppercase tracking-wider bg-primary/10 text-primary">
+                          {previewAnuncio.tipo}
+                        </span>
+                        <span className="text-[11px] font-semibold text-gray-500 bg-white/80 px-2 py-0.5 rounded-full border border-gray-200">
+                          Slide automático cuando hay 2+ anuncios vigentes
+                        </span>
+                      </div>
                       <h4 className="text-base font-extrabold text-gray-900">{previewAnuncio.titulo}</h4>
                       
                       {/* Imagen si existe */}
-                      {previewAnuncio.imagen_url && (
+                      {sanitizeAnuncioUrl(previewAnuncio.imagen_url, { allowBlob: true }) && (
                         <div className="mt-3 rounded-xl overflow-hidden border border-gray-200 bg-white max-h-56">
                           <img 
-                            src={previewAnuncio.imagen_url} 
+                            src={sanitizeAnuncioUrl(previewAnuncio.imagen_url, { allowBlob: true }) || ''} 
                             alt={previewAnuncio.titulo} 
                             className="w-full h-44 object-cover object-center"
                             onError={(e) => { (e.target as HTMLElement).style.display = 'none'; }}
@@ -1459,9 +2082,9 @@ CREATE POLICY "Admin y autorizados pueden insertar anuncios" ON public.anuncios 
                       <p className="mt-2 text-sm text-gray-700 leading-relaxed whitespace-pre-line">{previewAnuncio.contenido}</p>
                       
                       <div className="mt-3.5 flex flex-wrap items-center gap-2">
-                        {previewAnuncio.archivo_url && (
+                        {sanitizeAnuncioUrl(previewAnuncio.archivo_url, { allowBlob: true }) && (
                           <a
-                            href={previewAnuncio.archivo_url}
+                            href={sanitizeAnuncioUrl(previewAnuncio.archivo_url, { allowBlob: true }) || '#'}
                             download
                             className="inline-flex items-center px-3 py-1.5 rounded-xl text-xs font-bold text-emerald-800 bg-emerald-100 hover:bg-emerald-200 transition-colors"
                           >
@@ -1469,9 +2092,11 @@ CREATE POLICY "Admin y autorizados pueden insertar anuncios" ON public.anuncios 
                             Descargar: {previewAnuncio.archivo_nombre || 'Archivo Adjunto'}
                           </a>
                         )}
-                        {previewAnuncio.enlace_url && (
+                        {sanitizeAnuncioUrl(previewAnuncio.enlace_url) && (
                           <a
-                            href={previewAnuncio.enlace_url}
+                            href={sanitizeAnuncioUrl(previewAnuncio.enlace_url) || '#'}
+                            target={sanitizeAnuncioUrl(previewAnuncio.enlace_url)?.startsWith('http') ? '_blank' : '_self'}
+                            rel="noopener noreferrer"
                             className="inline-flex items-center px-3 py-1.5 rounded-xl text-xs font-bold text-blue-800 bg-blue-100 hover:bg-blue-200 transition-colors"
                           >
                             {previewAnuncio.enlace_texto || 'Más información'}
@@ -1482,6 +2107,11 @@ CREATE POLICY "Admin y autorizados pueden insertar anuncios" ON public.anuncios 
                     </div>
                   </div>
                 </div>
+                {previewDismissNotice && (
+                  <p className="mt-2 text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2">
+                    En el Dashboard real, este botón oculta este anuncio específico para el usuario y muestra automáticamente el siguiente anuncio del carrusel si hay más disponibles.
+                  </p>
+                )}
               </div>
 
               {/* Vista 2: Línea de texto / Slider de Noticias */}
@@ -1525,10 +2155,10 @@ CREATE POLICY "Admin y autorizados pueden insertar anuncios" ON public.anuncios 
                 </div>
                 <div>
                   <h3 className="text-base font-extrabold text-gray-900">
-                    Script SQL para Base de Datos Supabase (Migración 21)
+                    Script SQL para Base de Datos Supabase (Migración 68)
                   </h3>
                   <p className="text-xs text-gray-500">
-                    Copia y ejecuta este script en el SQL Editor de tu proyecto Supabase para habilitar las tablas y políticas.
+                    Ejecuta este script en el SQL Editor de Supabase para habilitar el filtro de usuarios/roles en anuncios y sus políticas de seguridad.
                   </p>
                 </div>
               </div>
@@ -1544,7 +2174,7 @@ CREATE POLICY "Admin y autorizados pueden insertar anuncios" ON public.anuncios 
               <div className="relative bg-gray-900 rounded-2xl p-4 font-mono text-xs text-emerald-400 overflow-x-auto max-h-96">
                 <button
                   onClick={copySqlScript}
-                  className="absolute top-3 right-3 inline-flex items-center px-3 py-1.5 rounded-lg text-2xs font-bold bg-white/10 hover:bg-white/20 text-white transition-colors"
+                  className="sticky top-0 float-right inline-flex items-center px-3 py-1.5 rounded-lg text-2xs font-bold bg-white/10 hover:bg-white/20 text-white transition-colors"
                 >
                   {sqlCopied ? (
                     <>
@@ -1559,58 +2189,14 @@ CREATE POLICY "Admin y autorizados pueden insertar anuncios" ON public.anuncios 
                   )}
                 </button>
                 <pre className="whitespace-pre-wrap leading-relaxed">
-{`-- 21_archivos_y_anuncios_sistema.sql
--- TABLA DE ANUNCIOS:
-CREATE TABLE IF NOT EXISTS public.anuncios (
-  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  titulo TEXT NOT NULL,
-  contenido TEXT NOT NULL,
-  tipo TEXT DEFAULT 'info',
-  prioridad INTEGER DEFAULT 1,
-  mostrar_cuadro_dashboard BOOLEAN DEFAULT true,
-  mostrar_ticker_dashboard BOOLEAN DEFAULT true,
-  activo BOOLEAN DEFAULT true,
-  fecha_expiracion TIMESTAMPTZ,
-  enlace_url TEXT,
-  enlace_texto TEXT DEFAULT 'Más información',
-  imagen_url TEXT,
-  archivo_nombre TEXT,
-  archivo_url TEXT,
-  archivo_tamano TEXT,
-  autor_id UUID REFERENCES auth.users(id) ON DELETE SET NULL,
-  autor_nombre TEXT,
-  vistas_count INTEGER DEFAULT 0,
-  created_at TIMESTAMPTZ DEFAULT timezone('utc'::text, now()) NOT NULL,
-  updated_at TIMESTAMPTZ DEFAULT timezone('utc'::text, now()) NOT NULL
-);
-
--- Si la tabla ya fue creada previamente, añadir columna de imagen:
-ALTER TABLE public.anuncios ADD COLUMN IF NOT EXISTS imagen_url TEXT;
-
-ALTER TABLE public.anuncios ENABLE ROW LEVEL SECURITY;
-
-CREATE POLICY "Usuarios autenticados pueden ver anuncios" 
-  ON public.anuncios FOR SELECT TO authenticated 
-  USING (activo = true OR EXISTS (SELECT 1 FROM public.user_roles WHERE id = auth.uid() AND role = 'admin'));
-
-CREATE POLICY "Admin y autorizados pueden crear anuncios" 
-  ON public.anuncios FOR INSERT TO authenticated 
-  WITH CHECK (EXISTS (SELECT 1 FROM public.user_roles WHERE id = auth.uid() AND role = 'admin'));
-
-CREATE POLICY "Admin y autorizados pueden actualizar anuncios" 
-  ON public.anuncios FOR UPDATE TO authenticated 
-  USING (EXISTS (SELECT 1 FROM public.user_roles WHERE id = auth.uid() AND role = 'admin'));
-
-CREATE POLICY "Admin y autorizados pueden borrar anuncios" 
-  ON public.anuncios FOR DELETE TO authenticated 
-  USING (EXISTS (SELECT 1 FROM public.user_roles WHERE id = auth.uid() AND role = 'admin'));`}
+                  {SQL_MIGRACION_68}
                 </pre>
               </div>
             </div>
 
             <div className="px-6 py-4 bg-gray-50 border-t border-gray-200 flex items-center justify-between">
               <span className="text-xs text-gray-500 font-medium">
-                Archivo completo disponible en: <code className="bg-gray-200 px-1.5 py-0.5 rounded text-gray-800">/21_archivos_y_anuncios_sistema.sql</code>
+                Archivo completo disponible en: <code className="bg-gray-200 px-1.5 py-0.5 rounded text-gray-800">/68_anuncios_audiencia_usuarios.sql</code>
               </span>
               <button
                 onClick={() => setShowSqlModal(false)}

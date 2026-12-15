@@ -298,25 +298,35 @@ export default function ModalDisenadorCorreos({
         remitenteCorreo: remitenteGlobal,
         destinatarioCorreo: 'administracion@cruzverde.org.sv',
         destinatarioNombre: 'Departamento Administrativo',
-        asunto: 'Solicitud de Compra SC-2026-0042 - Seccional Santa Anita',
+        asunto: 'Solicitud de Mantenimiento SC-2026-0042 - Seccional Santa Anita',
         seccionalNombre: 'Seccional Santa Anita',
       }, {
         numeroSolicitud: 'SC-2026-0042',
         fecha: formatFechaSV(new Date(), { year: 'numeric', month: 'long', day: 'numeric' }),
+        fechaEnvio: `${formatFechaSV(new Date())} · 10:30 AM`,
+        horaSolicitud: '10:30 AM',
         seccional: 'Seccional Santa Anita (San Salvador)',
         solicitante: 'Lic. Roberto Gómez',
+        cargoSolicitante: 'Director Seccional',
         director: 'Lic. Roberto Gómez (Director Seccional)',
-        vehiculoOEquipo: 'Ambulancia Tipo A (M-04) - Placa MB-4592',
-        urgencia: 'Alta',
-        justificacion: 'Reemplazo urgente de pastillas de frenos delanteros y amortiguadores traseros para garantizar la operatividad continua de la unidad en traslados de emergencia hacia el Hospital Bloom y Hospital Rosales.',
+        tipo: 'Repuestos para Vehículo',
+        estado: 'Aprobada',
+        esParaVehiculo: true,
+        vehiculoPlaca: 'MB-4592',
+        vehiculoDescripcion: 'Ambulancia Tipo A (M-04)',
+        urgencia: 'Urgente',
+        justificacion: 'Reemplazo urgente de pastillas de frenos delanteros y amortiguadores traseros para garantizar la operatividad continua de la unidad en traslados de emergencia.',
         proveedorSugerido: 'Repuestos Los Héroes S.A. de C.V.',
-        items: [
-          { descripcion: 'Juego de pastillas de freno delanteras cerámicas', cantidad: 2, unidad: 'juegos', precioEstimado: 45.00, subtotal: 90.00 },
-          { descripcion: 'Amortiguadores traseros reforzados gas', cantidad: 2, unidad: 'pares', precioEstimado: 85.50, subtotal: 171.00 },
-          { descripcion: 'Mano de obra certificada e instalación mecánica', cantidad: 1, unidad: 'servicio', precioEstimado: 60.00, subtotal: 60.00 }
-        ],
         totalEstimado: 321.00,
-        nombreArchivoPdf: 'Solicitud_Compra_SC-2026-0042.pdf'
+        fechaAprobacionTexto: `${formatFechaSV(new Date())} · 11:15 AM`,
+        aprobadoPor: 'Administración Central',
+        mostrarCosto: true,
+        mostrarProveedor: true,
+        mostrarVehiculo: true,
+        mostrarUrgencia: true,
+        mostrarCargo: true,
+        mostrarHistorialEstados: true,
+        nombreArchivoPdf: 'Solicitud_Mantenimiento_SC-2026-0042.pdf'
       }, currentDesign);
     }
 
@@ -622,7 +632,7 @@ ON CONFLICT (clave) DO UPDATE SET valor = EXCLUDED.valor;`;
     setTestSuccess(null);
     setTestError(null);
     try {
-      const asuntoTest = `[PRUEBA] Diseño de Correo - ${previewTab === 'compra' ? 'Solicitud de Compra' : (previewTab === 'combustible' ? 'Solicitud de Combustible' : 'Notificación de Acceso')}`;
+      const asuntoTest = `[PRUEBA] Diseño de Correo - ${previewTab === 'compra' ? 'Solicitud de Mantenimiento' : (previewTab === 'combustible' ? 'Solicitud de Combustible' : 'Notificación de Acceso')}`;
       
       const resData = await sendEmailNotification({
         remitente: `${remitenteNombreGlobal} <${remitenteGlobal}>`,

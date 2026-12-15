@@ -35,22 +35,53 @@ export interface EmailTemplateParams {
 
 export interface DatosSolicitudCompra {
   numeroSolicitud: string;
+  folio?: string;
   fecha: string;
+  fechaEnvio?: string;
+  horaSolicitud?: string;
   seccional: string;
   solicitante: string;
-  director: string;
+  cargoSolicitante?: string;
+  director?: string;
+  subdirector?: string;
+  tipo?: string;
+  estado?: string;
   vehiculoOEquipo?: string;
-  urgencia: 'Baja' | 'Media' | 'Alta' | 'Urgente';
+  vehiculoPlaca?: string;
+  vehiculoDescripcion?: string;
+  esParaVehiculo?: boolean;
+  urgencia?: 'Baja' | 'Media' | 'Alta' | 'Urgente' | 'Normal' | 'Emergencia';
   justificacion: string;
-  proveedorSugerido?: string;
-  items: Array<{
+  proveedorSugerido?: string | null;
+  items?: Array<{
     descripcion: string;
     cantidad: number;
     unidad?: string;
     precioEstimado?: number;
     subtotal?: number;
   }>;
-  totalEstimado: number;
+  totalEstimado?: number | null;
+  cotizacionesCount?: number;
+  fechaAprobacionTexto?: string | null;
+  aprobadoPor?: string | null;
+  fechaFinalizacionTexto?: string | null;
+  finalizadoPor?: string | null;
+  historialEstados?: Array<{
+    estado_anterior?: string | null;
+    estado_nuevo: string;
+    fecha: string;
+    usuario_nombre: string;
+    comentario?: string | null;
+  }>;
+  mostrarCosto?: boolean;
+  mostrarProveedor?: boolean;
+  mostrarVehiculo?: boolean;
+  mostrarUrgencia?: boolean;
+  mostrarCargo?: boolean;
+  mostrarCotizaciones?: boolean;
+  mostrarHistorialEstados?: boolean;
+  logoUrl?: string;
+  subtituloSecundario?: string;
   nombreArchivoPdf?: string;
   pdfUrl?: string;
 }
@@ -64,6 +95,7 @@ export interface DatosSolicitudCombustible {
   seccional?: string;
   seccionalNombre?: string;
   director?: string;
+  subdirector?: string;
   solicitante?: string;
   telefonoSolicitante?: string;
   correoSolicitante?: string;
@@ -487,17 +519,30 @@ export function generarTextoCorreoCambioPassword(params: {
 }
 
 
+function sanitizeHttpUrl(rawUrl: unknown, fallback = ''): string {
+  const val = String(rawUrl ?? '').trim();
+  if (!val) return fallback;
+  if (/^https?:\/\//i.test(val) || val.startsWith('/')) {
+    return val;
+  }
+  return fallback;
+}
+
 /**
- * 3. Genera el correo para Solicitudes de Compra y Mantenimiento
- * Incluye el FORMULARIO COMPLETO LLENO y el PDF OFICIAL ADJUNTO generado.
+ * 3. Genera el correo para Solicitudes de Mantenimiento
+ * Replica el formato institucional de Solicitud de Combustible:
+ * - Hora exacta de solicitud (El Salvador)
+ * - Registro de aprobación, finalización y tabla de cambios de estado
+ * - Solo incluye los campos habilitados en el formulario (oculta costo, proveedor, etc. cuando están desactivados)
  */
 export function generarHtmlCorreoCompra(
-  paramsOrUnified: any, 
-  datosArg?: DatosSolicitudCompra, 
+  paramsOrUnified: any,
+  datosArg?: DatosSolicitudCompra,
   design?: EmailDesignConfig
 ): string {
-  const cfg = { ...DEFAULT_EMAIL_DESIGN, ...getStoredDesignConfig(), ...design };
-  
+  const stored = getStoredDesignConfig();
+  const cfg = { ...DEFAULT_EMAIL_DESIGN, ...stored, ...design };
+
   let p: any;
   let d: any;
 
@@ -509,69 +554,118 @@ export function generarHtmlCorreoCompra(
     p = {
       remitenteNombre: 'Cruz Verde Salvadoreña (No Responder)',
       remitenteCorreo: 'notificaciones@cruzverdesv.org',
-      asunto: d.asunto || `Solicitud de Compra: ${d.folio || d.numeroSolicitud || 'SC-CVS'} - ${d.seccional || ''}`
+      asunto:
+        d.asunto ||
+        `Solicitud de Mantenimiento: ${d.folio || d.numeroSolicitud || 'SC-CVS'} - ${d.seccional || ''}`,
     };
   }
 
-  const codigo = d.numeroSolicitud || d.folio || 'SC-CVS';
-  const pdfName = d.nombreArchivoPdf || `Solicitud_Compra_${codigo}.pdf`;
-  const pdfUrl = d.pdfUrl || getOfficialSolicitudPdfUrl('compra', codigo);
-  const items = Array.isArray(d.items) && d.items.length > 0 
-    ? d.items 
-    : [{ descripcion: d.justificacion || d.descripcion || 'Bienes o servicios solicitados', cantidad: 1, unidad: 'Serv/Lote', precioEstimado: d.totalEstimado || 0, subtotal: d.totalEstimado || 0 }];
+  const codigo = String(d.numeroSolicitud || d.folio || 'SC-CVS');
+  const pdfName = String(d.nombreArchivoPdf || `Solicitud_Mantenimiento_${codigo}.pdf`);
+  const pdfUrl = sanitizeHttpUrl(d.pdfUrl || getOfficialSolicitudPdfUrl('compra', codigo), '#');
+  const asuntoStr = String(p.asunto || `Solicitud de Mantenimiento: ${codigo}`);
 
-  const itemsRows = items.map((it: any, idx: number) => `
-    <tr style="border-bottom: 1px solid #f1f5f9; ${idx % 2 === 1 ? 'background-color: #fafbfc;' : ''}">
-      <td style="padding: 10px 12px; font-size: 13px; color: #1e293b; font-weight: 500;">${it.descripcion}</td>
-      <td style="padding: 10px 12px; font-size: 13px; color: #475569; text-align: center;">${it.cantidad || 1} ${it.unidad || 'und'}</td>
-      <td style="padding: 10px 12px; font-size: 13px; color: #475569; text-align: right;">$${Number(it.precioEstimado || 0).toFixed(2)}</td>
-      <td style="padding: 10px 12px; font-size: 13px; color: #0f172a; font-weight: 700; text-align: right;">$${Number(it.subtotal || ((it.cantidad || 1) * (it.precioEstimado || 0))).toFixed(2)}</td>
-    </tr>
-  `).join('');
+  const resolvedLogoUrl = sanitizeHttpUrl(
+    resolveBestEmailLogoUrl(design?.logoUrl || d.logoUrl, stored.logoUrl),
+    DEFAULT_EMAIL_DESIGN.logoUrl
+  );
+  const showLogo = cfg.mostrarLogo !== false && Boolean(resolvedLogoUrl);
+  const subtituloSecundario = String(d.subtituloSecundario || 'Documento Oficial Administrativo');
 
-  const params = p;
-  const datos = {
-    ...d,
-    numeroSolicitud: codigo,
-    seccionalNombre: d.seccionalNombre || d.seccional || 'Cruz Verde',
-    solicitante: d.solicitante || d.solicitado_por || 'Director',
-    cargo: d.cargo || d.cargoSolicitante || 'Director',
-    tipo: d.tipo || d.tipoSolicitud || 'General',
-    totalEstimado: d.totalEstimado !== undefined ? d.totalEstimado : (d.montoEstimado || 0)
-  };
+  const fechaHoraSv = d.fechaEnvio
+    ? `${String(d.fechaEnvio)} (Hora de El Salvador)`
+    : d.fecha && d.horaSolicitud
+      ? `${String(d.fecha)} · ${String(d.horaSolicitud)} (Hora de El Salvador)`
+      : `${String(d.fecha || formatFechaHoraSV(new Date()))} (Hora de El Salvador)`;
+
+  // Reglas estrictas de visibilidad: solo mostrar si están activos en configuración
+  const showCosto = d.mostrarCosto !== false;
+  const showProveedor = d.mostrarProveedor !== false;
+  const showVehiculo = d.mostrarVehiculo !== false;
+  const showUrgencia = d.mostrarUrgencia !== false;
+  const showCargo = d.mostrarCargo !== false;
+  const showCotizaciones = d.mostrarCotizaciones !== false;
+  const showHistorial = d.mostrarHistorialEstados !== false;
+
+  const seccionalStr = String(d.seccional || d.seccionalNombre || 'Cruz Verde');
+  const solicitanteStr = String(d.solicitante || d.solicitado_por || d.director || 'Solicitante');
+  const directorStr = String(d.director || '').trim();
+  const subdirectorStr = String(d.subdirector || '').trim();
+  const cargoStr = String(d.cargoSolicitante || d.cargo || '').trim();
+  const tipoStr = String(d.tipo || d.tipoSolicitud || 'Mantenimiento General');
+  const estadoStr = String(d.estado || 'Pendiente');
+  const urgenciaStr = String(d.urgencia || d.prioridad || '').trim();
+
+  const vehiculoStr =
+    d.vehiculoOEquipo ||
+    (d.esParaVehiculo && (d.vehiculoPlaca || d.vehiculoDescripcion)
+      ? [d.vehiculoPlaca ? `Placa ${d.vehiculoPlaca}` : '', d.vehiculoDescripcion || ''].filter(Boolean).join(' — ')
+      : '');
+
+  const proveedorStr = String(d.proveedorSugerido || '').trim();
+  const montoNum =
+    d.totalEstimado !== undefined && d.totalEstimado !== null && d.totalEstimado !== ''
+      ? Number(d.totalEstimado)
+      : d.montoEstimado !== undefined && d.montoEstimado !== null && d.montoEstimado !== ''
+        ? Number(d.montoEstimado)
+        : null;
+  const costoDisplay =
+    montoNum !== null && !Number.isNaN(montoNum) && montoNum > 0
+      ? `$${montoNum.toFixed(2)} USD`
+      : montoNum === 0 && d.montoEstimado !== null && d.montoEstimado !== undefined
+        ? '$0.00 USD'
+        : 'Por cotizar';
+
+  const cotizacionesCount = Number(d.cotizacionesCount || 0);
+  const justificacionStr = String(d.justificacion || d.descripcion || 'Sin detalle ingresado.');
+
+  const fechaAprobacionTexto = d.fechaAprobacionTexto ? String(d.fechaAprobacionTexto) : null;
+  const aprobadoPor = d.aprobadoPor ? String(d.aprobadoPor) : null;
+  const fechaFinalizacionTexto = d.fechaFinalizacionTexto ? String(d.fechaFinalizacionTexto) : null;
+  const finalizadoPor = d.finalizadoPor ? String(d.finalizadoPor) : null;
+
+  const historialArr = Array.isArray(d.historialEstados) ? d.historialEstados : [];
+  const historialRowsHtml = historialArr
+    .map((h: any, idx: number) => {
+      const transicion = h.estado_anterior
+        ? `${escapeHtmlSafe(h.estado_anterior)} → ${escapeHtmlSafe(h.estado_nuevo)}`
+        : escapeHtmlSafe(h.estado_nuevo);
+      const fechaTxt = escapeHtmlSafe(formatFechaHoraSV(h.fecha));
+      const usuarioTxt = escapeHtmlSafe(h.usuario_nombre || 'Sistema');
+      const comentarioTxt = escapeHtmlSafe(h.comentario || '—');
+      return `
+        <tr style="border-bottom: 1px solid #f1f5f9; ${idx % 2 === 1 ? 'background-color: #f8fafc;' : ''}">
+          <td style="padding: 8px 10px; font-size: 11px; color: #334155; font-family: monospace; white-space: nowrap;">${fechaTxt}</td>
+          <td style="padding: 8px 10px; font-size: 12px; color: #0f172a; font-weight: 700;">${transicion}</td>
+          <td style="padding: 8px 10px; font-size: 12px; color: #334155;">${usuarioTxt}</td>
+          <td style="padding: 8px 10px; font-size: 11px; color: #64748b;">${comentarioTxt}</td>
+        </tr>`;
+    })
+    .join('');
 
   return `<!DOCTYPE html>
 <html lang="es">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>${params.asunto}</title>
+  <title>${escapeHtmlSafe(asuntoStr)}</title>
   <style>
     body { font-family: ${cfg.fontBody}; background-color: #f3f4f6; margin: 0; padding: 24px 12px; color: #1f2937; }
     .container { max-width: 650px; margin: 0 auto; background-color: #ffffff; border-radius: 16px; overflow: hidden; box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.08); border: 1px solid #e5e7eb; }
-    .header { background: ${cfg.headerColor}; color: ${cfg.headerTextColor}; padding: 34px 24px; text-align: center; }
-    .header-logo { max-height: 54px; width: auto; margin-bottom: 12px; }
-    .header-badge { display: inline-block; background-color: rgba(255,255,255,0.22); color: ${cfg.headerTextColor}; padding: 4px 14px; border-radius: 9999px; font-size: 11px; font-weight: 700; text-transform: uppercase; margin-bottom: 12px; }
-    .header h1 { font-family: ${cfg.fontTitle}; margin: 0; font-size: 24px; font-weight: 800; }
-    .header p { margin: 8px 0 0; font-size: 14px; opacity: 0.95; }
-    .content { padding: 32px 28px; }
-    .badge-urgencia { display: inline-block; padding: 4px 12px; border-radius: 6px; font-weight: 800; font-size: 12px; }
-    .urgencia-Alta, .urgencia-Urgente { background-color: #fee2e2; color: #991b1b; }
-    .urgencia-Media { background-color: #fef3c7; color: #92400e; }
-    .urgencia-Baja { background-color: #e0f2fe; color: #075985; }
+    .header { background: ${cfg.headerColor}; color: ${cfg.headerTextColor}; padding: 32px 24px; text-align: center; }
+    .header-logo { max-height: 68px; width: auto; margin: 0 auto 12px auto; display: block; background: rgba(255,255,255,0.96); padding: 6px; border-radius: 12px; }
+    .header-badge { display: inline-block; background-color: rgba(255,255,255,0.22); color: ${cfg.headerTextColor}; padding: 4px 14px; border-radius: 9999px; font-size: 11px; font-weight: 700; text-transform: uppercase; margin-bottom: 10px; }
+    .header h1 { font-family: ${cfg.fontTitle}; margin: 0; font-size: 22px; font-weight: 800; letter-spacing: 0.4px; }
+    .header h2 { font-family: ${cfg.fontTitle}; margin: 6px 0 0; font-size: 15px; font-weight: 700; opacity: 0.96; text-transform: uppercase; }
+    .header p { margin: 4px 0 0; font-size: 12px; opacity: 0.9; }
+    .content { padding: 28px; }
     .section-title { font-family: ${cfg.fontTitle}; font-size: 13px; font-weight: 800; text-transform: uppercase; color: ${cfg.headerColor}; margin: 20px 0 10px; letter-spacing: 0.5px; }
-    .grid-table { width: 100%; border-collapse: collapse; margin-bottom: 20px; font-size: 13px; }
-    .grid-table td { padding: 8px 0; border-bottom: 1px solid #f1f5f9; }
-    .grid-label { color: #64748b; font-weight: 600; width: 40%; }
-    .grid-value { color: #0f172a; font-weight: 700; width: 60%; }
-    
-    /* Tarjeta de PDF Adjunto */
-    .pdf-card { background: #f8fafc; border: 2px solid #e2e8f0; border-radius: 12px; padding: 18px; margin: 24px 0; display: flex; align-items: center; justify-content: space-between; }
-    .pdf-icon-box { width: 48px; height: 48px; background-color: #fee2e2; border-radius: 10px; display: flex; align-items: center; justify-content: center; font-weight: 900; color: #dc2626; font-size: 14px; margin-right: 14px; }
-    .pdf-info { flex: 1; }
-    .pdf-title { font-weight: 800; font-size: 14px; color: #0f172a; margin-bottom: 2px; }
-    .pdf-sub { font-size: 12px; color: #64748b; }
-    
+    .grid-table { width: 100%; border-collapse: collapse; margin-bottom: 18px; font-size: 13px; }
+    .grid-table td { padding: 9px 6px; border-bottom: 1px solid #f1f5f9; vertical-align: top; }
+    .grid-label { color: #64748b; font-weight: 600; width: 42%; }
+    .grid-value { color: #0f172a; font-weight: 700; width: 58%; }
+    .milestone-box { width: 100%; border-collapse: separate; border-spacing: 8px 0; margin: 12px -8px 18px -8px; }
+    .milestone-cell { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; padding: 10px 12px; vertical-align: top; width: 33.33%; }
     .footer { background-color: ${cfg.footerColor}; color: ${cfg.footerTextColor}; padding: 24px; text-align: center; border-top: 1px solid #e5e7eb; font-size: 12px; line-height: 1.6; }
     .footer-noreply { background: #fee2e2; border: 1px solid #fca5a5; color: #991b1b; padding: 10px 14px; border-radius: 8px; font-weight: 700; font-size: 11px; margin-bottom: 14px; display: inline-block; }
   </style>
@@ -579,111 +673,156 @@ export function generarHtmlCorreoCompra(
 <body>
   <div class="container">
     <div class="header">
-      ${cfg.mostrarLogo && cfg.logoUrl ? `<img src="${cfg.logoUrl}" alt="Cruz Verde Salvadoreña" class="header-logo" />` : ''}
+      ${showLogo ? `<img src="${escapeHtmlSafe(resolvedLogoUrl)}" alt="Cruz Verde Salvadoreña" class="header-logo" />` : ''}
       <div><span class="header-badge">Departamento Administrativo</span></div>
-      <h1>Cruz Verde Salvadoreña</h1>
-      <p>Notificación Oficial de Solicitud de Compra y Mantenimiento</p>
+      <h1>CRUZ VERDE SALVADOREÑA</h1>
+      <h2>Solicitud de Mantenimiento</h2>
+      <p>${escapeHtmlSafe(subtituloSecundario)}</p>
     </div>
 
     <div class="content">
-      <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #f1f5f9; padding-bottom: 14px; margin-bottom: 20px;">
-        <div>
-          <span style="font-size: 11px; color: #64748b; font-weight: 700; text-transform: uppercase;">N° Solicitud:</span>
-          <div style="font-size: 18px; font-weight: 900; color: #0f172a;">${datos.numeroSolicitud}</div>
-        </div>
-        <div>
-          <span class="badge-urgencia urgencia-${datos.urgencia}">Prioridad: ${datos.urgencia}</span>
-        </div>
-      </div>
+      <table style="width: 100%; border-bottom: 2px solid #f1f5f9; padding-bottom: 12px; margin-bottom: 16px; border-collapse: collapse;">
+        <tr>
+          <td style="padding-bottom: 12px;">
+            <span style="font-size: 11px; color: #64748b; font-weight: 700; text-transform: uppercase;">Folio de Solicitud:</span>
+            <div style="font-size: 18px; font-weight: 900; color: #0f172a; font-family: monospace;">${escapeHtmlSafe(codigo)}</div>
+          </td>
+          <td style="text-align: right; padding-bottom: 12px;">
+            <span style="font-size: 11px; color: #64748b; font-weight: 700; text-transform: uppercase;">Hora de Solicitud:</span>
+            <div style="font-size: 13px; font-weight: 700; color: #334155;">${escapeHtmlSafe(fechaHoraSv)}</div>
+          </td>
+        </tr>
+      </table>
 
-      <div class="section-title">1. Datos Generales de la Solicitud</div>
+      <!-- Resumen de Estado, Aprobación y Finalización -->
+      <table class="milestone-box">
+        <tr>
+          <td class="milestone-cell">
+            <div style="font-size: 10px; font-weight: 800; color: #475569; text-transform: uppercase;">Estado Actual</div>
+            <div style="font-size: 13px; font-weight: 900; color: #0f172a; margin-top: 4px;">${escapeHtmlSafe(estadoStr)}</div>
+          </td>
+          <td class="milestone-cell" style="background: #eff6ff; border-color: #bfdbfe;">
+            <div style="font-size: 10px; font-weight: 800; color: #1d4ed8; text-transform: uppercase;">Registro de Aprobado</div>
+            <div style="font-size: 11px; font-weight: 800; color: #0f172a; margin-top: 4px; font-family: monospace;">${escapeHtmlSafe(fechaAprobacionTexto || 'Pendiente')}</div>
+            ${aprobadoPor ? `<div style="font-size: 10px; color: #1e40af; margin-top: 2px;">Por: ${escapeHtmlSafe(aprobadoPor)}</div>` : ''}
+          </td>
+          <td class="milestone-cell" style="background: #ecfdf5; border-color: #a7f3d0;">
+            <div style="font-size: 10px; font-weight: 800; color: #047857; text-transform: uppercase;">Registro de Finalizado</div>
+            <div style="font-size: 11px; font-weight: 800; color: #064e3b; margin-top: 4px; font-family: monospace;">${escapeHtmlSafe(fechaFinalizacionTexto || 'Pendiente')}</div>
+            ${finalizadoPor ? `<div style="font-size: 10px; color: #065f46; margin-top: 2px;">Por: ${escapeHtmlSafe(finalizadoPor)}</div>` : ''}
+          </td>
+        </tr>
+      </table>
+
+      <div class="section-title">1. Datos de la Solicitud</div>
       <table class="grid-table">
         <tr>
-          <td class="grid-label">Seccional Solicitante:</td>
-          <td class="grid-value">${datos.seccional}</td>
+          <td class="grid-label">Seccional:</td>
+          <td class="grid-value">${escapeHtmlSafe(seccionalStr)}</td>
         </tr>
+        ${directorStr ? `
         <tr>
-          <td class="grid-label">Director / Solicitante:</td>
-          <td class="grid-value">${datos.director || datos.solicitante}</td>
-        </tr>
-        <tr>
-          <td class="grid-label">Fecha de Envío:</td>
-          <td class="grid-value">${datos.fecha}</td>
-        </tr>
-        ${datos.vehiculoOEquipo ? `
-        <tr>
-          <td class="grid-label">Vehículo / Unidad / Equipo:</td>
-          <td class="grid-value">${datos.vehiculoOEquipo}</td>
+          <td class="grid-label">Director(a) Aval:</td>
+          <td class="grid-value">${escapeHtmlSafe(directorStr)}</td>
         </tr>` : ''}
-        ${datos.proveedorSugerido ? `
+        ${subdirectorStr ? `
         <tr>
-          <td class="grid-label">Proveedor Sugerido:</td>
-          <td class="grid-value">${datos.proveedorSugerido}</td>
+          <td class="grid-label">Subdirector(a):</td>
+          <td class="grid-value">${escapeHtmlSafe(subdirectorStr)}</td>
+        </tr>` : ''}
+        <tr>
+          <td class="grid-label">Solicitante:</td>
+          <td class="grid-value">${escapeHtmlSafe(solicitanteStr)}</td>
+        </tr>
+        ${showCargo && cargoStr ? `
+        <tr>
+          <td class="grid-label">Cargo:</td>
+          <td class="grid-value">${escapeHtmlSafe(cargoStr)}</td>
+        </tr>` : ''}
+        <tr>
+          <td class="grid-label">Tipo de Solicitud:</td>
+          <td class="grid-value">${escapeHtmlSafe(tipoStr)}</td>
+        </tr>
+        ${showUrgencia && urgenciaStr ? `
+        <tr>
+          <td class="grid-label">Prioridad:</td>
+          <td class="grid-value">${escapeHtmlSafe(urgenciaStr)}</td>
+        </tr>` : ''}
+        ${showVehiculo && vehiculoStr ? `
+        <tr>
+          <td class="grid-label">Vehículo / Unidad:</td>
+          <td class="grid-value">${escapeHtmlSafe(vehiculoStr)}</td>
+        </tr>` : ''}
+        ${showCosto ? `
+        <tr>
+          <td class="grid-label">Costo Estimado:</td>
+          <td class="grid-value" style="color: #047857;">${escapeHtmlSafe(costoDisplay)}</td>
+        </tr>` : ''}
+        ${showProveedor && proveedorStr ? `
+        <tr>
+          <td class="grid-label">Proveedor o Taller Sugerido:</td>
+          <td class="grid-value">${escapeHtmlSafe(proveedorStr)}</td>
+        </tr>` : ''}
+        ${showCotizaciones && cotizacionesCount > 0 ? `
+        <tr>
+          <td class="grid-label">Cotizaciones Adjuntas:</td>
+          <td class="grid-value">${escapeHtmlSafe(String(cotizacionesCount))} archivo(s) de respaldo</td>
         </tr>` : ''}
       </table>
 
-      <div class="section-title">2. Justificación y Motivo de la Compra</div>
-      <div style="background-color: #f8fafc; border-left: 4px solid ${cfg.headerColor}; padding: 14px; border-radius: 6px; font-size: 13px; color: #334155; line-height: 1.5; margin-bottom: 20px;">
-        ${datos.justificacion}
-      </div>
+      <div class="section-title">2. Descripción del Mantenimiento</div>
+      <div style="background-color: #f8fafc; border-left: 4px solid ${cfg.headerColor}; padding: 14px; border-radius: 6px; font-size: 13px; color: #334155; line-height: 1.55; margin-bottom: 20px; white-space: pre-wrap;">${escapeHtmlSafe(justificacionStr)}</div>
 
-      <div class="section-title">3. Detalle de Ítems / Repuestos Requeridos</div>
+      ${showHistorial && historialArr.length > 0 ? `
+      <div class="section-title">3. Historial de Cambios de Estado</div>
       <table style="width: 100%; border-collapse: collapse; margin-bottom: 20px; border: 1px solid #e2e8f0; border-radius: 8px; overflow: hidden;">
         <thead>
-          <tr style="background-color: #f1f5f9; color: #475569; font-size: 11px; text-transform: uppercase; font-weight: 700;">
-            <th style="padding: 10px 12px; text-align: left;">Descripción</th>
-            <th style="padding: 10px 12px; text-align: center;">Cantidad</th>
-            <th style="padding: 10px 12px; text-align: right;">Costo Est.</th>
-            <th style="padding: 10px 12px; text-align: right;">Subtotal</th>
+          <tr style="background-color: #f1f5f9; color: #475569; font-size: 10px; text-transform: uppercase; font-weight: 700;">
+            <th style="padding: 8px 10px; text-align: left;">Fecha y Hora (SV)</th>
+            <th style="padding: 8px 10px; text-align: left;">Estado</th>
+            <th style="padding: 8px 10px; text-align: left;">Responsable</th>
+            <th style="padding: 8px 10px; text-align: left;">Observación</th>
           </tr>
         </thead>
         <tbody>
-          ${itemsRows}
+          ${historialRowsHtml}
         </tbody>
-        <tfoot>
-          <tr style="background-color: #f8fafc; border-top: 2px solid #e2e8f0;">
-            <td colspan="3" style="padding: 12px; font-weight: 800; font-size: 14px; text-align: right; color: #0f172a;">TOTAL ESTIMADO:</td>
-            <td style="padding: 12px; font-weight: 900; font-size: 16px; text-align: right; color: ${cfg.headerColor};">$${Number(datos.totalEstimado || 0).toFixed(2)}</td>
-          </tr>
-        </tfoot>
-      </table>
+      </table>` : ''}
 
-      <!-- Documento PDF Adjunto Oficial -->
-      <div class="section-title">4. Documento Oficial PDF Generado</div>
-      <table style="width: 100%; background-color: #f8fafc; border: 2px solid #cbd5e1; border-radius: 12px; margin: 18px 0 12px 0; border-collapse: separate; padding: 16px;">
+      <!-- Documento PDF Oficial -->
+      <div class="section-title">${showHistorial && historialArr.length > 0 ? '4.' : '3.'} Documento Oficial PDF</div>
+      <table style="width: 100%; background-color: #f8fafc; border: 2px solid #cbd5e1; border-radius: 12px; margin: 14px 0 12px 0; border-collapse: separate; padding: 16px;">
         <tr>
           <td style="width: 52px; vertical-align: middle;">
             <div style="width: 48px; height: 48px; background-color: #fee2e2; border-radius: 10px; text-align: center; line-height: 48px; font-weight: 900; color: #dc2626; font-size: 15px; border: 1px solid #fca5a5;">PDF</div>
           </td>
           <td style="padding-left: 14px; vertical-align: middle;">
-            <div style="font-weight: 800; font-size: 15px; color: #0f172a; margin-bottom: 3px;">${pdfName}</div>
-            <div style="font-size: 12px; color: #64748b; font-weight: 500;">Documento oficial con firmas, sellos institucionales y folio oficial</div>
+            <div style="font-weight: 800; font-size: 15px; color: #0f172a; margin-bottom: 3px;">${escapeHtmlSafe(pdfName)}</div>
+            <div style="font-size: 12px; color: #64748b; font-weight: 500;">Documento Oficial Administrativo de Solicitud de Mantenimiento</div>
           </td>
         </tr>
         <tr>
           <td colspan="2" style="padding-top: 14px; text-align: center;">
-            <a href="${pdfUrl}" target="_blank" style="display: block; background-color: ${cfg.headerColor || '#008f39'}; color: #ffffff; padding: 12px 20px; border-radius: 8px; font-weight: 800; font-size: 14px; text-decoration: none; text-align: center; box-shadow: 0 2px 4px rgba(0,0,0,0.12);">
+            <a href="${escapeHtmlSafe(pdfUrl)}" target="_blank" style="display: block; background-color: ${cfg.headerColor || '#008f39'}; color: #ffffff; padding: 12px 20px; border-radius: 8px; font-weight: 800; font-size: 14px; text-decoration: none; text-align: center;">
               📄 ABRIR Y DESCARGAR DOCUMENTO OFICIAL EN PDF
             </a>
           </td>
         </tr>
       </table>
-      <div style="background-color: #f1f5f9; padding: 12px 16px; border-radius: 8px; font-size: 12px; color: #334155; margin-bottom: 24px; border-left: 4px solid ${cfg.headerColor || '#008f39'};">
+      <div style="background-color: #f1f5f9; padding: 12px 16px; border-radius: 8px; font-size: 12px; color: #334155; margin-bottom: 20px; border-left: 4px solid ${cfg.headerColor || '#008f39'};">
         <strong>Enlace directo al documento oficial:</strong><br>
-        <a href="${pdfUrl}" target="_blank" style="color: #0284c7; word-break: break-all; font-weight: 600; text-decoration: underline;">${pdfUrl}</a>
-        <p style="margin: 6px 0 0 0; font-size: 11px; color: #64748b;">(Haga clic sobre el enlace o cópielo en su navegador para visualizar el PDF oficial emitido con sellos y firmas)</p>
+        <a href="${escapeHtmlSafe(pdfUrl)}" target="_blank" style="color: #0284c7; word-break: break-all; font-weight: 600; text-decoration: underline;">${escapeHtmlSafe(pdfUrl)}</a>
       </div>
-
     </div>
 
     <div class="footer">
       <div class="footer-noreply">
         🚫 CORREO DE SÓLO ENVÍO (NO-REPLY) — NO RESPONDER A ESTE MENSAJE
       </div>
-      <p style="margin: 6px 0; font-size: 11px;">${cfg.leyendaNoReply}</p>
+      <p style="margin: 6px 0; font-size: 11px;">${escapeHtmlSafe(cfg.leyendaNoReply)}</p>
       <p style="margin: 8px 0 0; font-size: 11px; opacity: 0.85;">
-        Remitente: <strong>${params.remitenteNombre}</strong> &lt;${params.remitenteCorreo}&gt;<br>
-        Mesa de ayuda: ${cfg.telefonoContacto}
+        Remitente: <strong>${escapeHtmlSafe(p.remitenteNombre)}</strong> &lt;${escapeHtmlSafe(p.remitenteCorreo)}&gt;<br>
+        Departamento Administrativo: ${escapeHtmlSafe(cfg.telefonoContacto)}
       </p>
     </div>
   </div>
@@ -855,6 +994,11 @@ export function generarHtmlCorreoCombustible(
         <tr>
           <td class="grid-label">Director(a) Seccional:</td>
           <td class="grid-value">${escapeHtmlSafe(datos.director)}</td>
+        </tr>` : ''}
+        ${datos.subdirector ? `
+        <tr>
+          <td class="grid-label">Subdirector(a) Seccional:</td>
+          <td class="grid-value">${escapeHtmlSafe(datos.subdirector)}</td>
         </tr>` : ''}
         <tr>
           <td class="grid-label">Solicitante:</td>

@@ -11,10 +11,18 @@ import { supabase } from '../lib/supabase';
 import { logActivity } from '../lib/logger';
 import { useAuth } from '../contexts/AuthContext';
 import { SolicitudCombustible, CombustibleConfig, DEFAULT_COMBUSTIBLE_CONFIG, resolveCombustibleLogoUrl } from '../types/combustible';
-import { SolicitudCompra, CompraConfig, DEFAULT_COMPRA_CONFIG } from '../types/compra';
+import {
+  SolicitudCompra,
+  CompraConfig,
+  DEFAULT_COMPRA_CONFIG,
+  parseCompraConfigFromMap,
+  resolveCompraVisibleFields,
+  formatSolicitudMantenimientoFechaHoraSV,
+} from '../types/compra';
 import { isSolicitudRealizadaPorUsuario } from '../utils/solicitudFilter';
 import { sendEmailNotification } from '../lib/api';
 import { generarHtmlCorreoCombustible, generarHtmlCorreoCompra } from '../lib/emailNotification';
+import { fetchSeccionalesSafe } from '../utils/seccionales';
 import { getOfficialSolicitudPdfUrl } from '../utils/appUrl';
 import CombustiblePdfModal from '../components/combustible/CombustiblePdfModal';
 import CompraPdfPreviewModal from '../components/compra/CompraPdfPreviewModal';
@@ -24,7 +32,9 @@ import { formatFechaSV, getElSalvadorIsoTimestamp } from '../utils/dateUtils';
 import { isSolicitudFinalizada } from '../utils/solicitudLimite';
 import {
   SolicitudEstadoHistorialEntry,
+  buildSolicitudTimeline,
   buildStatusTransitionPayloads,
+  extractSolicitudMilestoneDates,
   isMissingAuditColumnError,
   normalizeSolicitudHistorial,
 } from '../utils/solicitudHistorial';
@@ -583,32 +593,88 @@ export default function Solicitudes() {
           }
         );
       } else {
+        const visibleCompra = resolveCompraVisibleFields(compraConfig);
+        const rawC = resendEmailItem.rawCompra;
+        const fechaHoraMant = formatSolicitudMantenimientoFechaHoraSV({
+          created_at: rawC?.created_at,
+          fecha_solicitud: rawC?.fecha_solicitud || resendEmailItem.fecha,
+          hora_solicitud: rawC?.hora_solicitud || resendEmailItem.hora,
+        });
+        const milestonesMant = extractSolicitudMilestoneDates({
+          estado: resendEmailItem.estado,
+          historial_estados: resendEmailItem.historial_estados,
+          created_at: rawC?.created_at,
+          fecha_solicitud: resendEmailItem.fecha,
+          hora_solicitud: resendEmailItem.hora,
+          fecha_aprobacion: resendEmailItem.fecha_aprobacion,
+          aprobado_por: resendEmailItem.aprobado_por,
+          fecha_finalizacion: resendEmailItem.fecha_finalizacion,
+          finalizado_por: resendEmailItem.finalizado_por,
+          fecha_autorizacion: resendEmailItem.fecha_autorizacion,
+          autorizado_por: resendEmailItem.autorizado_por,
+          updated_at: rawC?.updated_at,
+        });
+        const timelineMant = buildSolicitudTimeline({
+          estado: resendEmailItem.estado,
+          historial_estados: resendEmailItem.historial_estados,
+          created_at: rawC?.created_at,
+          fecha_solicitud: resendEmailItem.fecha,
+          hora_solicitud: resendEmailItem.hora,
+          fecha_aprobacion: resendEmailItem.fecha_aprobacion,
+          aprobado_por: resendEmailItem.aprobado_por,
+          fecha_finalizacion: resendEmailItem.fecha_finalizacion,
+          finalizado_por: resendEmailItem.finalizado_por,
+          fecha_autorizacion: resendEmailItem.fecha_autorizacion,
+          autorizado_por: resendEmailItem.autorizado_por,
+          motivo_rechazo: resendEmailItem.motivo_rechazo,
+          updated_at: rawC?.updated_at,
+          solicitante_nombre: resendEmailItem.solicitante,
+          solicitante_email: resendEmailItem.correo_solicitante,
+        });
+
         htmlBody = generarHtmlCorreoCompra({
           folio: resendEmailItem.folio,
+          numeroSolicitud: resendEmailItem.folio,
+          fecha: fechaHoraMant.fecha,
+          fechaEnvio: fechaHoraMant.completa,
+          horaSolicitud: fechaHoraMant.hora,
           seccional: resendEmailItem.seccional_nombre,
+          director: rawC?.director_nombre || undefined,
+          subdirector: rawC?.subdirector_nombre || undefined,
           solicitante: resendEmailItem.solicitante,
-          cargoSolicitante: resendEmailItem.cargo,
-          tipo: resendEmailItem.rawCompra?.tipo_solicitud || 'General',
-          esParaVehiculo: resendEmailItem.rawCompra?.es_para_vehiculo,
-          vehiculoPlaca: resendEmailItem.rawCompra?.vehiculo_placa,
-          vehiculoDescripcion: resendEmailItem.rawCompra?.vehiculo_descripcion,
+          cargoSolicitante: visibleCompra.cargo ? resendEmailItem.cargo : undefined,
+          tipo: rawC?.tipo_solicitud || 'General',
+          estado: resendEmailItem.estado,
+          esParaVehiculo: visibleCompra.vehiculo ? rawC?.es_para_vehiculo : false,
+          vehiculoPlaca: visibleCompra.vehiculo ? rawC?.vehiculo_placa : undefined,
+          vehiculoDescripcion: visibleCompra.vehiculo ? rawC?.vehiculo_descripcion : undefined,
+          urgencia: visibleCompra.urgencia ? rawC?.prioridad : undefined,
           justificacion: resendEmailItem.detalle_completo,
-          proveedorSugerido: resendEmailItem.rawCompra?.proveedor_sugerido,
-          items: [{
-            descripcion: resendEmailItem.detalle_resumen,
-            cantidad: 1,
-            precioEstimado: 0,
-            subtotal: 0
-          }],
-          totalEstimado: 0,
-          nombreArchivoPdf: `${resendEmailItem.folio}.pdf`,
+          proveedorSugerido: visibleCompra.proveedor ? rawC?.proveedor_sugerido : null,
+          totalEstimado: visibleCompra.costo ? (rawC?.monto_estimado ?? null) : null,
+          cotizacionesCount: visibleCompra.cotizaciones ? (rawC?.cotizaciones_archivos?.length || 0) : 0,
+          fechaAprobacionTexto: milestonesMant.fechaAprobacionTexto,
+          aprobadoPor: milestonesMant.aprobadoPor,
+          fechaFinalizacionTexto: milestonesMant.fechaFinalizacionTexto,
+          finalizadoPor: milestonesMant.finalizadoPor,
+          historialEstados: timelineMant,
+          mostrarCosto: visibleCompra.costo,
+          mostrarProveedor: visibleCompra.proveedor,
+          mostrarVehiculo: visibleCompra.vehiculo,
+          mostrarUrgencia: visibleCompra.urgencia,
+          mostrarCargo: visibleCompra.cargo,
+          mostrarCotizaciones: visibleCompra.cotizaciones,
+          mostrarHistorialEstados: visibleCompra.historialEstados,
+          logoUrl: compraConfig.pdfLogoUrl || undefined,
+          subtituloSecundario: compraConfig.pdfDepartamento || 'Departamento Administrativo',
+          nombreArchivoPdf: `Solicitud_Mantenimiento_${resendEmailItem.folio}.pdf`,
           pdfUrl
         });
       }
 
       await sendEmailNotification({
         destinatario: recipient,
-        asunto: `Documento Oficial: ${resendEmailItem.folio} - ${resendEmailItem.seccional_nombre} (${isCombustible ? 'Combustible' : 'Compra'})`,
+        asunto: `Documento Oficial: ${resendEmailItem.folio} - ${resendEmailItem.seccional_nombre} (${isCombustible ? 'Combustible' : 'Mantenimiento'})`,
         cuerpoHtml: htmlBody,
         tipo: isCombustible ? 'solicitud_combustible' : 'solicitud_compra',
         remitente: 'Cruz Verde Salvadoreña (No Responder) <notificaciones@cruzverdesv.org>'
@@ -636,16 +702,34 @@ export default function Solicitudes() {
       if (localCombConf) {
         try { setCombustibleConfig(JSON.parse(localCombConf)); } catch (e) {}
       }
+      let resolvedCompraConf: CompraConfig = compraConfig;
+      let storedLocalCompra: Partial<CompraConfig> = {};
       const localCompraConf = localStorage.getItem('cruz_verde_compra_config');
       if (localCompraConf) {
-        try { setCompraConfig(JSON.parse(localCompraConf)); } catch (e) {}
+        try {
+          storedLocalCompra = JSON.parse(localCompraConf);
+          resolvedCompraConf = parseCompraConfigFromMap({}, storedLocalCompra, DEFAULT_COMPRA_CONFIG);
+          setCompraConfig(resolvedCompraConf);
+        } catch (e) {}
       }
 
-      // A. Seccionales
-      const { data: secData } = await supabase
-        .from('seccionales')
-        .select('id, nombre')
-        .order('nombre');
+      try {
+        const { data: confRows } = await supabase.from('configuracion').select('clave, valor');
+        if (confRows && confRows.length > 0) {
+          const confMap: Record<string, string> = {};
+          confRows.forEach((r) => {
+            if (r.clave && r.valor !== null && r.valor !== undefined) confMap[r.clave] = String(r.valor);
+          });
+          resolvedCompraConf = parseCompraConfigFromMap(confMap, storedLocalCompra, resolvedCompraConf);
+          setCompraConfig(resolvedCompraConf);
+        }
+      } catch (e) {}
+
+      // A. Seccionales visibles
+      const { data: secData } = await fetchSeccionalesSafe<{ id: number; nombre: string }>({
+        columns: 'id, nombre, oculta',
+        fallbackColumns: 'id, nombre',
+      });
       
       const loadedSeccs = secData || [];
       setSeccionales(loadedSeccs);
@@ -782,8 +866,10 @@ export default function Solicitudes() {
         });
       });
 
-      // Mapear compra
+      // Mapear solicitudes de mantenimiento
+      const visibleCompraFields = resolveCompraVisibleFields(resolvedCompraConf);
       compraList.forEach(p => {
+        const fhSV = formatSolicitudMantenimientoFechaHoraSV(p);
         unified.push({
           id: `compra-${p.id}`,
           originalId: p.id,
@@ -792,14 +878,21 @@ export default function Solicitudes() {
           seccional_id: p.seccional_id,
           seccional_nombre: p.seccional_nombre,
           solicitante: p.solicitado_por,
-          cargo: p.cargo,
+          cargo: visibleCompraFields.cargo ? p.cargo : '',
           fecha: p.fecha_solicitud || (p.created_at ? p.created_at.split('T')[0] : '2026-08-15'),
-          hora: p.hora_solicitud || '10:00:00',
-          fecha_completa: p.lugar_fecha || `${p.fecha_solicitud || ''} ${p.hora_solicitud || ''}`,
+          hora: fhSV.hora || p.hora_solicitud || '',
+          fecha_completa: fhSV.completa,
           detalle_resumen: p.tipo_solicitud,
           detalle_completo: p.descripcion,
-          monto_o_dotacion: p.monto_estimado ? `$${p.monto_estimado.toFixed(2)}` : 'Cotización pendiente',
-          vehiculo_info: p.es_para_vehiculo ? `${p.vehiculo_placa || 'Placa s/n'} - ${p.vehiculo_descripcion || 'Vehículo'}` : undefined,
+          monto_o_dotacion: visibleCompraFields.costo
+            ? (p.monto_estimado !== undefined && p.monto_estimado !== null && Number(p.monto_estimado) > 0
+                ? `$${Number(p.monto_estimado).toFixed(2)}`
+                : 'Cotización pendiente')
+            : undefined,
+          vehiculo_info:
+            visibleCompraFields.vehiculo && p.es_para_vehiculo && p.vehiculo_placa
+              ? `${p.vehiculo_placa}${p.vehiculo_descripcion ? ` - ${p.vehiculo_descripcion}` : ''}`
+              : undefined,
           estado: p.estado,
           correo_enviado: Boolean(p.correo_enviado),
           correos_notificados: p.correos_notificados,
@@ -1047,7 +1140,7 @@ export default function Solicitudes() {
                 className="inline-flex items-center px-4 py-2.5 bg-primary hover:bg-blue-900 text-white rounded-xl text-xs font-bold shadow-xs transition cursor-pointer"
               >
                 <FileText className="w-4 h-4 mr-1.5" />
-                + Nueva Solicitud de Compra
+                + Nueva Solicitud de Mantenimiento
               </button>
             )}
 
@@ -1079,7 +1172,7 @@ export default function Solicitudes() {
               }`}
             >
               <ClipboardList className="w-4 h-4 mr-2" />
-              <span>Compras y Combustible ({solicitudes.length})</span>
+              <span>Mantenimiento y Combustible ({solicitudes.length})</span>
               {unreadLogisticaAll > 0 && (
                 <span className="ml-2 px-1.5 py-0.5 text-[10px] font-black bg-rose-500 text-white rounded-full min-w-5 text-center leading-none shadow-2xs">
                   {unreadLogisticaAll}
@@ -1203,7 +1296,7 @@ export default function Solicitudes() {
               {solicitudes.length}
             </p>
             <span className="text-xs text-gray-500 mt-1 block">
-              {isAdmin ? 'Compra, Mantenimiento y Combustible' : 'Realizadas por ti en el sistema'}
+              {isAdmin ? 'Mantenimiento y Combustible' : 'Realizadas por ti en el sistema'}
             </span>
           </button>
         )}
@@ -1256,7 +1349,7 @@ export default function Solicitudes() {
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold uppercase tracking-wider text-primary flex items-center">
                 <FileText className="w-3.5 h-3.5 mr-1 text-primary" />
-                {isAdmin ? 'Compras y Mantenimiento' : 'Mis Solicitudes de Compra'}
+                {isAdmin ? 'Solicitudes de Mantenimiento' : 'Mis Solicitudes de Mantenimiento'}
               </span>
               <div className="flex items-center gap-1.5">
                 {unreadCompraCount > 0 && (
@@ -1305,7 +1398,7 @@ export default function Solicitudes() {
               >
                 <option value="todas">Tipo: Todos</option>
                 <option value="combustible">Combustible</option>
-                <option value="compra">Compra / Mant.</option>
+                <option value="compra">Mantenimiento</option>
               </select>
             </div>
           )}
@@ -1404,7 +1497,7 @@ export default function Solicitudes() {
               {searchTerm || filterEstado !== 'Todos' || (isAdmin && filterSeccional !== 'Todas')
                 ? 'Pruebe a cambiar los términos de búsqueda o los filtros aplicados.'
                 : !isAdmin
-                ? 'Las solicitudes de combustible o compra que tú envíes se listarán automáticamente en esta tabla con su estado y copia PDF.'
+                ? 'Las solicitudes de combustible o mantenimiento que tú envíes se listarán automáticamente en esta tabla con su estado y copia PDF.'
                 : 'Puede registrar una nueva solicitud utilizando los botones superiores.'}
             </p>
             {!isAdmin && (canCreateCombustible || canCreateCompra) && (
@@ -1424,7 +1517,7 @@ export default function Solicitudes() {
                     className="inline-flex items-center px-4 py-2 bg-primary hover:bg-blue-900 text-white rounded-xl text-xs font-bold transition shadow-2xs cursor-pointer"
                   >
                     <FileText className="w-4 h-4 mr-1.5" />
-                    + Nueva Solicitud de Compra
+                    + Nueva Solicitud de Mantenimiento
                   </button>
                 )}
               </div>
@@ -1493,7 +1586,7 @@ export default function Solicitudes() {
                             ) : (
                               <>
                                 <FileText className="w-3 h-3 mr-1" />
-                                Compra
+                                Mantenimiento
                               </>
                             )}
                           </span>
@@ -1777,7 +1870,7 @@ export default function Solicitudes() {
                     <p className="text-xs text-slate-500 truncate">
                       {detailItem.tipo === 'combustible'
                         ? 'Solicitud de Combustible'
-                        : 'Solicitud de Compra y Mantenimiento'}
+                        : 'Solicitud de Mantenimiento'}
                     </p>
                   </div>
                 </div>
@@ -2152,7 +2245,7 @@ export default function Solicitudes() {
                   <p className="font-mono text-[11px] text-slate-700 leading-relaxed break-words">
                     {emailInfoItem.tipo === 'combustible'
                       ? `Solicitud de Combustible [${emailInfoItem.folio}] - ${emailInfoItem.seccional_nombre} - ${emailInfoItem.solicitante} - ${emailInfoItem.fecha}`
-                      : `Solicitud de Compra [${emailInfoItem.folio}] - ${emailInfoItem.seccional_nombre} - ${emailInfoItem.solicitante} - ${emailInfoItem.fecha}`}
+                      : `Solicitud de Mantenimiento [${emailInfoItem.folio}] - ${emailInfoItem.seccional_nombre} - ${emailInfoItem.solicitante} - ${emailInfoItem.fecha}`}
                   </p>
                 </div>
               </section>

@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { ChevronLeft, ChevronRight, ArrowUpRight, Newspaper } from 'lucide-react';
 import { NoticiaBannerSlide, NoticiasBannerConfig } from '../../lib/noticiasBanner';
 import { formatFechaSV } from '../../utils/dateUtils';
+import ContenidoInteraccionesBar from './ContenidoInteraccionesBar';
 
 interface NoticiasBannerSliderProps {
   slides: NoticiaBannerSlide[];
@@ -116,14 +117,17 @@ export default function NoticiasBannerSlider({
       : 'aspect-[16/9] sm:aspect-[21/9] lg:aspect-[24/8] min-h-[200px] sm:min-h-[250px] max-h-[390px] w-full';
 
   return (
-    <section
-      aria-label="Banner de noticias institucionales"
+    <div
       onMouseEnter={() => setIsPaused(true)}
       onMouseLeave={() => setIsPaused(false)}
-      onTouchStart={handleTouchStart}
-      onTouchEnd={handleTouchEnd}
-      className={`relative overflow-hidden rounded-2xl border border-slate-200/90 bg-slate-900 shadow-sm group ${containerAspectClass}`}
+      className="rounded-2xl overflow-hidden border border-slate-200/90 bg-slate-900 shadow-sm"
     >
+      <section
+        aria-label="Banner de noticias institucionales"
+        onTouchStart={handleTouchStart}
+        onTouchEnd={handleTouchEnd}
+        className={`relative overflow-hidden bg-slate-900 group ${containerAspectClass}`}
+      >
       {/* Slides Track */}
       <div
         className="flex h-full w-full transition-transform duration-500 ease-[cubic-bezier(0.16,1,0.3,1)]"
@@ -253,12 +257,25 @@ export default function NoticiasBannerSlider({
         </>
       )}
 
-      {/* Subtle tap hint on mobile */}
-      {currentSlide && (
-        <span className="sr-only">
-          Toca o haz clic para ver más información sobre {currentSlide.titulo}
-        </span>
+        {/* Subtle tap hint on mobile */}
+        {currentSlide && (
+          <span className="sr-only">
+            Toca o haz clic para ver más información sobre {currentSlide.titulo}
+          </span>
+        )}
+      </section>
+
+      {/* Barra de vistas y reacciones positivas de la noticia actual */}
+      {!disableNavigation && currentSlide && (
+        <div className="px-3.5 sm:px-5 py-2.5 bg-slate-950/95 border-t border-white/10">
+          <ContenidoInteraccionesBar
+            itemType="noticia"
+            itemId={String(currentSlide.id)}
+            itemTitle={currentSlide.titulo}
+            variant="dark"
+          />
+        </div>
       )}
-    </section>
+    </div>
   );
 }

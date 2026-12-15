@@ -13,7 +13,12 @@ import { useAuth } from '../contexts/AuthContext';
 import {
   CompraConfig,
   DEFAULT_COMPRA_CONFIG,
+  DEFAULT_TIPOS_SOLICITUD_MANTENIMIENTO,
+  TipoSolicitudMantenimiento,
+  formatSolicitudMantenimientoFechaHoraSV,
+  normalizeTiposSolicitudList,
   parseCompraConfigFromMap,
+  resolveCompraVisibleFields,
   serializeCompraConfigToEntries,
 } from '../types/compra';
 import { isSolicitudRealizadaPorUsuario } from '../utils/solicitudFilter';
@@ -40,11 +45,18 @@ import {
 } from '../utils/solicitudLimite';
 import {
   SolicitudEstadoHistorialEntry,
+  buildSolicitudTimeline,
   buildStatusTransitionPayloads,
   createInitialHistorialEntry,
+  extractSolicitudMilestoneDates,
   isMissingAuditColumnError,
 } from '../utils/solicitudHistorial';
 import SolicitudHistorialProcesos from '../components/solicitudes/SolicitudHistorialProcesos';
+import {
+  fetchSeccionalesSafe,
+  formatDirectorSeccional,
+  formatSubdirectorSeccional,
+} from '../utils/seccionales';
 
 export interface SolicitudCompra {
   id: number;
@@ -52,6 +64,10 @@ export interface SolicitudCompra {
   seccional_id?: number;
   seccional_nombre: string;
   solicitado_por: string;
+  director_nombre?: string | null;
+  director_carnet?: string | null;
+  subdirector_nombre?: string | null;
+  subdirector_carnet?: string | null;
   cargo: string;
   user_id?: string;
   user_email?: string;
@@ -130,7 +146,15 @@ export default function SolicitudesCompra() {
 
   // Estados principales
   const [solicitudes, setSolicitudes] = useState<SolicitudCompra[]>([]);
-  const [seccionales, setSeccionales] = useState<{ id: number; nombre: string; director?: string; correo?: string }[]>([]);
+  const [seccionales, setSeccionales] = useState<{
+    id: number;
+    nombre: string;
+    director?: string;
+    director_carnet?: string;
+    subdirector?: string;
+    subdirector_carnet?: string;
+    correo?: string;
+  }[]>([]);
 
   const matchesCompraScope = (s: SolicitudCompra, seccsList: { id: number; nombre: string }[] = seccionales) => {
     if (compraScope === 'global') return true;
@@ -206,18 +230,22 @@ export default function SolicitudesCompra() {
     }
   }, [activeTab, canViewHistorial, canViewPlantillas, canCreateCompra]);
 
-  // Configuración completa de plantillas y PDF
+  // Configuración completa de plantillas, campos y PDF
   const [compraConfig, setCompraConfig] = useState<CompraConfig>(() => {
     const cached = localStorage.getItem('cruz_verde_compra_config');
     if (cached) {
       try {
-        return { ...DEFAULT_COMPRA_CONFIG, ...JSON.parse(cached) };
+        return parseCompraConfigFromMap({}, JSON.parse(cached), DEFAULT_COMPRA_CONFIG);
       } catch (e) {
         console.warn('Error parsing cached compra config:', e);
       }
     }
     return DEFAULT_COMPRA_CONFIG;
   });
+  const [tiposSolicitud, setTiposSolicitud] = useState<TipoSolicitudMantenimiento[]>(() =>
+    compraConfig.tiposSolicitud?.length ? compraConfig.tiposSolicitud : DEFAULT_TIPOS_SOLICITUD_MANTENIMIENTO
+  );
+  const visibleFields = useMemo(() => resolveCompraVisibleFields(compraConfig), [compraConfig]);
   const [savingCompraConfig, setSavingCompraConfig] = useState(false);
   const [showPreviewPdfModal, setShowPreviewPdfModal] = useState(false);
   const [previewPdfSolicitud, setPreviewPdfSolicitud] = useState<SolicitudCompra | null>(null);
@@ -267,11 +295,11 @@ export default function SolicitudesCompra() {
     correoDestino: 'administracion@cruzverdesv.org',
     correoRemitente: 'sistema@cruzverdesv.org',
     correoCcDefault: 'presidencia@cruzverdesv.org',
-    asuntoPlantilla: 'Solicitud de Compra/Mantenimiento - [DIRECTOR] - Seccional [SECCIONAL] - [FECHA]',
+    asuntoPlantilla: 'Solicitud de Mantenimiento - [DIRECTOR] - Seccional [SECCIONAL] - [FECHA]',
     enviarCopiaSolicitante: true,
     pdfTitulo: 'CRUZ VERDE SALVADOREÑA',
     pdfDepartamento: 'DEPARTAMENTO ADMINISTRATIVO.',
-    pdfSubtitulo: 'HOJA DE SOLICITUD DE COMPRA.',
+    pdfSubtitulo: 'HOJA DE SOLICITUD DE MANTENIMIENTO.',
     pdfWatermark: true,
     pdfWatermarkText: 'CRUZ VERDE SALVADOREÑA - DOCUMENTO OFICIAL',
     pdfWatermarkOpacity: '0.08',
@@ -318,13 +346,13 @@ export default function SolicitudesCompra() {
   const fetchData = async () => {
     setLoading(true);
     try {
-      // 1. Cargar Seccionales con sus directores y correos
-      const { data: secData, error: secErr } = await supabase
-        .from('seccionales')
-        .select('id, nombre, director, correo')
-        .order('nombre');
+      // 1. Cargar Seccionales visibles con sus directores, subdirectores, carnets y correos
+      const { data: secData, error: secErr } = await fetchSeccionalesSafe<any>({
+        columns: 'id, nombre, director, director_carnet, subdirector, subdirector_carnet, correo, oculta',
+        fallbackColumns: 'id, nombre, director, subdirector, correo',
+      });
 
-      const loadedSeccs = (!secErr && secData) ? secData : [
+      const loadedSeccs = (!secErr && secData && secData.length > 0) ? secData : [
         { id: 1, nombre: 'Santa Ana', director: 'Daniel Martinez', correo: 'santaana@cruzverdesv.org' },
         { id: 2, nombre: 'Santa Anita', director: 'Lic. Roberto Gómez', correo: 'santaanita@cruzverdesv.org' },
         { id: 3, nombre: 'San Salvador', director: 'Carlos Alvarado', correo: 'sansalvador@cruzverdesv.org' },
@@ -402,7 +430,28 @@ export default function SolicitudesCompra() {
           // ignorar caché inválido
         }
 
-        setCompraConfig(prev => parseCompraConfigFromMap(confMap, storedLocalCompra, prev));
+        const parsedConfig = parseCompraConfigFromMap(confMap, storedLocalCompra, compraConfig);
+        setCompraConfig(parsedConfig);
+
+        // 3b. Cargar Tipos de Solicitud de Mantenimiento desde Supabase (con fallback a configuración)
+        try {
+          const { data: tiposRows, error: tiposErr } = await supabase
+            .from('tipos_solicitud_mantenimiento')
+            .select('id, nombre, descripcion, requiere_vehiculo, activo, orden')
+            .order('orden', { ascending: true })
+            .order('id', { ascending: true });
+          if (!tiposErr && tiposRows && tiposRows.length > 0) {
+            const normalizedTipos = normalizeTiposSolicitudList(tiposRows);
+            setTiposSolicitud(normalizedTipos);
+            setCompraConfig((prev) => ({ ...prev, tiposSolicitud: normalizedTipos }));
+          } else if (parsedConfig.tiposSolicitud?.length) {
+            setTiposSolicitud(parsedConfig.tiposSolicitud);
+          }
+        } catch {
+          if (parsedConfig.tiposSolicitud?.length) {
+            setTiposSolicitud(parsedConfig.tiposSolicitud);
+          }
+        }
       }
 
       // 4. Cargar Solicitudes de Compra y Mantenimiento
@@ -476,6 +525,9 @@ export default function SolicitudesCompra() {
     setSavingCompraConfig(true);
     try {
       setCompraConfig(newConfig);
+      if (newConfig.tiposSolicitud?.length) {
+        setTiposSolicitud(newConfig.tiposSolicitud);
+      }
       try {
         localStorage.setItem('cruz_verde_compra_config', JSON.stringify(newConfig));
       } catch (storageErr) {
@@ -531,9 +583,9 @@ export default function SolicitudesCompra() {
         console.warn('Error sincronizando con Supabase configuracion:', errSupabase);
       }
 
-      await logActivity('Actualizó configuración de plantilla de compras/mantenimiento', 'Configuracion', 'plantilla_compras');
+      await logActivity('Actualizó configuración de Solicitud de Mantenimiento', 'Configuracion', 'plantilla_mantenimiento');
     } catch (err) {
-      console.warn('Configuración de compras guardada localmente:', err);
+      console.warn('Configuración de mantenimiento guardada localmente:', err);
     } finally {
       setSavingCompraConfig(false);
     }
@@ -570,7 +622,7 @@ export default function SolicitudesCompra() {
         ...prev,
         seccional_id: String(targetSec.id),
         seccional_nombre: targetSec.nombre,
-        solicitado_por: targetSec.director || (userName && userName !== 'Usuario' ? userName : 'Director Seccional'),
+        solicitado_por: formatDirectorSeccional(targetSec, userName && userName !== 'Usuario' ? userName : 'Director Seccional'),
         cargo: 'Director',
         lugar: 'San Salvador',
         vehiculo_id: vehsDeSec[0] ? String(vehsDeSec[0].id) : '',
@@ -591,7 +643,7 @@ export default function SolicitudesCompra() {
       ...prev,
       seccional_id: String(sec.id),
       seccional_nombre: sec.nombre,
-      solicitado_por: sec.director || 'Director Seccional',
+      solicitado_por: formatDirectorSeccional(sec, 'Director Seccional'),
       cargo: 'Director',
       vehiculo_id: vehsDeSec[0] ? String(vehsDeSec[0].id) : '',
       vehiculo_placa: vehsDeSec[0]?.placa || '',
@@ -628,64 +680,28 @@ export default function SolicitudesCompra() {
     return vehiculos.filter(v => String(v.seccional_id) === String(formData.seccional_id));
   }, [vehiculos, formData.seccional_id]);
 
-  // Copiar script SQL
+  // Copiar script SQL (Migración 69 no destructiva)
   const handleCopySql = () => {
-    const sqlText = `-- ========================================================
--- Script de Solicitudes de Compra y Mantenimiento
--- Copie y pegue en el SQL Editor de Supabase:
--- ========================================================
-DROP TABLE IF EXISTS public.solicitudes_compra CASCADE;
-
-CREATE TABLE public.solicitudes_compra (
+    const sqlText = `-- Ejecute el archivo 69_solicitud_mantenimiento_campos_tipos_historial.sql en el SQL Editor de Supabase.
+CREATE TABLE IF NOT EXISTS public.tipos_solicitud_mantenimiento (
   id BIGSERIAL PRIMARY KEY,
-  folio TEXT NOT NULL UNIQUE,
-  seccional_id INTEGER REFERENCES public.seccionales(id) ON DELETE SET NULL,
-  seccional_nombre TEXT NOT NULL,
-  solicitado_por TEXT NOT NULL,
-  cargo TEXT NOT NULL DEFAULT 'Director',
-  user_id UUID REFERENCES auth.users(id) ON DELETE SET NULL,
-  user_email TEXT,
-  tipo_solicitud TEXT NOT NULL DEFAULT 'Repuestos para Vehículo',
-  es_para_vehiculo BOOLEAN DEFAULT FALSE,
-  vehiculo_id BIGINT REFERENCES public.vehiculos(id) ON DELETE SET NULL,
-  vehiculo_placa TEXT,
-  vehiculo_descripcion TEXT,
-  descripcion TEXT NOT NULL,
-  monto_estimado NUMERIC(12, 2),
-  proveedor_sugerido TEXT,
-  prioridad TEXT NOT NULL DEFAULT 'Normal',
-  lugar_fecha TEXT NOT NULL,
-  fecha_solicitud DATE DEFAULT CURRENT_DATE,
-  hora_solicitud TEXT,
-  estado TEXT NOT NULL DEFAULT 'Pendiente',
-  autorizado_por TEXT,
-  fecha_autorizacion TIMESTAMPTZ,
-  motivo_rechazo TEXT,
-  correo_enviado BOOLEAN DEFAULT FALSE,
-  correos_notificados TEXT,
-  cotizaciones_archivos JSONB DEFAULT '[]'::jsonb,
-  created_at TIMESTAMPTZ DEFAULT NOW(),
-  updated_at TIMESTAMPTZ DEFAULT NOW()
+  nombre TEXT NOT NULL UNIQUE,
+  descripcion TEXT DEFAULT '',
+  requiere_vehiculo BOOLEAN NOT NULL DEFAULT FALSE,
+  activo BOOLEAN NOT NULL DEFAULT TRUE,
+  orden INTEGER NOT NULL DEFAULT 10,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
-
--- Índices de búsqueda
-CREATE INDEX IF NOT EXISTS idx_solicitudes_seccional ON public.solicitudes_compra(seccional_id);
-CREATE INDEX IF NOT EXISTS idx_solicitudes_vehiculo ON public.solicitudes_compra(vehiculo_id);
-CREATE INDEX IF NOT EXISTS idx_solicitudes_estado ON public.solicitudes_compra(estado);
-CREATE INDEX IF NOT EXISTS idx_solicitudes_fecha ON public.solicitudes_compra(fecha_solicitud);
-CREATE INDEX IF NOT EXISTS idx_solicitudes_folio ON public.solicitudes_compra(folio);
-
--- Habilitar RLS con permisos de lectura y escritura
-ALTER TABLE public.solicitudes_compra ENABLE ROW LEVEL SECURITY;
-DROP POLICY IF EXISTS "Permitir lectura solicitudes_compra" ON public.solicitudes_compra;
-CREATE POLICY "Permitir lectura solicitudes_compra" ON public.solicitudes_compra FOR SELECT USING (true);
-DROP POLICY IF EXISTS "Permitir insercion solicitudes_compra" ON public.solicitudes_compra;
-CREATE POLICY "Permitir insercion solicitudes_compra" ON public.solicitudes_compra FOR INSERT WITH CHECK (true);
-DROP POLICY IF EXISTS "Permitir actualizacion solicitudes_compra" ON public.solicitudes_compra;
-CREATE POLICY "Permitir actualizacion solicitudes_compra" ON public.solicitudes_compra FOR UPDATE USING (true);
-DROP POLICY IF EXISTS "Permitir eliminacion solicitudes_compra" ON public.solicitudes_compra;
-CREATE POLICY "Permitir eliminacion solicitudes_compra" ON public.solicitudes_compra FOR DELETE USING (true);
-
+ALTER TABLE public.solicitudes_compra
+  ADD COLUMN IF NOT EXISTS hora_solicitud TEXT,
+  ADD COLUMN IF NOT EXISTS fecha_aprobacion TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS aprobado_por TEXT,
+  ADD COLUMN IF NOT EXISTS fecha_finalizacion TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS finalizado_por TEXT,
+  ADD COLUMN IF NOT EXISTS historial_estados JSONB DEFAULT '[]'::jsonb;
+ALTER TABLE public.solicitudes_compra ALTER COLUMN monto_estimado DROP NOT NULL;
+ALTER TABLE public.solicitudes_compra ALTER COLUMN proveedor_sugerido DROP NOT NULL;
 NOTIFY pgrst, 'reload schema';`;
 
     navigator.clipboard.writeText(sqlText);
@@ -698,7 +714,7 @@ NOTIFY pgrst, 'reload schema';`;
     e.preventDefault();
 
     if (!formData.descripcion.trim()) {
-      alert('Por favor ingrese la descripción detallada del servicio o producto a adquirir.');
+      showBanner('error', 'Por favor ingrese la descripción detallada del servicio o mantenimiento solicitado.');
       return;
     }
 
@@ -797,37 +813,60 @@ NOTIFY pgrst, 'reload schema';`;
       // Enviar notificación automática por correo SMTP si hay destinatarios configurados
       if (correosArr.length > 0) {
         try {
+          const createdAtIso = getElSalvadorIsoTimestamp();
+          const initialHist = createInitialHistorialEntry({
+            usuarioNombre: formData.solicitado_por.trim() || userName || 'Solicitante',
+            usuarioEmail: user?.email || null,
+            usuarioId: user?.id || null,
+            fechaIso: createdAtIso,
+          });
+          const fechaHoraResumen = formatSolicitudMantenimientoFechaHoraSV({
+            created_at: createdAtIso,
+            fecha_solicitud: infoFecha.fechaIso,
+            hora_solicitud: infoFecha.horaTexto,
+          });
           const htmlEmail = generarHtmlCorreoCompra({
             folio: folioGenerado,
+            numeroSolicitud: folioGenerado,
+            fecha: fechaHoraResumen.fecha,
+            fechaEnvio: fechaHoraResumen.completa,
+            horaSolicitud: fechaHoraResumen.hora,
             seccional: formData.seccional_nombre || 'Seccional Central',
             solicitante: formData.solicitado_por,
-            cargoSolicitante: formData.cargo,
+            cargoSolicitante: visibleFields.cargo ? formData.cargo : undefined,
             tipo: formData.tipo_solicitud,
-            esParaVehiculo: formData.es_para_vehiculo,
-            vehiculoPlaca: formData.vehiculo_placa,
-            vehiculoDescripcion: formData.vehiculo_descripcion,
+            estado: 'Pendiente',
+            esParaVehiculo: visibleFields.vehiculo ? formData.es_para_vehiculo : false,
+            vehiculoPlaca: visibleFields.vehiculo ? formData.vehiculo_placa : undefined,
+            vehiculoDescripcion: visibleFields.vehiculo ? formData.vehiculo_descripcion : undefined,
+            urgencia: visibleFields.urgencia ? formData.prioridad : undefined,
             justificacion: formData.descripcion,
-            proveedorSugerido: formData.proveedor_sugerido,
-            items: [{
-              descripcion: formData.descripcion,
-              cantidad: 1,
-              precioEstimado: formData.monto_estimado ? parseFloat(formData.monto_estimado) : undefined,
-              subtotal: formData.monto_estimado ? parseFloat(formData.monto_estimado) : undefined
-            }],
-            totalEstimado: formData.monto_estimado ? parseFloat(formData.monto_estimado) : 0,
-            nombreArchivoPdf: `${folioGenerado}.pdf`,
-            pdfUrl: getOfficialSolicitudPdfUrl('compra', folioGenerado)
+            proveedorSugerido: visibleFields.proveedor ? formData.proveedor_sugerido : null,
+            totalEstimado: visibleFields.costo && formData.monto_estimado ? parseFloat(formData.monto_estimado) : null,
+            cotizacionesCount: 0,
+            historialEstados: initialHist,
+            mostrarCosto: visibleFields.costo,
+            mostrarProveedor: visibleFields.proveedor,
+            mostrarVehiculo: visibleFields.vehiculo,
+            mostrarUrgencia: visibleFields.urgencia,
+            mostrarCargo: visibleFields.cargo,
+            mostrarCotizaciones: visibleFields.cotizaciones,
+            mostrarHistorialEstados: visibleFields.historialEstados,
+            logoUrl: compraConfig.pdfLogoUrl || undefined,
+            subtituloSecundario: compraConfig.pdfDepartamento || 'Departamento Administrativo',
+            nombreArchivoPdf: `Solicitud_Mantenimiento_${folioGenerado}.pdf`,
+            pdfUrl: getOfficialSolicitudPdfUrl('compra', folioGenerado),
           });
 
           await sendEmailNotification({
             destinatario: correosArr.join(', '),
-            asunto: `Solicitud de Compra: ${folioGenerado} - ${formData.seccional_nombre || 'Cruz Verde'}`,
+            asunto: `Solicitud de Mantenimiento: ${folioGenerado} - ${formData.seccional_nombre || 'Cruz Verde'}`,
             cuerpoHtml: htmlEmail,
             tipo: 'solicitud_compra',
             remitente: 'Cruz Verde Salvadoreña (No Responder) <notificaciones@cruzverdesv.org>'
           });
         } catch (mailErr) {
-          console.warn('[COMPRA] Aviso al enviar correo automático:', mailErr);
+          console.warn('[MANTENIMIENTO] Aviso al enviar correo automático:', mailErr);
         }
       }
 
@@ -911,6 +950,10 @@ NOTIFY pgrst, 'reload schema';`;
     seccional_id?: number;
     seccional_nombre: string;
     solicitado_por: string;
+    director_nombre?: string | null;
+    director_carnet?: string | null;
+    subdirector_nombre?: string | null;
+    subdirector_carnet?: string | null;
     cargo: string;
     tipo_solicitud: string;
     es_para_vehiculo: boolean;
@@ -955,11 +998,29 @@ NOTIFY pgrst, 'reload schema';`;
         correosArr.push(user.email);
       }
 
+      const matchedSecForAuth = seccionales.find(
+        (s) =>
+          (payloadData.seccional_id && Number(s.id) === Number(payloadData.seccional_id)) ||
+          s.nombre.toLowerCase() === (payloadData.seccional_nombre || '').toLowerCase()
+      );
+      const resolvedDirectorNombre =
+        payloadData.director_nombre || formatDirectorSeccional(matchedSecForAuth, '') || null;
+      const resolvedDirectorCarnet =
+        payloadData.director_carnet || matchedSecForAuth?.director_carnet || null;
+      const resolvedSubdirectorNombre =
+        payloadData.subdirector_nombre || formatSubdirectorSeccional(matchedSecForAuth) || null;
+      const resolvedSubdirectorCarnet =
+        payloadData.subdirector_carnet || matchedSecForAuth?.subdirector_carnet || null;
+
       const payload = {
         folio: folioGenerado,
         seccional_id: payloadData.seccional_id || null,
         seccional_nombre: payloadData.seccional_nombre || 'Seccional',
         solicitado_por: payloadData.solicitado_por.trim(),
+        director_nombre: resolvedDirectorNombre,
+        director_carnet: resolvedDirectorCarnet,
+        subdirector_nombre: resolvedSubdirectorNombre,
+        subdirector_carnet: resolvedSubdirectorCarnet,
         cargo: payloadData.cargo.trim() || 'Motorista',
         user_id: user?.id || null,
         user_email: user?.email || null,
@@ -1001,10 +1062,23 @@ NOTIFY pgrst, 'reload schema';`;
           .from('solicitudes_compra')
           .insert([payload]);
 
-        // Si cotizaciones_archivos o historial_estados aún no existen en Supabase, reintentar sin columnas opcionales
-        if (insErr && (insErr.message?.includes('cotizaciones_archivos') || isMissingAuditColumnError(insErr))) {
+        // Si columnas opcionales aún no existen en Supabase (antes de M63/M70), reintentar sin columnas opcionales
+        if (
+          insErr &&
+          (insErr.message?.includes('cotizaciones_archivos') ||
+            /director_nombre|director_carnet|subdirector_nombre|subdirector_carnet|column .* does not exist|schema cache/i.test(insErr.message || '') ||
+            isMissingAuditColumnError(insErr))
+        ) {
           console.warn('Columnas opcionales no detectadas en Supabase, guardando campos principales...');
-          const { cotizaciones_archivos: _ca, historial_estados: _he, ...payloadBase } = payload;
+          const {
+            cotizaciones_archivos: _ca,
+            historial_estados: _he,
+            director_nombre: _dn,
+            director_carnet: _dc,
+            subdirector_nombre: _sn,
+            subdirector_carnet: _sc,
+            ...payloadBase
+          } = payload;
           const retry = await supabase.from('solicitudes_compra').insert([payloadBase]);
           insErr = retry.error;
         }
@@ -1035,38 +1109,55 @@ NOTIFY pgrst, 'reload schema';`;
       // Enviar notificación automática por correo SMTP si hay destinatarios configurados
       if (correosArr.length > 0) {
         try {
+          const fechaHoraResumen = formatSolicitudMantenimientoFechaHoraSV({
+            created_at: payload.historial_estados?.[0]?.fecha || getElSalvadorIsoTimestamp(),
+            fecha_solicitud: infoFecha.fechaIso,
+            hora_solicitud: infoFecha.horaTexto,
+          });
           const htmlEmail = generarHtmlCorreoCompra({
             folio: folioGenerado,
+            numeroSolicitud: folioGenerado,
+            fecha: fechaHoraResumen.fecha,
+            fechaEnvio: fechaHoraResumen.completa,
+            horaSolicitud: fechaHoraResumen.hora,
             seccional: payloadData.seccional_nombre || 'Seccional Central',
+            director: resolvedDirectorNombre || undefined,
+            subdirector: resolvedSubdirectorNombre || undefined,
             solicitante: payloadData.solicitado_por,
-            cargoSolicitante: payloadData.cargo,
+            cargoSolicitante: visibleFields.cargo ? payloadData.cargo : undefined,
             tipo: payloadData.tipo_solicitud,
-            esParaVehiculo: payloadData.es_para_vehiculo,
-            vehiculoPlaca: payloadData.vehiculo_placa,
-            vehiculoDescripcion: payloadData.vehiculo_descripcion,
+            estado: 'Pendiente',
+            esParaVehiculo: visibleFields.vehiculo ? payloadData.es_para_vehiculo : false,
+            vehiculoPlaca: visibleFields.vehiculo ? (payloadData.vehiculo_placa || undefined) : undefined,
+            vehiculoDescripcion: visibleFields.vehiculo ? (payloadData.vehiculo_descripcion || undefined) : undefined,
+            urgencia: visibleFields.urgencia ? payloadData.prioridad : undefined,
             justificacion: payloadData.descripcion,
-            proveedorSugerido: payloadData.proveedor_sugerido,
-            items: ((payloadData as any).items || []).map((it: any) => ({
-              descripcion: it.descripcion,
-              cantidad: Number(it.cantidad) || 1,
-              unidad: it.unidad,
-              precioEstimado: Number(it.precio_estimado) || undefined,
-              subtotal: Number(it.subtotal) || undefined
-            })),
-            totalEstimado: payloadData.monto_estimado || 0,
-            nombreArchivoPdf: `${folioGenerado}.pdf`,
+            proveedorSugerido: visibleFields.proveedor ? payloadData.proveedor_sugerido : null,
+            totalEstimado: visibleFields.costo ? (payloadData.monto_estimado ?? null) : null,
+            cotizacionesCount: visibleFields.cotizaciones ? (payloadData.cotizaciones_archivos?.length || 0) : 0,
+            historialEstados: payload.historial_estados,
+            mostrarCosto: visibleFields.costo,
+            mostrarProveedor: visibleFields.proveedor,
+            mostrarVehiculo: visibleFields.vehiculo,
+            mostrarUrgencia: visibleFields.urgencia,
+            mostrarCargo: visibleFields.cargo,
+            mostrarCotizaciones: visibleFields.cotizaciones,
+            mostrarHistorialEstados: visibleFields.historialEstados,
+            logoUrl: compraConfig.pdfLogoUrl || undefined,
+            subtituloSecundario: compraConfig.pdfDepartamento || 'Departamento Administrativo',
+            nombreArchivoPdf: `Solicitud_Mantenimiento_${folioGenerado}.pdf`,
             pdfUrl: getOfficialSolicitudPdfUrl('compra', folioGenerado)
           });
 
           await sendEmailNotification({
             destinatario: correosArr.join(', '),
-            asunto: `Solicitud de Compra: ${folioGenerado} - ${payloadData.seccional_nombre || 'Cruz Verde'}`,
+            asunto: `Solicitud de Mantenimiento: ${folioGenerado} - ${payloadData.seccional_nombre || 'Cruz Verde'}`,
             cuerpoHtml: htmlEmail,
             tipo: 'solicitud_compra',
             remitente: 'Cruz Verde Salvadoreña (No Responder) <notificaciones@cruzverdesv.org>'
           });
         } catch (mailErr) {
-          console.warn('[COMPRA] Aviso al enviar correo automático:', mailErr);
+          console.warn('[MANTENIMIENTO] Aviso al enviar correo automático:', mailErr);
         }
       }
 
@@ -1085,42 +1176,69 @@ NOTIFY pgrst, 'reload schema';`;
   const handleOpenEmailModal = (sol: SolicitudCompra) => {
     setSelectedSolicitud(sol);
 
+    const fechaHoraSV = formatSolicitudMantenimientoFechaHoraSV(sol);
+    const milestones = extractSolicitudMilestoneDates(sol);
+
     // Formatear asunto con la plantilla de configuración
-    let asuntoParsed = configParams.asuntoPlantilla
+    const asuntoBase = (compraConfig.asuntoPlantilla || configParams.asuntoPlantilla || 'Solicitud de Mantenimiento: {folio} - {seccional}')
       .replace('[DIRECTOR]', sol.solicitado_por)
+      .replace('{solicitante}', sol.solicitado_por)
       .replace('[SECCIONAL]', sol.seccional_nombre)
+      .replace('{seccional}', sol.seccional_nombre)
       .replace('[FECHA]', sol.fecha_solicitud)
+      .replace('{fecha}', sol.fecha_solicitud)
       .replace('[FOLIO]', sol.folio)
+      .replace('{folio}', sol.folio)
       .replace('[PLACA]', sol.vehiculo_placa || 'N/A');
 
-    const cuerpoMensaje = `Estimado Departamento Administrativo de Cruz Verde Salvadoreña,
-
-Por medio de la presente, la Seccional ${sol.seccional_nombre} a través de su Director ${sol.solicitado_por} remite la solicitud formal ${sol.folio}:
-
-• Dependencia / Seccional: ${sol.seccional_nombre}
-• Solicitado por: ${sol.solicitado_por} (${sol.cargo})
-• Tipo de Adquisición: ${sol.tipo_solicitud}
-${sol.vehiculo_placa ? `• Unidad Vehicular: Placa ${sol.vehiculo_placa} - ${sol.vehiculo_descripcion || ''}\n` : ''}• Prioridad: ${sol.prioridad}
-• Lugar y Fecha: ${sol.lugar_fecha}
-• Monto estimado: ${sol.monto_estimado ? `$${sol.monto_estimado.toFixed(2)} USD` : 'Por cotizar'}
-
-DESCRIPCIÓN DEL REQUERIMIENTO:
-${sol.descripcion}
-
-${sol.proveedor_sugerido ? `Proveedor sugerido: ${sol.proveedor_sugerido}\n` : ''}
-Se adjunta el presente requerimiento para su debida autorización y gestión de compra correspondiente.
-
-Atentamente,
-${sol.solicitado_por}
-${sol.cargo} - Seccional ${sol.seccional_nombre}
-Cruz Verde Salvadoreña`;
+    const lines: string[] = [
+      'Estimado Departamento Administrativo de Cruz Verde Salvadoreña,',
+      '',
+      `Por medio de la presente, la Seccional ${sol.seccional_nombre} remite la Solicitud de Mantenimiento ${sol.folio}:`,
+      '',
+      `• Seccional: ${sol.seccional_nombre}`,
+      `• Solicitado por: ${sol.solicitado_por}${visibleFields.cargo && sol.cargo ? ` (${sol.cargo})` : ''}`,
+      `• Tipo de Solicitud: ${sol.tipo_solicitud}`,
+      `• Fecha y Hora de Solicitud (SV): ${fechaHoraSV.completa}`,
+      `• Estado Actual: ${sol.estado}`,
+    ];
+    if (milestones.fechaAprobacionTexto) {
+      lines.push(`• Registro de Aprobado: ${milestones.fechaAprobacionTexto}${milestones.aprobadoPor ? ` (${milestones.aprobadoPor})` : ''}`);
+    }
+    if (milestones.fechaFinalizacionTexto) {
+      lines.push(`• Registro de Finalizado: ${milestones.fechaFinalizacionTexto}${milestones.finalizadoPor ? ` (${milestones.finalizadoPor})` : ''}`);
+    }
+    if (visibleFields.vehiculo && sol.es_para_vehiculo && sol.vehiculo_placa) {
+      lines.push(`• Unidad Vehicular: Placa ${sol.vehiculo_placa}${sol.vehiculo_descripcion ? ` - ${sol.vehiculo_descripcion}` : ''}`);
+    }
+    if (visibleFields.urgencia && sol.prioridad) {
+      lines.push(`• Prioridad: ${sol.prioridad}`);
+    }
+    if (visibleFields.costo) {
+      lines.push(`• Costo Estimado: ${sol.monto_estimado !== undefined && sol.monto_estimado !== null && Number(sol.monto_estimado) > 0 ? `$${Number(sol.monto_estimado).toFixed(2)} USD` : 'Por cotizar'}`);
+    }
+    if (visibleFields.proveedor && sol.proveedor_sugerido) {
+      lines.push(`• Proveedor / Taller Sugerido: ${sol.proveedor_sugerido}`);
+    }
+    lines.push(
+      '',
+      'DESCRIPCIÓN DEL REQUERIMIENTO:',
+      sol.descripcion,
+      '',
+      'Atentamente,',
+      sol.solicitado_por,
+      `${visibleFields.cargo && sol.cargo ? `${sol.cargo} - ` : ''}Seccional ${sol.seccional_nombre}`,
+      'Cruz Verde Salvadoreña'
+    );
 
     setEmailForm({
-      destinatario: configParams.correoDestino,
-      remitente: user?.email || configParams.correoRemitente,
-      cc: configParams.correoCcDefault ? `${configParams.correoCcDefault}${sol.user_email ? `, ${sol.user_email}` : ''}` : (sol.user_email || ''),
-      asunto: asuntoParsed,
-      mensaje: cuerpoMensaje,
+      destinatario: compraConfig.correoDestino || configParams.correoDestino,
+      remitente: user?.email || compraConfig.correoRemitente || configParams.correoRemitente,
+      cc: (compraConfig.correoCcDefault || configParams.correoCcDefault)
+        ? `${compraConfig.correoCcDefault || configParams.correoCcDefault}${sol.user_email ? `, ${sol.user_email}` : ''}`
+        : (sol.user_email || ''),
+      asunto: asuntoBase,
+      mensaje: lines.join('\n'),
       enviando: false,
       enviadoExitoso: false
     });
@@ -1128,7 +1246,7 @@ Cruz Verde Salvadoreña`;
     setShowEmailModal(true);
   };
 
-  // Enviar correo (Simulación realista con registro de notificación)
+  // Enviar correo (Despacho SMTP con registro de notificación)
   const handleSendEmail = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedSolicitud) return;
@@ -1136,7 +1254,15 @@ Cruz Verde Salvadoreña`;
     setEmailForm(prev => ({ ...prev, enviando: true }));
 
     try {
-      const pdfFileName = `Solicitud_Compra_${selectedSolicitud.folio}.pdf`;
+      const pdfFileName = `Solicitud_Mantenimiento_${selectedSolicitud.folio}.pdf`;
+      const fechaHoraSV = formatSolicitudMantenimientoFechaHoraSV(selectedSolicitud);
+      const milestones = extractSolicitudMilestoneDates(selectedSolicitud);
+      const timeline = buildSolicitudTimeline({
+        ...selectedSolicitud,
+        solicitante_nombre: selectedSolicitud.solicitado_por,
+        solicitante_email: selectedSolicitud.user_email,
+      });
+
       const htmlEmail = generarHtmlCorreoCompra({
         remitenteNombre: 'Cruz Verde Salvadoreña (No Responder)',
         remitenteCorreo: 'no-reply@cruzverdesv.org',
@@ -1147,27 +1273,39 @@ Cruz Verde Salvadoreña`;
         numeroSolicitud: selectedSolicitud.folio
       }, {
         numeroSolicitud: selectedSolicitud.folio,
-        fecha: selectedSolicitud.fecha_solicitud || selectedSolicitud.lugar_fecha || formatFechaSV(new Date()),
+        folio: selectedSolicitud.folio,
+        fecha: fechaHoraSV.fecha,
+        fechaEnvio: fechaHoraSV.completa,
+        horaSolicitud: fechaHoraSV.hora,
         seccional: selectedSolicitud.seccional_nombre,
         solicitante: selectedSolicitud.solicitado_por,
-        director: selectedSolicitud.solicitado_por,
-        vehiculoOEquipo: selectedSolicitud.vehiculo_placa ? `${selectedSolicitud.vehiculo_placa} - ${selectedSolicitud.vehiculo_descripcion || ''}` : undefined,
-        urgencia: (selectedSolicitud.prioridad as any) || 'Media',
+        cargoSolicitante: visibleFields.cargo ? selectedSolicitud.cargo : undefined,
+        director: selectedSolicitud.director_nombre || formatDirectorSeccional(seccionales.find(s => s.id === selectedSolicitud.seccional_id), '') || undefined,
+        subdirector: selectedSolicitud.subdirector_nombre || formatSubdirectorSeccional(seccionales.find(s => s.id === selectedSolicitud.seccional_id)) || undefined,
+        tipo: selectedSolicitud.tipo_solicitud,
+        estado: selectedSolicitud.estado,
+        esParaVehiculo: visibleFields.vehiculo ? selectedSolicitud.es_para_vehiculo : false,
+        vehiculoPlaca: visibleFields.vehiculo ? (selectedSolicitud.vehiculo_placa || undefined) : undefined,
+        vehiculoDescripcion: visibleFields.vehiculo ? (selectedSolicitud.vehiculo_descripcion || undefined) : undefined,
+        urgencia: visibleFields.urgencia ? selectedSolicitud.prioridad : undefined,
         justificacion: selectedSolicitud.descripcion,
-        proveedorSugerido: selectedSolicitud.proveedor_sugerido,
-        items: ((selectedSolicitud as any).items || [{
-          descripcion: selectedSolicitud.descripcion,
-          cantidad: 1,
-          precioEstimado: selectedSolicitud.monto_estimado,
-          subtotal: selectedSolicitud.monto_estimado
-        }]).map((it: any) => ({
-          descripcion: it.descripcion,
-          cantidad: Number(it.cantidad) || 1,
-          unidad: it.unidad,
-          precioEstimado: Number(it.precio_estimado) || undefined,
-          subtotal: Number(it.subtotal) || undefined
-        })),
-        totalEstimado: Number(selectedSolicitud.monto_estimado) || 0,
+        proveedorSugerido: visibleFields.proveedor ? selectedSolicitud.proveedor_sugerido : null,
+        totalEstimado: visibleFields.costo ? (selectedSolicitud.monto_estimado ?? null) : null,
+        cotizacionesCount: visibleFields.cotizaciones ? (selectedSolicitud.cotizaciones_archivos?.length || 0) : 0,
+        fechaAprobacionTexto: milestones.fechaAprobacionTexto,
+        aprobadoPor: milestones.aprobadoPor,
+        fechaFinalizacionTexto: milestones.fechaFinalizacionTexto,
+        finalizadoPor: milestones.finalizadoPor,
+        historialEstados: timeline,
+        mostrarCosto: visibleFields.costo,
+        mostrarProveedor: visibleFields.proveedor,
+        mostrarVehiculo: visibleFields.vehiculo,
+        mostrarUrgencia: visibleFields.urgencia,
+        mostrarCargo: visibleFields.cargo,
+        mostrarCotizaciones: visibleFields.cotizaciones,
+        mostrarHistorialEstados: visibleFields.historialEstados,
+        logoUrl: compraConfig.pdfLogoUrl || undefined,
+        subtituloSecundario: compraConfig.pdfDepartamento || 'Departamento Administrativo',
         nombreArchivoPdf: pdfFileName,
         pdfUrl: getOfficialSolicitudPdfUrl('compra', selectedSolicitud.folio)
       });
@@ -1458,7 +1596,7 @@ Cruz Verde Salvadoreña`;
           <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
               <h1 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight truncate">
-                Compra y Mantenimiento
+                Solicitud de Mantenimiento
               </h1>
               {isSeccionalOnly && userSeccionalNombre && (
                 <span className="text-xs font-semibold text-slate-500">
@@ -1467,7 +1605,7 @@ Cruz Verde Salvadoreña`;
               )}
             </div>
             <p className="text-xs text-slate-500 truncate">
-              Departamento Administrativo · Requisiciones institucionales
+              Departamento Administrativo · Gestión y seguimiento de solicitudes de mantenimiento
             </p>
           </div>
         </div>
@@ -1661,6 +1799,8 @@ Cruz Verde Salvadoreña`;
             userSeccionalId={lockedId}
             submitting={submitting}
             blockedByActive={isBlocked}
+            config={compraConfig}
+            tiposSolicitud={tiposSolicitud}
             onSeccionalChange={handleFormSeccionalChange}
             blockedNotice={
               isBlocked && activeQuota ? (
@@ -1669,7 +1809,7 @@ Cruz Verde Salvadoreña`;
                     <Clock className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
                     <div className="text-xs min-w-0">
                       <p className="font-semibold text-amber-950">
-                        Tiene una solicitud de compra en proceso ({activeSecDisplay})
+                        Tiene una solicitud de mantenimiento en proceso ({activeSecDisplay})
                       </p>
                       <p className="text-amber-800 mt-0.5">
                         Podrá realizar otra hasta que finalice la solicitud anterior ({activeQuota.activeCount} de {activeQuota.maxAllowed ?? 1} activas).
@@ -1707,7 +1847,7 @@ Cruz Verde Salvadoreña`;
                     Tabla <code className="bg-amber-100 px-1 py-0.5 rounded">solicitudes_compra</code> pendiente de ejecutar en Supabase
                   </h4>
                   <p className="text-xs text-amber-700 mt-0.5">
-                    Para sincronización permanente, ejecute el script <span className="font-semibold">15_solicitudes_compra_mantenimiento.sql</span> en el SQL Editor de Supabase.
+                    Para sincronización permanente, ejecute el script <span className="font-semibold">69_solicitud_mantenimiento_campos_tipos_historial.sql</span> en el SQL Editor de Supabase.
                   </p>
                 </div>
               </div>
@@ -1750,7 +1890,7 @@ Cruz Verde Salvadoreña`;
             <div className="bg-white border border-slate-200/80 rounded-2xl p-4 shadow-2xs">
               <span className="text-[11px] font-semibold uppercase tracking-wider text-blue-600">En Proceso</span>
               <p className="text-2xl font-bold text-blue-600 mt-1 tabular-nums">{stats.enProceso}</p>
-              <span className="text-[11px] text-slate-400">Compras / taller</span>
+              <span className="text-[11px] text-slate-400">Mantenimiento / taller</span>
             </div>
             <div className="bg-white border border-slate-200/80 rounded-2xl p-4 shadow-2xs col-span-2 md:col-span-1">
               <span className="text-[11px] font-semibold uppercase tracking-wider text-rose-600">Rechazadas</span>
@@ -1785,7 +1925,7 @@ Cruz Verde Salvadoreña`;
                   <option value="Todos">Estado: Todos</option>
                   <option value="Pendiente">Pendiente</option>
                   <option value="Aprobada">Aprobada</option>
-                  <option value="En Proceso de Compra">En Proceso de Compra</option>
+                  <option value="En Proceso de Compra">En Proceso de Mantenimiento</option>
                   <option value="Rechazada">Rechazada</option>
                   <option value="Finalizada">Finalizada</option>
                 </select>
@@ -1831,7 +1971,12 @@ Cruz Verde Salvadoreña`;
                   className="w-full py-2 px-3 text-xs border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 outline-none bg-slate-50 focus:bg-white font-medium text-slate-700"
                 >
                   <option value="Todos">Tipo: Todos</option>
-                  {TIPOS_SOLICITUD.map(t => (
+                  {Array.from(
+                    new Set([
+                      ...tiposSolicitud.map((t) => t.nombre),
+                      ...solicitudes.map((s) => s.tipo_solicitud).filter(Boolean),
+                    ])
+                  ).map((t) => (
                     <option key={t} value={t}>{t}</option>
                   ))}
                 </select>
@@ -1844,7 +1989,7 @@ Cruz Verde Salvadoreña`;
             {loading ? (
               <div className="flex flex-col items-center justify-center py-16">
                 <div className="animate-spin rounded-full h-10 w-10 border-b-2 border-primary"></div>
-                <p className="mt-3 text-sm text-gray-500">Cargando solicitudes de compra...</p>
+                <p className="mt-3 text-sm text-gray-500">Cargando solicitudes de mantenimiento...</p>
               </div>
             ) : filteredSolicitudes.length === 0 ? (
               <div className="text-center py-16 p-8">
@@ -1853,7 +1998,7 @@ Cruz Verde Salvadoreña`;
                 <p className="mt-1 text-sm text-gray-500 max-w-md mx-auto">
                   {searchTerm || filterEstado !== 'Todos' || filterSeccional !== 'Todas'
                     ? 'No se encontraron solicitudes con los filtros aplicados.'
-                    : 'Aún no se han generado solicitudes de compra o mantenimiento para esta seccional.'}
+                    : 'Aún no se han generado solicitudes de mantenimiento para esta seccional.'}
                 </p>
                 {canCreateCompra && (
                   <button
@@ -1870,12 +2015,18 @@ Cruz Verde Salvadoreña`;
                 <table className="min-w-full divide-y divide-gray-200">
                   <thead className="bg-gray-50">
                     <tr>
-                      <th className="px-4 py-3 text-left text-xs font-bold text-gray-600 uppercase tracking-wider">Folio / Fecha</th>
+                      <th className="px-4 py-3 text-left text-xs font-bold text-gray-600 uppercase tracking-wider">Folio / Hora Solicitud</th>
                       <th className="px-4 py-3 text-left text-xs font-bold text-gray-600 uppercase tracking-wider">Seccional & Solicitante</th>
-                      <th className="px-4 py-3 text-left text-xs font-bold text-gray-600 uppercase tracking-wider">Rubro / Vehículo</th>
+                      <th className="px-4 py-3 text-left text-xs font-bold text-gray-600 uppercase tracking-wider">
+                        {visibleFields.vehiculo ? 'Tipo / Vehículo' : 'Tipo de Solicitud'}
+                      </th>
                       <th className="px-4 py-3 text-left text-xs font-bold text-gray-600 uppercase tracking-wider">Descripción</th>
-                      <th className="px-4 py-3 text-left text-xs font-bold text-gray-600 uppercase tracking-wider">Monto Est.</th>
-                      <th className="px-4 py-3 text-left text-xs font-bold text-gray-600 uppercase tracking-wider">Estado</th>
+                      {(visibleFields.costo || visibleFields.cotizaciones) && (
+                        <th className="px-4 py-3 text-left text-xs font-bold text-gray-600 uppercase tracking-wider">
+                          {visibleFields.costo ? 'Costo Est.' : 'Cotizaciones'}
+                        </th>
+                      )}
+                      <th className="px-4 py-3 text-left text-xs font-bold text-gray-600 uppercase tracking-wider">Estado y Trazabilidad</th>
                       <th className="px-4 py-3 text-right text-xs font-bold text-gray-600 uppercase tracking-wider">Acciones</th>
                     </tr>
                   </thead>
@@ -1883,6 +2034,15 @@ Cruz Verde Salvadoreña`;
                     {paginatedSolicitudes.map((sol) => {
                       const rowUnread = isUnread('compra', sol.id, sol.estado, sol.created_at || sol.fecha_solicitud);
                       const rowFinalizada = isSolicitudFinalizada(sol.estado);
+                      const fechaHoraSV = formatSolicitudMantenimientoFechaHoraSV(sol);
+                      const milestones = extractSolicitudMilestoneDates(sol);
+                      const timeline = buildSolicitudTimeline({
+                        ...sol,
+                        solicitante_nombre: sol.solicitado_por,
+                        solicitante_email: sol.user_email,
+                      });
+                      const cambiosCount = timeline.length;
+
                       return (
                         <tr
                           key={sol.id}
@@ -1898,7 +2058,7 @@ Cruz Verde Salvadoreña`;
                           }`}
                         >
                           
-                          {/* Folio y Fecha */}
+                          {/* Folio y Hora exacta de solicitud (SV) */}
                           <td className="px-4 py-3.5 whitespace-nowrap">
                             <div className="flex items-center gap-1.5">
                               {rowUnread && (
@@ -1916,22 +2076,22 @@ Cruz Verde Salvadoreña`;
                                 </span>
                               )}
                             </div>
-                            <span className={`text-xs block mt-0.5 ${rowUnread ? 'text-slate-700 font-medium' : 'text-gray-500'}`}>
-                              {sol.fecha_solicitud} {sol.hora_solicitud ? `• ${sol.hora_solicitud}` : ''}
+                            <span className={`text-[11px] font-mono tabular-nums block mt-0.5 ${rowUnread ? 'text-slate-800 font-semibold' : 'text-gray-500'}`}>
+                              {fechaHoraSV.completa}
                             </span>
-                            {sol.prioridad === 'Emergencia' && (
+                            {visibleFields.urgencia && sol.prioridad === 'Emergencia' && (
                               <span className="inline-block mt-1 text-2xs font-bold px-1.5 py-0.5 bg-red-100 text-red-800 rounded">
                                 Emergencia
                               </span>
                             )}
-                            {sol.prioridad === 'Urgente' && (
+                            {visibleFields.urgencia && sol.prioridad === 'Urgente' && (
                               <span className="inline-block mt-1 text-2xs font-bold px-1.5 py-0.5 bg-amber-100 text-amber-800 rounded">
                                 Urgente
                               </span>
                             )}
                           </td>
 
-                          {/* Seccional y Director */}
+                          {/* Seccional y Solicitante */}
                           <td className="px-4 py-3.5">
                             <div className={`flex items-center space-x-1 text-sm ${rowUnread ? 'font-bold text-slate-950' : 'font-semibold text-gray-900'}`}>
                               <Building2 className="w-3.5 h-3.5 text-primary shrink-0" />
@@ -1939,22 +2099,27 @@ Cruz Verde Salvadoreña`;
                             </div>
                             <div className="flex items-center space-x-1 text-xs text-gray-600 mt-0.5">
                               <User className="w-3 h-3 text-gray-400 shrink-0" />
-                              <span className="truncate">{sol.solicitado_por} ({sol.cargo})</span>
+                              <span className="truncate">
+                                {sol.solicitado_por}
+                                {visibleFields.cargo && sol.cargo ? ` (${sol.cargo})` : ''}
+                              </span>
                             </div>
                           </td>
 
-                          {/* Rubro y Vehículo */}
+                          {/* Tipo y Vehículo */}
                           <td className="px-4 py-3.5">
                             <span className={`text-xs block ${rowUnread ? 'font-bold text-slate-950' : 'font-medium text-gray-800'}`}>
                               {sol.tipo_solicitud}
                             </span>
-                            {sol.vehiculo_placa ? (
-                              <div className="inline-flex items-center space-x-1 text-2xs font-mono font-bold text-blue-800 bg-blue-50 px-2 py-0.5 rounded mt-1 border border-blue-200">
-                                <Truck className="w-3 h-3 text-blue-600 mr-1" />
-                                <span>{sol.vehiculo_placa}</span>
-                              </div>
-                            ) : (
-                              <span className="text-2xs text-gray-400">Sin vehículo vinculado</span>
+                            {visibleFields.vehiculo && (
+                              sol.vehiculo_placa ? (
+                                <div className="inline-flex items-center space-x-1 text-2xs font-mono font-bold text-blue-800 bg-blue-50 px-2 py-0.5 rounded mt-1 border border-blue-200">
+                                  <Truck className="w-3 h-3 text-blue-600 mr-1" />
+                                  <span>{sol.vehiculo_placa}</span>
+                                </div>
+                              ) : (
+                                <span className="text-2xs text-gray-400">Sin vehículo vinculado</span>
+                              )
                             )}
                           </td>
 
@@ -1965,29 +2130,62 @@ Cruz Verde Salvadoreña`;
                             </p>
                           </td>
 
-                          {/* Monto Estimado */}
-                          <td className="px-4 py-3.5 whitespace-nowrap text-xs font-semibold text-gray-900">
-                            {sol.monto_estimado ? (
-                              <span>${sol.monto_estimado.toFixed(2)}</span>
-                            ) : (
-                              <span className="text-gray-400 font-normal">Por cotizar</span>
-                            )}
-                            {sol.cotizaciones_archivos && sol.cotizaciones_archivos.length > 0 && (
-                              <div className="flex items-center text-3xs font-semibold text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200 mt-1 w-fit">
-                                <Paperclip className="w-2.5 h-2.5 mr-1" />
-                                <span>{sol.cotizaciones_archivos.length} cotización(es)</span>
-                              </div>
-                            )}
-                          </td>
+                          {/* Monto / Cotizaciones (solo si están activos en formulario) */}
+                          {(visibleFields.costo || visibleFields.cotizaciones) && (
+                            <td className="px-4 py-3.5 whitespace-nowrap text-xs font-semibold text-gray-900">
+                              {visibleFields.costo && (
+                                sol.monto_estimado !== undefined && sol.monto_estimado !== null && Number(sol.monto_estimado) > 0 ? (
+                                  <span>${Number(sol.monto_estimado).toFixed(2)}</span>
+                                ) : (
+                                  <span className="text-gray-400 font-normal">Por cotizar</span>
+                                )
+                              )}
+                              {visibleFields.cotizaciones && sol.cotizaciones_archivos && sol.cotizaciones_archivos.length > 0 && (
+                                <div className="flex items-center text-3xs font-semibold text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200 mt-1 w-fit">
+                                  <Paperclip className="w-2.5 h-2.5 mr-1" />
+                                  <span>{sol.cotizaciones_archivos.length} cotización(es)</span>
+                                </div>
+                              )}
+                            </td>
+                          )}
 
-                          {/* Estado */}
+                          {/* Estado y Trazabilidad (Aprobado / Finalizado / Cambios) */}
                           <td className="px-4 py-3.5 whitespace-nowrap">
-                            {renderEstadoBadge(sol.estado)}
-                            {sol.autorizado_por && (
-                              <span className="block text-2xs text-gray-400 mt-1 truncate">
-                                Por: {sol.autorizado_por}
-                              </span>
-                            )}
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              {renderEstadoBadge(sol.estado)}
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  markAsRead('compra', sol.id);
+                                  setSelectedSolicitud(sol);
+                                  setShowDetailModal(true);
+                                }}
+                                className="inline-flex items-center px-1.5 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-600 text-[10px] font-semibold cursor-pointer transition"
+                                title="Ver historial completo de cambios de estado"
+                              >
+                                {cambiosCount} {cambiosCount === 1 ? 'registro' : 'cambios'}
+                              </button>
+                            </div>
+                            <div className="mt-1.5 space-y-0.5 text-[10px] leading-tight">
+                              {milestones.fechaAprobacionTexto ? (
+                                <div className="text-blue-700 font-medium tabular-nums">
+                                  <span className="font-bold">Aprob.:</span> {milestones.fechaAprobacionTexto}
+                                  {milestones.aprobadoPor ? ` · ${milestones.aprobadoPor}` : ''}
+                                </div>
+                              ) : null}
+                              {milestones.fechaFinalizacionTexto ? (
+                                <div className="text-emerald-700 font-medium tabular-nums">
+                                  <span className="font-bold">Final.:</span> {milestones.fechaFinalizacionTexto}
+                                  {milestones.finalizadoPor ? ` · ${milestones.finalizadoPor}` : ''}
+                                </div>
+                              ) : null}
+                              {!milestones.fechaAprobacionTexto && !milestones.fechaFinalizacionTexto && sol.autorizado_por && (
+                                <div className="text-gray-400 truncate">
+                                  Por: {sol.autorizado_por}
+                                </div>
+                              )}
+                            </div>
                           </td>
 
                           {/* Acciones */}
@@ -2062,7 +2260,7 @@ Cruz Verde Salvadoreña`;
                   totalItems={filteredSolicitudes.length}
                   pageSize={COMPRA_PAGE_SIZE}
                   onPageChange={setCurrentPage}
-                  itemLabel="solicitudes de compra"
+                  itemLabel="solicitudes de mantenimiento"
                 />
               </div>
             )}
@@ -2071,7 +2269,7 @@ Cruz Verde Salvadoreña`;
       )}
 
       {/* ========================================================================= */}
-      {/* VISTA 3: PLANTILLAS Y CONFIGURACIÓN (ARRASTRE DE BLOQUES, LOGO Y TEXTOS)  */}
+      {/* VISTA 3: PLANTILLAS, CAMPOS Y TIPOS DE SOLICITUD                          */}
       {/* ========================================================================= */}
       {canViewPlantillas && activeTab === 'plantillas' && (
         <CompraTemplateConfig
@@ -2079,6 +2277,11 @@ Cruz Verde Salvadoreña`;
           onSave={handleSaveCompraConfig}
           saving={savingCompraConfig}
           canPreviewPdf={canPreviewPdf}
+          tiposSolicitud={tiposSolicitud}
+          onTiposChange={(nuevosTipos) => {
+            setTiposSolicitud(nuevosTipos);
+            setCompraConfig((prev) => ({ ...prev, tiposSolicitud: nuevosTipos }));
+          }}
         />
       )}
 
@@ -2104,8 +2307,10 @@ Cruz Verde Salvadoreña`;
             <div className="p-6 space-y-4 max-h-[75vh] overflow-y-auto text-sm">
               <div className="grid grid-cols-2 gap-4 pb-4 border-b border-gray-100">
                 <div>
-                  <span className="text-xs font-semibold text-gray-400 block">Lugar y Fecha:</span>
-                  <span className="font-medium text-gray-900">{selectedSolicitud.lugar_fecha}</span>
+                  <span className="text-xs font-semibold text-gray-400 block">Fecha y Hora de Solicitud (SV):</span>
+                  <span className="font-mono font-semibold text-gray-900 text-xs">
+                    {formatSolicitudMantenimientoFechaHoraSV(selectedSolicitud).completa}
+                  </span>
                 </div>
                 <div>
                   <span className="text-xs font-semibold text-gray-400 block">Estado Actual:</span>
@@ -2117,25 +2322,30 @@ Cruz Verde Salvadoreña`;
                 </div>
                 <div>
                   <span className="text-xs font-semibold text-gray-400 block">Solicitado por:</span>
-                  <span className="font-bold text-gray-900">{selectedSolicitud.solicitado_por} ({selectedSolicitud.cargo})</span>
+                  <span className="font-bold text-gray-900">
+                    {selectedSolicitud.solicitado_por}
+                    {visibleFields.cargo && selectedSolicitud.cargo ? ` (${selectedSolicitud.cargo})` : ''}
+                  </span>
                 </div>
                 <div>
-                  <span className="text-xs font-semibold text-gray-400 block">Rubro / Tipo:</span>
+                  <span className="text-xs font-semibold text-gray-400 block">Tipo de Solicitud:</span>
                   <span className="font-medium text-gray-900">{selectedSolicitud.tipo_solicitud}</span>
                 </div>
-                <div>
-                  <span className="text-xs font-semibold text-gray-400 block">Prioridad:</span>
-                  <span className="font-bold text-gray-900">{selectedSolicitud.prioridad}</span>
-                </div>
+                {visibleFields.urgencia && (
+                  <div>
+                    <span className="text-xs font-semibold text-gray-400 block">Prioridad:</span>
+                    <span className="font-bold text-gray-900">{selectedSolicitud.prioridad}</span>
+                  </div>
+                )}
               </div>
 
-              {selectedSolicitud.vehiculo_placa && (
+              {visibleFields.vehiculo && selectedSolicitud.vehiculo_placa && (
                 <div className="bg-blue-50 border border-blue-200 rounded-xl p-3 flex items-center space-x-3">
                   <Truck className="w-6 h-6 text-blue-600 shrink-0" />
                   <div>
                     <span className="text-xs font-bold text-blue-900 block">Unidad Vehicular Asignada</span>
                     <span className="text-sm font-semibold text-blue-800">
-                      Placa {selectedSolicitud.vehiculo_placa} — {selectedSolicitud.vehiculo_descripcion}
+                      Placa {selectedSolicitud.vehiculo_placa}{selectedSolicitud.vehiculo_descripcion ? ` — ${selectedSolicitud.vehiculo_descripcion}` : ''}
                     </span>
                   </div>
                 </div>
@@ -2143,30 +2353,38 @@ Cruz Verde Salvadoreña`;
 
               <div>
                 <span className="text-xs font-bold text-gray-800 uppercase tracking-wider block mb-1">
-                  Descripción del servicio o producto a adquirir:
+                  Descripción del Mantenimiento o Servicio:
                 </span>
                 <div className="bg-gray-50 border border-gray-200 rounded-xl p-4 text-gray-800 leading-relaxed whitespace-pre-wrap">
                   {selectedSolicitud.descripcion}
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-4 pt-2">
-                <div>
-                  <span className="text-xs font-semibold text-gray-400 block">Monto Estimado:</span>
-                  <span className="text-lg font-bold text-green-700">
-                    {selectedSolicitud.monto_estimado ? `$${selectedSolicitud.monto_estimado.toFixed(2)} USD` : 'Por cotizar'}
-                  </span>
+              {(visibleFields.costo || visibleFields.proveedor) && (
+                <div className="grid grid-cols-2 gap-4 pt-2">
+                  {visibleFields.costo && (
+                    <div>
+                      <span className="text-xs font-semibold text-gray-400 block">Costo Estimado:</span>
+                      <span className="text-lg font-bold text-green-700">
+                        {selectedSolicitud.monto_estimado !== undefined && selectedSolicitud.monto_estimado !== null && Number(selectedSolicitud.monto_estimado) > 0
+                          ? `$${Number(selectedSolicitud.monto_estimado).toFixed(2)} USD`
+                          : 'Por cotizar'}
+                      </span>
+                    </div>
+                  )}
+                  {visibleFields.proveedor && (
+                    <div>
+                      <span className="text-xs font-semibold text-gray-400 block">Proveedor o Taller Sugerido:</span>
+                      <span className="text-sm font-medium text-gray-800">
+                        {selectedSolicitud.proveedor_sugerido || 'No especificado'}
+                      </span>
+                    </div>
+                  )}
                 </div>
-                <div>
-                  <span className="text-xs font-semibold text-gray-400 block">Proveedor o Taller Sugerido:</span>
-                  <span className="text-sm font-medium text-gray-800">
-                    {selectedSolicitud.proveedor_sugerido || 'No especificado'}
-                  </span>
-                </div>
-              </div>
+              )}
 
               {/* Archivos / Cotizaciones Adjuntas */}
-              {selectedSolicitud.cotizaciones_archivos && selectedSolicitud.cotizaciones_archivos.length > 0 && (
+              {visibleFields.cotizaciones && selectedSolicitud.cotizaciones_archivos && selectedSolicitud.cotizaciones_archivos.length > 0 && (
                 <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-2.5">
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-bold text-gray-800 flex items-center">
@@ -2211,15 +2429,6 @@ Cruz Verde Salvadoreña`;
                 </div>
               )}
 
-              {selectedSolicitud.autorizado_por && (
-                <div className="bg-green-50 border border-green-200 rounded-xl p-3">
-                  <span className="text-xs font-bold text-green-900 block">Autorizado por:</span>
-                  <span className="text-sm text-green-800 font-medium">
-                    {selectedSolicitud.autorizado_por}
-                  </span>
-                </div>
-              )}
-
               {selectedSolicitud.motivo_rechazo && (
                 <div className="bg-red-50 border border-red-200 rounded-xl p-3">
                   <span className="text-xs font-bold text-red-900 block">Motivo de Rechazo:</span>
@@ -2229,7 +2438,7 @@ Cruz Verde Salvadoreña`;
                 </div>
               )}
 
-              {canViewProcessHistory && (
+              {(visibleFields.historialEstados || canViewProcessHistory) && (
                 <SolicitudHistorialProcesos
                   solicitud={{
                     estado: selectedSolicitud.estado,
@@ -2441,8 +2650,8 @@ Cruz Verde Salvadoreña`;
                     <div className="flex items-center space-x-2">
                       <span className="bg-red-600 text-white text-3xs font-extrabold px-1.5 py-0.5 rounded">PDF</span>
                       <div>
-                        <span className="font-bold">Solicitud_Compra_{selectedSolicitud.folio}.pdf</span>
-                        <span className="block text-3xs text-gray-500">Documento oficial membretado y tabulado adjunto</span>
+                        <span className="font-bold">Solicitud_Mantenimiento_{selectedSolicitud.folio}.pdf</span>
+                        <span className="block text-3xs text-gray-500">Documento oficial membretado con trazabilidad</span>
                       </div>
                     </div>
                     <span className="text-3xs text-red-700 bg-red-100 px-2 py-0.5 rounded font-bold">Adjunto Oficial</span>
@@ -2507,9 +2716,9 @@ Cruz Verde Salvadoreña`;
               </button>
             </div>
 
-            <div className="p-6 space-y-4 text-sm">
+            <div className="p-6 space-y-4 text-sm max-h-[80vh] overflow-y-auto">
               <div>
-                <span className="text-xs font-bold text-gray-500 uppercase block">Solicitud:</span>
+                <span className="text-xs font-bold text-gray-500 uppercase block">Solicitud de Mantenimiento:</span>
                 <span className="font-bold text-gray-900">{selectedSolicitud.folio} — Seccional {selectedSolicitud.seccional_nombre}</span>
               </div>
 
@@ -2522,11 +2731,11 @@ Cruz Verde Salvadoreña`;
                   onChange={(e) => setNewStatus(e.target.value as any)}
                   className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary focus:border-primary outline-none bg-white font-medium"
                 >
-                  <option value="Pendiente">🟡 Pendiente de Revisión</option>
-                  <option value="Aprobada">🟢 Aprobada (Autorizada para compra)</option>
-                  <option value="En Proceso de Compra">🔵 En Proceso de Compra / Taller</option>
-                  <option value="Rechazada">🔴 Rechazada</option>
-                  <option value="Finalizada">⚪ Finalizada (Entrega completada)</option>
+                  <option value="Pendiente">Pendiente de Revisión</option>
+                  <option value="Aprobada">Aprobada (Autorizada)</option>
+                  <option value="En Proceso de Compra">En Proceso de Mantenimiento / Taller</option>
+                  <option value="Rechazada">Rechazada</option>
+                  <option value="Finalizada">Finalizada (Mantenimiento completado)</option>
                 </select>
               </div>
 
@@ -2540,17 +2749,42 @@ Cruz Verde Salvadoreña`;
                     value={motivoRechazo}
                     onChange={(e) => setMotivoRechazo(e.target.value)}
                     className="w-full px-3 py-2 text-xs border border-red-300 rounded-lg focus:ring-2 focus:ring-red-500 outline-none"
-                    placeholder="Explique el motivo por el cual no procede la compra..."
+                    placeholder="Explique el motivo por el cual no procede la solicitud..."
                   />
                 </div>
               )}
 
-              {newStatus === 'Aprobada' && (
+              {(newStatus === 'Aprobada' || newStatus === 'Finalizada') && (
                 <div className="p-3 bg-green-50 border border-green-200 rounded-xl text-xs text-green-800">
-                  <p className="font-semibold">La solicitud quedará firmada digitalmente con su usuario:</p>
+                  <p className="font-semibold">
+                    {newStatus === 'Finalizada'
+                      ? 'Se registrará fecha, hora y responsable de finalización:'
+                      : 'Se registrará fecha, hora y responsable de aprobación:'}
+                  </p>
                   <p className="mt-0.5">{userName || user?.email || 'Administrador'}</p>
                 </div>
               )}
+
+              <SolicitudHistorialProcesos
+                compact
+                solicitud={{
+                  estado: selectedSolicitud.estado,
+                  historial_estados: selectedSolicitud.historial_estados,
+                  created_at: selectedSolicitud.created_at,
+                  fecha_solicitud: selectedSolicitud.fecha_solicitud,
+                  hora_solicitud: selectedSolicitud.hora_solicitud,
+                  fecha_aprobacion: selectedSolicitud.fecha_aprobacion,
+                  aprobado_por: selectedSolicitud.aprobado_por,
+                  fecha_finalizacion: selectedSolicitud.fecha_finalizacion,
+                  finalizado_por: selectedSolicitud.finalizado_por,
+                  fecha_autorizacion: selectedSolicitud.fecha_autorizacion,
+                  autorizado_por: selectedSolicitud.autorizado_por,
+                  motivo_rechazo: selectedSolicitud.motivo_rechazo,
+                  updated_at: selectedSolicitud.updated_at,
+                  solicitante_nombre: selectedSolicitud.solicitado_por,
+                  solicitante_email: selectedSolicitud.user_email,
+                }}
+              />
 
               <div className="flex items-center justify-end space-x-2 pt-3 border-t border-gray-200">
                 <button

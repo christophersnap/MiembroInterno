@@ -166,20 +166,27 @@ export default function VerificacionCarnet() {
           throw new Error('Código QR de verificación no válido o expirado.');
         }
 
-        const { data, error: fetchErr } = await supabase
+        const { data: rawSoc, error: fetchErr } = await supabase
           .from('socorristas')
-          .select(`
-            *,
-            seccionales (
-              nombre
-            )
-          `)
+          .select('*')
           .eq('carnet', targetCarnet)
           .single();
 
-        if (fetchErr || !data) {
+        if (fetchErr || !rawSoc) {
           throw new Error('Carnet no encontrado o código no válido.');
         }
+
+        let secNombreRow: { nombre: string } | null = null;
+        if (rawSoc.seccional_id) {
+          const { data: secRes } = await supabase
+            .from('seccionales')
+            .select('nombre')
+            .eq('id', rawSoc.seccional_id)
+            .maybeSingle();
+          if (secRes) secNombreRow = secRes;
+        }
+
+        const data = { ...rawSoc, seccionales: secNombreRow };
 
         const { data: cursosData } = await supabase
           .from('socorrista_cursos')

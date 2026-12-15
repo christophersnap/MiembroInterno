@@ -138,33 +138,33 @@ const PERMISSION_DESCRIPTIONS: Record<string, PermissionMeta> = {
     category: 'Solicitudes y Flota',
   },
   view_solicitudes_compra: {
-    label: 'Solicitudes de Compra y Mantenimiento',
-    desc: 'Acceso al módulo de requisiciones de bienes y repuestos.',
+    label: 'Solicitudes de Mantenimiento',
+    desc: 'Acceso al módulo de solicitudes de mantenimiento, repuestos y servicios.',
     category: 'Solicitudes y Flota',
   },
   crear_solicitudes_compra: {
-    label: 'Crear Solicitudes de Compra',
-    desc: 'Enviar nuevas solicitudes de compra y cotizaciones.',
+    label: 'Crear Solicitudes de Mantenimiento',
+    desc: 'Enviar nuevas solicitudes de mantenimiento.',
     category: 'Solicitudes y Flota',
   },
   edit_solicitudes_compra: {
-    label: 'Gestionar Solicitudes de Compra',
-    desc: 'Actualizar seguimiento administrativo de compras.',
+    label: 'Gestionar Solicitudes de Mantenimiento',
+    desc: 'Actualizar seguimiento administrativo de mantenimiento.',
     category: 'Solicitudes y Flota',
   },
   aprobar_solicitudes_compra: {
-    label: 'Autorizar Solicitudes de Compra',
-    desc: 'Aprobar o denegar requisiciones de compra.',
+    label: 'Autorizar Solicitudes de Mantenimiento',
+    desc: 'Aprobar o denegar solicitudes de mantenimiento.',
     category: 'Solicitudes y Flota',
   },
   view_compra_historial: {
-    label: 'Historial de Compras',
-    desc: 'Consultar historial y estado de solicitudes de compra.',
+    label: 'Historial de Mantenimiento',
+    desc: 'Consultar historial y trazabilidad de solicitudes de mantenimiento.',
     category: 'Solicitudes y Flota',
   },
   view_compra_plantillas: {
-    label: 'Plantillas de Compra',
-    desc: 'Configurar formato PDF y correos de solicitudes de compra.',
+    label: 'Ajustes y Plantillas de Mantenimiento',
+    desc: 'Configurar campos, tipos de solicitud, PDF y correos de mantenimiento.',
     category: 'Solicitudes y Flota',
   },
   view_solicitudes_combustible: {
@@ -237,6 +237,16 @@ const PERMISSION_DESCRIPTIONS: Record<string, PermissionMeta> = {
   edit_anuncios: {
     label: 'Editar Anuncios',
     desc: 'Modificar comunicados y banners informativos.',
+    category: 'Comunicación y Formularios',
+  },
+  ver_conteo_interacciones_anuncios: {
+    label: 'Ver Conteo de Vistas y Reacciones',
+    desc: 'Ver la cantidad de vistas, total de reacciones y conteo por reacción en Anuncios y Noticias del Dashboard.',
+    category: 'Comunicación y Formularios',
+  },
+  ver_detalle_interacciones_anuncios: {
+    label: 'Ver Quiénes Vieron y Reaccionaron',
+    desc: 'Consultar el listado detallado de usuarios que vieron o reaccionaron a Anuncios y Noticias.',
     category: 'Comunicación y Formularios',
   },
   view_noticias_ajustes: {

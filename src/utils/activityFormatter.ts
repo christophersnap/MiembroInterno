@@ -153,7 +153,7 @@ function humanizeAction(rawAction: string, entityType?: string): string {
 function humanizeEntity(rawEntity?: string): string {
   const ent = (rawEntity || '').trim();
   const map: Record<string, string> = {
-    SolicitudCompra: 'Solicitud de Compra',
+    SolicitudCompra: 'Solicitud de Mantenimiento',
     SolicitudCombustible: 'Solicitud de Combustible',
     SolicitudCarnet: 'Solicitud de Carnet',
     Configuracion: 'Configuración',

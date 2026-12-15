@@ -19,6 +19,7 @@ import {
   sanitizeRichHtml,
 } from '../lib/noticiasBanner';
 import { formatFechaSV } from '../utils/dateUtils';
+import ContenidoInteraccionesBar from '../components/dashboard/ContenidoInteraccionesBar';
 
 export default function NoticiaLanding() {
   const { id } = useParams<{ id: string }>();
@@ -364,6 +365,16 @@ export default function NoticiaLanding() {
             )}
           </div>
         )}
+
+        {/* Vistas y reacciones positivas de la noticia */}
+        <div className="pt-5 border-t border-slate-200/80">
+          <ContenidoInteraccionesBar
+            itemType="noticia"
+            itemId={String(slide.id)}
+            itemTitle={slide.titulo}
+            variant="light"
+          />
+        </div>
       </div>
 
       {/* Related Active Slides */}

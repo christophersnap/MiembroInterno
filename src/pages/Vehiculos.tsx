@@ -10,6 +10,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { logActivity } from '../lib/logger';
 import { optimizeImageForUpload, getExtensionFromFile } from '../utils/imageOptimizer';
 import { getElSalvadorDateString, getElSalvadorIsoTimestamp } from '../utils/dateUtils';
+import { fetchSeccionalesSafe } from '../utils/seccionales';
 
 export interface Vehiculo {
   id: number;
@@ -204,12 +205,12 @@ export default function Vehiculos() {
   const fetchData = async () => {
     setLoading(true);
     try {
-      // 1. Cargar Seccionales
-      const { data: secData } = await supabase
-        .from('seccionales')
-        .select('id, nombre')
-        .eq('estado', 'Activa')
-        .order('nombre');
+      // 1. Cargar Seccionales visibles
+      const { data: secData } = await fetchSeccionalesSafe<{ id: number; nombre: string }>({
+        columns: 'id, nombre, oculta',
+        fallbackColumns: 'id, nombre',
+        onlyActiva: true,
+      });
       
       const seccs = secData || [];
       setSeccionales(seccs);

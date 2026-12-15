@@ -16,6 +16,7 @@ import { useSettings } from '../contexts/SettingsContext';
 import { useAuth } from '../contexts/AuthContext';
 import PresenceModal from '../components/PresenceModal';
 import NoticiasBannerSlider from '../components/dashboard/NoticiasBannerSlider';
+import ContenidoInteraccionesBar from '../components/dashboard/ContenidoInteraccionesBar';
 import CountdownBannerSection from '../components/dashboard/CountdownBannerSection';
 import JuntaDirectivaSection from '../components/dashboard/JuntaDirectivaSection';
 import {
@@ -31,6 +32,7 @@ import {
   NoticiasCountdownConfig,
 } from '../lib/noticiasCountdown';
 import { formatFechaSV } from '../utils/dateUtils';
+import { filterVisibleSeccionales } from '../utils/seccionales';
 import {
   AudienceContext,
   DashboardBuilderConfig,
@@ -39,6 +41,12 @@ import {
   getCachedDashboardBuilderConfig,
   matchesAudience,
 } from '../lib/dashboardBuilder';
+import {
+  AnuncioAudienceContext,
+  matchesAnuncioAudience,
+  normalizeAnuncioAudience,
+  sanitizeAnuncioUrl,
+} from '../lib/anunciosAudience';
 import DashboardCustomWidgets from '../components/dashboard/DashboardCustomWidgets';
 
 function DashboardPersonAvatar({
@@ -95,7 +103,7 @@ export default function Dashboard() {
     getCachedDashboardBuilderConfig()
   );
 
-  // Estados para Anuncios Institucionales (Cuadro Notificación y Slider Noticias)
+  // Estados para Anuncios Institucionales (Cuadro Notificación Slide y Slider Noticias)
   const [anuncios, setAnuncios] = useState<any[]>([]);
   const [dismissedBoxIds, setDismissedBoxIds] = useState<string[]>(() => {
     try {
@@ -105,6 +113,8 @@ export default function Dashboard() {
     }
   });
   const [boxIndex, setBoxIndex] = useState(0);
+  const [isBoxPaused, setIsBoxPaused] = useState(false);
+  const boxTouchStartX = useRef<number | null>(null);
   const [tickerIndex, setTickerIndex] = useState(0);
   const [isTickerPaused, setIsTickerPaused] = useState(false);
   const [selectedAnuncioModal, setSelectedAnuncioModal] = useState<any | null>(null);
@@ -115,33 +125,77 @@ export default function Dashboard() {
   const [countdownConfig, setCountdownConfig] = useState<NoticiasCountdownConfig>(DEFAULT_COUNTDOWN_CONFIG);
 
   useEffect(() => {
+    const fetchAllRegisteredSocorristas = async () => {
+      const PAGE_SIZE = 1000;
+      const allRows: any[] = [];
+      let from = 0;
+      let lastError: any = null;
+
+      while (true) {
+        const { data, error } = await supabase
+          .from('socorristas')
+          .select(
+            'id, primer_nombre, segundo_nombre, primer_apellido, segundo_apellido, carnet, estado, sexo, fecha_nacimiento, fecha_ingreso, seccional_id, foto_url'
+          )
+          .order('id', { ascending: true })
+          .range(from, from + PAGE_SIZE - 1);
+
+        if (error) {
+          lastError = error;
+          break;
+        }
+        const batch = data || [];
+        allRows.push(...batch);
+        if (batch.length < PAGE_SIZE) break;
+        from += PAGE_SIZE;
+      }
+
+      return { data: allRows, error: lastError };
+    };
+
     const fetchStats = async () => {
       try {
-        const [socRes, secRes, curRes, certRes] = await Promise.all([
-          supabase.from('socorristas').select('*, seccionales(nombre)'),
-          supabase.from('seccionales').select('*').eq('estado', 'Activa'),
+        const [socRes, allSecRes, curRes, certRes] = await Promise.all([
+          fetchAllRegisteredSocorristas(),
+          supabase.from('seccionales').select('*'),
           supabase.from('cursos').select('*'),
           supabase.from('socorrista_cursos').select('*')
         ]);
 
         if (socRes.error) console.error('Error fetching socorristas:', socRes.error);
-        if (secRes.error) console.error('Error fetching seccionales:', secRes.error);
+        if (allSecRes.error) console.error('Error fetching seccionales:', allSecRes.error);
         if (curRes.error) console.error('Error fetching cursos:', curRes.error);
         if (certRes.error) console.error('Error fetching certs:', certRes.error);
 
-        let socorristas = socRes.data || [];
-        const seccionales = secRes.data || [];
+        const allSeccionalesRows = allSecRes.data || [];
+        const secNameById: Record<number, string> = {};
+        allSeccionalesRows.forEach((sec: any) => {
+          if (sec?.id != null) {
+            secNameById[Number(sec.id)] = sec.nombre || 'Central';
+          }
+        });
+
+        let socorristas = (socRes.data || []).map((s: any) => ({
+          ...s,
+          seccionales: {
+            nombre: s.seccional_id != null ? secNameById[Number(s.seccional_id)] || 'Central' : 'Central',
+          },
+        }));
+
+        const seccionales = filterVisibleSeccionales(
+          allSeccionalesRows.filter((sec: any) => String(sec?.estado || '').trim().toLowerCase() === 'activa')
+        );
         const cursos = curRes.data || [];
         const certs = certRes.data || [];
 
-        // Enriquecer foto_url faltante desde SQLite local si existe
+        // Enriquecer foto_url faltante desde SQLite local solo si existe respaldo local
         try {
-          if (socorristas.some((s: any) => !s.foto_url) || socorristas.length === 0) {
+          if ((socRes.error && socorristas.length === 0) || socorristas.some((s: any) => !s.foto_url)) {
             const localRes = await fetch(getApiUrl('/api/socorristas'));
             if (localRes.ok) {
               const localSocs = await localRes.json();
               if (Array.isArray(localSocs) && localSocs.length > 0) {
-                if (socorristas.length === 0) {
+                if (socRes.error && socorristas.length === 0) {
                   socorristas = localSocs;
                 } else {
                   socorristas = socorristas.map((s: any) => {
@@ -170,10 +224,13 @@ export default function Dashboard() {
         ];
         const currentMonthName = monthNames[now.getMonth()];
 
-        // Calculate KPIs
+        const isSocorristaActivo = (s: any) =>
+          String(s?.estado || '').trim().toLowerCase() === 'activo';
+
+        // KPIs generales basados exclusivamente en los elementos registrados en public.socorristas
         const totalSocorristas = socorristas.length;
-        const activos = socorristas.filter(s => s.estado === 'Activo').length;
-        const inactivos = socorristas.filter(s => s.estado === 'Inactivo').length;
+        const activos = socorristas.filter((s: any) => isSocorristaActivo(s)).length;
+        const inactivos = socorristas.filter((s: any) => !isSocorristaActivo(s)).length;
         
         // Detección robusta de género (admite 'Masculino'/'Femenino', 'M'/'F', 'FEMENINA ', 'MASCULINO ', etc.)
         const isHombre = (val?: string) => {
@@ -200,9 +257,6 @@ export default function Dashboard() {
           const diffDays = Math.ceil((venc.getTime() - now.getTime()) / (1000 * 3600 * 24));
           return diffDays <= 30;
         }).length;
-
-        const isSocorristaActivo = (s: any) =>
-          String(s?.estado || '').trim().toLowerCase() === 'activo';
 
         // Cumpleañeros del mes actual (ÚNICAMENTE elementos activos)
         const cumpleañeros = socorristas
@@ -309,15 +363,44 @@ export default function Dashboard() {
     };
 
     const fetchDashboardAnuncios = async () => {
+      let localAudienceMap: Record<string, any> = {};
+      try {
+        const stored = localStorage.getItem('cv_anuncios_local');
+        if (stored) {
+          const parsed = JSON.parse(stored);
+          if (Array.isArray(parsed)) {
+            parsed.forEach((a: any) => {
+              if (a?.id && a?.audiencia) {
+                localAudienceMap[a.id] = normalizeAnuncioAudience(a.audiencia);
+              }
+            });
+          }
+        }
+      } catch {
+        // ignore localStorage read errors
+      }
+
+      const normalizeRow = (row: any) => ({
+        ...row,
+        mostrar_cuadro_dashboard: Boolean(row.mostrar_cuadro_dashboard),
+        mostrar_ticker_dashboard: Boolean(row.mostrar_ticker_dashboard),
+        activo: Boolean(row.activo),
+        audiencia:
+          row.audiencia !== undefined && row.audiencia !== null
+            ? normalizeAnuncioAudience(row.audiencia)
+            : localAudienceMap[row.id] || normalizeAnuncioAudience(null),
+      });
+
       try {
         const { data, error } = await supabase
           .from('anuncios')
           .select('*')
           .eq('activo', true)
+          .order('prioridad', { ascending: true })
           .order('created_at', { ascending: false });
 
         if (!error && data && data.length > 0) {
-          setAnuncios(data);
+          setAnuncios(data.map(normalizeRow));
           return;
         }
 
@@ -325,20 +408,20 @@ export default function Dashboard() {
         if (res.ok) {
           const localData = await res.json();
           if (localData && localData.length > 0) {
-            setAnuncios(localData.filter((a: any) => a.activo));
+            setAnuncios(localData.filter((a: any) => a.activo).map(normalizeRow));
             return;
           }
         }
 
         const stored = localStorage.getItem('cv_anuncios_local');
         if (stored) {
-          setAnuncios(JSON.parse(stored).filter((a: any) => a.activo));
+          setAnuncios(JSON.parse(stored).filter((a: any) => a.activo).map(normalizeRow));
         }
       } catch (e) {
         console.warn('Error fetching dashboard anuncios:', e);
         const stored = localStorage.getItem('cv_anuncios_local');
         if (stored) {
-          setAnuncios(JSON.parse(stored).filter((a: any) => a.activo));
+          setAnuncios(JSON.parse(stored).filter((a: any) => a.activo).map(normalizeRow));
         }
       }
     };
@@ -382,23 +465,59 @@ export default function Dashboard() {
     };
   }, []);
 
-  // Ticker interval para cambiar titulares automáticamente
+  const anuncioAudienceCtx: AnuncioAudienceContext = {
+    userId: user?.id || null,
+    role: role || 'usuario',
+    tipoCuenta: tipoCuenta === 'socorrista' ? 'socorrista' : 'sistema',
+    isSuperAdmin:
+      role === 'admin' || role === 'superadmin' || user?.email === 'christopher.snap@gmail.com',
+  };
+
+  const nowTs = Date.now();
+  const validAnuncios = anuncios.filter(
+    (a) =>
+      a.activo &&
+      (!a.fecha_expiracion || new Date(a.fecha_expiracion).getTime() > nowTs) &&
+      matchesAnuncioAudience(a.audiencia, anuncioAudienceCtx)
+  );
+  const activeBoxAnuncios = validAnuncios.filter(
+    (a) => a.mostrar_cuadro_dashboard && !dismissedBoxIds.includes(a.id)
+  );
+  const tickerAnuncios = validAnuncios.filter((a) => a.mostrar_ticker_dashboard);
+
+  // Slide automático para el cuadro de anuncios cuando hay 2 o más anuncios visibles para el usuario
   useEffect(() => {
-    if (isTickerPaused) return;
-    const now = new Date();
-    const tickerItems = anuncios.filter(a => a.mostrar_ticker_dashboard && (!a.fecha_expiracion || new Date(a.fecha_expiracion) > now));
-    if (tickerItems.length <= 1) return;
+    if (isBoxPaused || activeBoxAnuncios.length <= 1) return;
+
+    const prefersReducedMotion =
+      typeof window !== 'undefined' &&
+      window.matchMedia &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (prefersReducedMotion) return;
 
     const timer = setInterval(() => {
-      setTickerIndex(prev => (prev + 1) % tickerItems.length);
+      setBoxIndex((prev) => (prev + 1) % activeBoxAnuncios.length);
+    }, 7000);
+
+    return () => clearInterval(timer);
+  }, [activeBoxAnuncios.length, isBoxPaused]);
+
+  // Ticker interval para cambiar titulares automáticamente según anuncios de la audiencia
+  useEffect(() => {
+    if (isTickerPaused || tickerAnuncios.length <= 1) return;
+
+    const timer = setInterval(() => {
+      setTickerIndex((prev) => (prev + 1) % tickerAnuncios.length);
     }, 4500);
 
     return () => clearInterval(timer);
-  }, [anuncios, isTickerPaused]);
+  }, [tickerAnuncios.length, isTickerPaused]);
 
   const handleDismissBox = (anuncioId: string) => {
     const updated = [...dismissedBoxIds, anuncioId];
     setDismissedBoxIds(updated);
+    const remainingCount = Math.max(activeBoxAnuncios.length - 1, 1);
+    setBoxIndex((prev) => prev % remainingCount);
     try {
       localStorage.setItem('cv_dismissed_anuncios', JSON.stringify(updated));
     } catch (e) {
@@ -578,25 +697,15 @@ export default function Dashboard() {
     : [{ name: 'Sin registros', value: 1, color: '#cbd5e1' }];
   const COLORS = ['#10b981', '#f59e0b', '#6366f1'];
 
-  // Anuncios vigentes
-  const now = new Date();
-  const validAnuncios = anuncios.filter(a => a.activo && (!a.fecha_expiracion || new Date(a.fecha_expiracion) > now));
+  const safeBoxIndex =
+    activeBoxAnuncios.length > 0 ? boxIndex % activeBoxAnuncios.length : 0;
+  const currentBoxAnuncio =
+    activeBoxAnuncios.length > 0 ? activeBoxAnuncios[safeBoxIndex] : null;
 
-  // 1. Cuadro de notificación superior
-  const activeBoxAnuncios = validAnuncios.filter(a => 
-    a.mostrar_cuadro_dashboard && !dismissedBoxIds.includes(a.id)
-  );
-
-  // 2. Línea de texto / Slider de noticias
-  const tickerAnuncios = validAnuncios.filter(a => a.mostrar_ticker_dashboard);
-
-  const currentBoxAnuncio = activeBoxAnuncios.length > 0 
-    ? activeBoxAnuncios[boxIndex % activeBoxAnuncios.length] 
-    : null;
-
-  const currentTickerAnuncio = tickerAnuncios.length > 0 
-    ? tickerAnuncios[tickerIndex % tickerAnuncios.length] 
-    : null;
+  const currentTickerAnuncio =
+    tickerAnuncios.length > 0
+      ? tickerAnuncios[tickerIndex % tickerAnuncios.length]
+      : null;
 
   const audienceCtx: AudienceContext = {
     role: role || 'usuario',
@@ -715,15 +824,45 @@ export default function Dashboard() {
 
     if (sec.type === 'anuncios_box') {
       if (!currentBoxAnuncio) return null;
+
+      const safeImageUrl = sanitizeAnuncioUrl(currentBoxAnuncio.imagen_url, { allowBlob: true });
+      const safeFileUrl = sanitizeAnuncioUrl(currentBoxAnuncio.archivo_url, { allowBlob: true });
+      const safeLinkUrl = sanitizeAnuncioUrl(currentBoxAnuncio.enlace_url);
+      const hasMultipleSlides = activeBoxAnuncios.length > 1;
+
+      const goPrevSlide = () =>
+        setBoxIndex((prev) => (prev - 1 + activeBoxAnuncios.length) % activeBoxAnuncios.length);
+      const goNextSlide = () =>
+        setBoxIndex((prev) => (prev + 1) % activeBoxAnuncios.length);
+
       return (
         <div
           key={sec.id}
+          onMouseEnter={() => setIsBoxPaused(true)}
+          onMouseLeave={() => setIsBoxPaused(false)}
+          onFocus={() => setIsBoxPaused(true)}
+          onBlur={() => setIsBoxPaused(false)}
+          onTouchStart={(e) => {
+            boxTouchStartX.current = e.touches[0].clientX;
+            setIsBoxPaused(true);
+          }}
+          onTouchEnd={(e) => {
+            if (boxTouchStartX.current !== null && hasMultipleSlides) {
+              const delta = e.changedTouches[0].clientX - boxTouchStartX.current;
+              if (Math.abs(delta) > 40) {
+                if (delta < 0) goNextSlide();
+                else goPrevSlide();
+              }
+            }
+            boxTouchStartX.current = null;
+            setIsBoxPaused(false);
+          }}
           style={{
             backgroundColor: (currentBoxAnuncio.tipo === 'urgente' || currentBoxAnuncio.tipo === 'alerta') ? undefined : colors.anuncioBg || undefined,
             borderColor: (currentBoxAnuncio.tipo === 'urgente' || currentBoxAnuncio.tipo === 'alerta') ? undefined : colors.anuncioBorder || undefined,
             color: colors.anuncioText || undefined
           }}
-          className={`relative rounded-3xl border p-5 sm:p-7 shadow-sm transition-all duration-300 animate-in fade-in slide-in-from-top-2 backdrop-blur-md ${
+          className={`relative rounded-3xl border p-5 sm:p-7 shadow-sm transition-all duration-300 backdrop-blur-md ${
           currentBoxAnuncio.tipo === 'urgente' 
             ? 'bg-gradient-to-br from-red-50/90 via-rose-50/80 to-white border-red-200/80 text-red-950'
             : currentBoxAnuncio.tipo === 'alerta'
@@ -742,7 +881,7 @@ export default function Dashboard() {
             <X className="w-4 h-4" />
           </button>
 
-          <div className="flex items-start space-x-4 pr-8 sm:pr-10">
+          <div key={currentBoxAnuncio.id} className="flex items-start space-x-4 pr-8 sm:pr-10 animate-in fade-in duration-300">
             <div className={`p-3 sm:p-3.5 rounded-2xl flex-shrink-0 shadow-xs ${
               currentBoxAnuncio.tipo === 'urgente'
                 ? 'bg-red-600 text-white'
@@ -788,20 +927,24 @@ export default function Dashboard() {
                   {formatFechaSV(currentBoxAnuncio.created_at || new Date(), { day: '2-digit', month: 'short', year: 'numeric' })}
                 </span>
 
-                {activeBoxAnuncios.length > 1 && (
-                  <div className="flex items-center space-x-1 ml-auto text-2xs font-bold text-gray-600 bg-white/80 px-2.5 py-0.5 rounded-full border border-gray-200/80 shadow-2xs">
-                    <span>{boxIndex % activeBoxAnuncios.length + 1} de {activeBoxAnuncios.length}</span>
+                {hasMultipleSlides && (
+                  <div className="flex items-center space-x-1 ml-auto text-2xs font-bold text-gray-700 bg-white/90 px-2 py-1 rounded-full border border-gray-200/80 shadow-2xs">
                     <button 
-                      onClick={() => setBoxIndex(prev => (prev - 1 + activeBoxAnuncios.length) % activeBoxAnuncios.length)}
-                      className="p-0.5 hover:text-emerald-700 transition-colors"
+                      type="button"
+                      onClick={goPrevSlide}
+                      className="p-0.5 hover:text-emerald-700 hover:bg-gray-100 rounded-full transition-colors cursor-pointer"
                       title="Anterior anuncio"
+                      aria-label="Anterior anuncio"
                     >
                       <ChevronLeft className="w-3.5 h-3.5" />
                     </button>
+                    <span className="px-1.5 tabular-nums">{safeBoxIndex + 1} / {activeBoxAnuncios.length}</span>
                     <button 
-                      onClick={() => setBoxIndex(prev => (prev + 1) % activeBoxAnuncios.length)}
-                      className="p-0.5 hover:text-emerald-700 transition-colors"
+                      type="button"
+                      onClick={goNextSlide}
+                      className="p-0.5 hover:text-emerald-700 hover:bg-gray-100 rounded-full transition-colors cursor-pointer"
                       title="Siguiente anuncio"
+                      aria-label="Siguiente anuncio"
                     >
                       <ChevronRight className="w-3.5 h-3.5" />
                     </button>
@@ -816,10 +959,10 @@ export default function Dashboard() {
                 {currentBoxAnuncio.contenido}
               </p>
 
-              {currentBoxAnuncio.imagen_url && (
+              {safeImageUrl && (
                 <div className="mt-3.5 rounded-2xl overflow-hidden border border-gray-200/80 shadow-xs max-h-72 bg-white/60">
                   <img 
-                    src={currentBoxAnuncio.imagen_url} 
+                    src={safeImageUrl} 
                     alt={currentBoxAnuncio.titulo}
                     className="w-full h-auto max-h-64 object-cover object-center cursor-pointer hover:scale-[1.01] transition-transform duration-200"
                     onClick={() => setSelectedAnuncioModal(currentBoxAnuncio)}
@@ -828,11 +971,11 @@ export default function Dashboard() {
                 </div>
               )}
 
-              {(currentBoxAnuncio.archivo_url || currentBoxAnuncio.enlace_url) && (
+              {(safeFileUrl || safeLinkUrl) && (
                 <div className="mt-4 pt-3.5 border-t border-gray-200/60 flex flex-wrap items-center gap-2.5">
-                  {currentBoxAnuncio.archivo_url && (
+                  {safeFileUrl && (
                     <a
-                      href={currentBoxAnuncio.archivo_url}
+                      href={safeFileUrl}
                       download={currentBoxAnuncio.archivo_nombre || 'documento'}
                       target="_blank"
                       rel="noopener noreferrer"
@@ -846,10 +989,10 @@ export default function Dashboard() {
                     </a>
                   )}
 
-                  {currentBoxAnuncio.enlace_url && (
+                  {safeLinkUrl && (
                     <a
-                      href={currentBoxAnuncio.enlace_url}
-                      target={currentBoxAnuncio.enlace_url.startsWith('http') ? '_blank' : '_self'}
+                      href={safeLinkUrl}
+                      target={safeLinkUrl.startsWith('http') ? '_blank' : '_self'}
                       rel="noopener noreferrer"
                       className="inline-flex items-center px-3.5 py-1.5 rounded-xl text-xs font-bold text-blue-950 bg-blue-100 hover:bg-blue-200 border border-blue-300 transition-colors shadow-2xs"
                     >
@@ -857,6 +1000,43 @@ export default function Dashboard() {
                       <ExternalLink className="w-3.5 h-3.5 ml-1.5 text-blue-700" />
                     </a>
                   )}
+                </div>
+              )}
+
+              {/* Vistas y reacciones positivas del anuncio */}
+              <div className="mt-4 pt-3.5 border-t border-gray-200/60">
+                <ContenidoInteraccionesBar
+                  itemType="anuncio"
+                  itemId={String(currentBoxAnuncio.id)}
+                  itemTitle={currentBoxAnuncio.titulo}
+                  variant="light"
+                />
+              </div>
+
+              {hasMultipleSlides && (
+                <div className="mt-4 pt-3 border-t border-gray-200/60 flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    {activeBoxAnuncios.map((item, idx) => {
+                      const isActive = idx === safeBoxIndex;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => setBoxIndex(idx)}
+                          aria-label={`Ver anuncio ${idx + 1}: ${item.titulo}`}
+                          title={item.titulo}
+                          className={`h-2 rounded-full transition-all duration-200 cursor-pointer ${
+                            isActive
+                              ? 'w-7 bg-emerald-600'
+                              : 'w-2 bg-gray-300 hover:bg-gray-400'
+                          }`}
+                        />
+                      );
+                    })}
+                  </div>
+                  <span className="text-[11px] font-medium text-gray-500 hidden sm:inline">
+                    {isBoxPaused ? 'Slide en pausa' : 'Slide automático'}
+                  </span>
                 </div>
               )}
             </div>
@@ -1537,10 +1717,10 @@ export default function Dashboard() {
 
             <div className="p-6 space-y-4">
               {/* Imagen destacada en modal si existe */}
-              {selectedAnuncioModal.imagen_url && (
+              {sanitizeAnuncioUrl(selectedAnuncioModal.imagen_url, { allowBlob: true }) && (
                 <div className="rounded-2xl overflow-hidden border border-gray-200 bg-gray-50 shadow-xs max-h-80">
                   <img 
-                    src={selectedAnuncioModal.imagen_url} 
+                    src={sanitizeAnuncioUrl(selectedAnuncioModal.imagen_url, { allowBlob: true }) || ''} 
                     alt={selectedAnuncioModal.titulo}
                     className="w-full h-auto max-h-72 object-cover object-center"
                     onError={(e) => { (e.target as HTMLElement).style.display = 'none'; }}
@@ -1553,7 +1733,7 @@ export default function Dashboard() {
               </p>
 
               {/* Archivo adjunto */}
-              {selectedAnuncioModal.archivo_url && (
+              {sanitizeAnuncioUrl(selectedAnuncioModal.archivo_url, { allowBlob: true }) && (
                 <div className="p-3.5 bg-emerald-50 rounded-2xl border border-emerald-200 flex items-center justify-between">
                   <div className="flex items-center space-x-2.5 truncate">
                     <FileText className="w-5 h-5 text-emerald-600 flex-shrink-0" />
@@ -1567,7 +1747,7 @@ export default function Dashboard() {
                     </div>
                   </div>
                   <a
-                    href={selectedAnuncioModal.archivo_url}
+                    href={sanitizeAnuncioUrl(selectedAnuncioModal.archivo_url, { allowBlob: true }) || '#'}
                     download={selectedAnuncioModal.archivo_nombre || 'documento'}
                     target="_blank"
                     rel="noopener noreferrer"
@@ -1580,11 +1760,11 @@ export default function Dashboard() {
               )}
 
               {/* Enlace redirección */}
-              {selectedAnuncioModal.enlace_url && (
+              {sanitizeAnuncioUrl(selectedAnuncioModal.enlace_url) && (
                 <div className="pt-2">
                   <a
-                    href={selectedAnuncioModal.enlace_url}
-                    target={selectedAnuncioModal.enlace_url.startsWith('http') ? '_blank' : '_self'}
+                    href={sanitizeAnuncioUrl(selectedAnuncioModal.enlace_url) || '#'}
+                    target={sanitizeAnuncioUrl(selectedAnuncioModal.enlace_url)?.startsWith('http') ? '_blank' : '_self'}
                     rel="noopener noreferrer"
                     className="inline-flex items-center px-4 py-2 rounded-xl text-xs font-bold text-white bg-primary hover:bg-primary-hover shadow-xs transition-colors"
                   >
@@ -1593,6 +1773,15 @@ export default function Dashboard() {
                   </a>
                 </div>
               )}
+
+              <div className="pt-3 border-t border-gray-100">
+                <ContenidoInteraccionesBar
+                  itemType="anuncio"
+                  itemId={String(selectedAnuncioModal.id)}
+                  itemTitle={selectedAnuncioModal.titulo}
+                  variant="light"
+                />
+              </div>
 
               <div className="pt-3 border-t border-gray-100 flex items-center justify-between text-2xs text-gray-400">
                 <span className="flex items-center">

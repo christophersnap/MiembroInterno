@@ -191,6 +191,7 @@ db.exec(`
     archivo_nombre TEXT,
     archivo_url TEXT,
     archivo_tamano TEXT,
+    audiencia TEXT DEFAULT '{"mode":"todos","accountTypes":[],"roles":[],"userIds":[]}',
     autor_id TEXT,
     autor_nombre TEXT,
     vistas_count INTEGER DEFAULT 0,
@@ -353,6 +354,12 @@ try {
 
 try {
   db.exec("ALTER TABLE anuncios ADD COLUMN imagen_url TEXT");
+} catch (e) {
+  // Column might already exist
+}
+
+try {
+  db.exec(`ALTER TABLE anuncios ADD COLUMN audiencia TEXT DEFAULT '{"mode":"todos","accountTypes":[],"roles":[],"userIds":[]}'`);
 } catch (e) {
   // Column might already exist
 }
@@ -862,13 +869,29 @@ async function startServer() {
   });
 
   // --- Endpoints de Anuncios y Noticias ---
+  const parseAnuncioRow = (row: any) => {
+    if (!row) return row;
+    let parsedAudiencia = { mode: 'todos', accountTypes: [], roles: [], userIds: [] };
+    if (row.audiencia) {
+      try {
+        parsedAudiencia = typeof row.audiencia === 'string' ? JSON.parse(row.audiencia) : row.audiencia;
+      } catch {
+        // mantener valor por defecto
+      }
+    }
+    return {
+      ...row,
+      audiencia: parsedAudiencia,
+    };
+  };
+
   app.get('/api/anuncios', (req, res) => {
     try {
       const includeInactive = req.query.all === 'true';
       const query = includeInactive 
         ? 'SELECT * FROM anuncios ORDER BY prioridad ASC, created_at DESC' 
         : 'SELECT * FROM anuncios WHERE activo = 1 ORDER BY prioridad ASC, created_at DESC';
-      const rows = db.prepare(query).all();
+      const rows = db.prepare(query).all().map(parseAnuncioRow);
       res.json(rows);
     } catch (error: any) {
       res.status(500).json({ error: error.message });
@@ -893,6 +916,7 @@ async function startServer() {
         archivo_nombre = null,
         archivo_url = null,
         archivo_tamano = null,
+        audiencia = { mode: 'todos', accountTypes: [], roles: [], userIds: [] },
         autor_id = null,
         autor_nombre = 'Administración'
       } = req.body;
@@ -901,14 +925,18 @@ async function startServer() {
         return res.status(400).json({ error: 'Título y contenido son obligatorios' });
       }
 
+      const serializedAudiencia = typeof audiencia === 'string'
+        ? audiencia
+        : JSON.stringify(audiencia || { mode: 'todos', accountTypes: [], roles: [], userIds: [] });
+
       const stmt = db.prepare(`
         INSERT INTO anuncios (
           id, titulo, contenido, tipo, prioridad,
           mostrar_cuadro_dashboard, mostrar_ticker_dashboard, activo,
           fecha_expiracion, enlace_url, enlace_texto, imagen_url,
-          archivo_nombre, archivo_url, archivo_tamano,
+          archivo_nombre, archivo_url, archivo_tamano, audiencia,
           autor_id, autor_nombre
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
       stmt.run(
         id, titulo, contenido, tipo, prioridad,
@@ -916,12 +944,12 @@ async function startServer() {
         mostrar_ticker_dashboard ? 1 : 0,
         activo ? 1 : 0,
         fecha_expiracion, enlace_url, enlace_texto, imagen_url,
-        archivo_nombre, archivo_url, archivo_tamano,
+        archivo_nombre, archivo_url, archivo_tamano, serializedAudiencia,
         autor_id, autor_nombre
       );
 
       const created = db.prepare('SELECT * FROM anuncios WHERE id = ?').get(id);
-      res.json(created);
+      res.json(parseAnuncioRow(created));
     } catch (error: any) {
       res.status(500).json({ error: error.message });
     }
@@ -943,13 +971,19 @@ async function startServer() {
         imagen_url,
         archivo_nombre,
         archivo_url,
-        archivo_tamano
+        archivo_tamano,
+        audiencia
       } = req.body;
 
       const current = db.prepare('SELECT * FROM anuncios WHERE id = ?').get(req.params.id);
       if (!current) {
         return res.status(404).json({ error: 'Anuncio no encontrado' });
       }
+
+      const nextAudiencia =
+        audiencia !== undefined
+          ? (typeof audiencia === 'string' ? audiencia : JSON.stringify(audiencia))
+          : current.audiencia;
 
       const stmt = db.prepare(`
         UPDATE anuncios SET
@@ -967,6 +1001,7 @@ async function startServer() {
           archivo_nombre = ?,
           archivo_url = ?,
           archivo_tamano = ?,
+          audiencia = ?,
           updated_at = CURRENT_TIMESTAMP
         WHERE id = ?
       `);
@@ -986,11 +1021,12 @@ async function startServer() {
         archivo_nombre !== undefined ? archivo_nombre : current.archivo_nombre,
         archivo_url !== undefined ? archivo_url : current.archivo_url,
         archivo_tamano !== undefined ? archivo_tamano : current.archivo_tamano,
+        nextAudiencia,
         req.params.id
       );
 
       const updated = db.prepare('SELECT * FROM anuncios WHERE id = ?').get(req.params.id);
-      res.json(updated);
+      res.json(parseAnuncioRow(updated));
     } catch (error: any) {
       res.status(500).json({ error: error.message });
     }
@@ -2130,7 +2166,13 @@ async function startServer() {
   // --- Vite Integration ---
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: process.env.DISABLE_HMR !== 'true',
+        watch: {
+          ignored: ['**/assets/**', '**/dist/**', '**/*.db*'],
+        },
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -2146,4 +2188,7 @@ async function startServer() {
   });
 }
 
-startServer();
+startServer().catch((err) => {
+  console.error('Failed to start server:', err);
+  process.exit(1);
+});

@@ -45,6 +45,7 @@ import {
   isMissingAuditColumnError,
 } from '../utils/solicitudHistorial';
 import SolicitudHistorialProcesos from '../components/solicitudes/SolicitudHistorialProcesos';
+import { fetchSeccionalesSafe, formatDirectorSeccional } from '../utils/seccionales';
 
 export default function SolicitudesCombustible() {
   const navigate = useNavigate();
@@ -69,7 +70,15 @@ export default function SolicitudesCombustible() {
 
   // Estados principales
   const [solicitudes, setSolicitudes] = useState<SolicitudCombustible[]>([]);
-  const [seccionales, setSeccionales] = useState<{ id: number; nombre: string; director?: string; correo?: string }[]>([]);
+  const [seccionales, setSeccionales] = useState<{
+    id: number;
+    nombre: string;
+    director?: string;
+    director_carnet?: string;
+    subdirector?: string;
+    subdirector_carnet?: string;
+    correo?: string;
+  }[]>([]);
 
   const matchesCombustibleScope = (sol: SolicitudCombustible, seccsList: { id: number; nombre: string }[] = seccionales) => {
     if (combustibleScope === 'global') return true;
@@ -190,18 +199,29 @@ NOTIFY pgrst, 'reload schema';`;
   const fetchData = async () => {
     setLoading(true);
     try {
-      // A. Cargar Seccionales
-      const { data: secData, error: secErr } = await supabase
-        .from('seccionales')
-        .select('id, nombre, director, correo')
-        .order('nombre');
+      // A. Cargar Seccionales visibles con autoridades y carnets
+      const { data: secData, error: secErr } = await fetchSeccionalesSafe<any>({
+        columns: 'id, nombre, director, director_carnet, subdirector, subdirector_carnet, correo, oculta',
+        fallbackColumns: 'id, nombre, director, subdirector, correo',
+      });
 
-      let loadedSeccs: { id: number; nombre: string; director?: string; correo?: string }[] = [];
+      let loadedSeccs: {
+        id: number;
+        nombre: string;
+        director?: string;
+        director_carnet?: string;
+        subdirector?: string;
+        subdirector_carnet?: string;
+        correo?: string;
+      }[] = [];
       if (!secErr && secData && secData.length > 0) {
         loadedSeccs = secData.map((s: any) => ({
           id: s.id,
           nombre: s.nombre,
           director: s.director && s.director !== 'N/A' ? s.director : undefined,
+          director_carnet: s.director_carnet || undefined,
+          subdirector: s.subdirector && s.subdirector !== 'N/A' ? s.subdirector : undefined,
+          subdirector_carnet: s.subdirector_carnet || undefined,
           correo: s.correo || undefined
         }));
       } else {
@@ -450,7 +470,7 @@ NOTIFY pgrst, 'reload schema';`;
           .select()
           .single();
 
-        // Si alguna columna opcional aún no existe en Supabase (antes de migraciones 58/63), reintentar con columnas base
+        // Si alguna columna opcional aún no existe en Supabase (antes de migraciones 58/63/70), reintentar con columnas base
         if (insertRes.error && /column .* does not exist|schema cache/i.test(insertRes.error.message || '')) {
           const {
             vehiculo_marca: _vm,
@@ -460,6 +480,9 @@ NOTIFY pgrst, 'reload schema';`;
             galones_solicitados: _gs,
             cantidad_dinero: _cd,
             historial_estados: _he,
+            director_carnet: _dc,
+            subdirector_nombre: _sn,
+            subdirector_carnet: _sc,
             ...basePayload
           } = payload;
           insertRes = await supabase
@@ -530,6 +553,7 @@ NOTIFY pgrst, 'reload schema';`;
             seccional: formData.seccional_nombre,
             seccionalNombre: formData.seccional_nombre,
             director: formData.director_nombre,
+            subdirector: formData.subdirector_nombre || undefined,
             solicitante: formData.nombre_solicitante,
             telefonoSolicitante: formData.telefono_solicitante,
             correoSolicitante: formData.correo_electronico,
@@ -882,7 +906,8 @@ NOTIFY pgrst, 'reload schema';`;
           : effectiveSeccionalId;
         const lockedObj = lockedId ? seccionales.find(s => Number(s.id) === Number(lockedId)) : null;
         const resolvedSecNombre = lockedObj?.nombre || userSeccionalNombre;
-        const resolvedDirector = lockedObj?.director || (resolvedSecNombre ? seccionales.find(s => s.nombre.toLowerCase() === resolvedSecNombre.toLowerCase())?.director : undefined) || 'Director Seccional';
+        const matchedSecObj = lockedObj || (resolvedSecNombre ? seccionales.find(s => s.nombre.toLowerCase() === resolvedSecNombre.toLowerCase()) : null);
+        const resolvedDirector = formatDirectorSeccional(matchedSecObj, 'Director Seccional');
         const isBlocked = Boolean(activeQuota?.blocked);
         const activeSecDisplay = selectedFormSeccional?.nombre || resolvedSecNombre || 'esta seccional';
 

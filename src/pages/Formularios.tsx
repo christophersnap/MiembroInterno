@@ -14,6 +14,7 @@ import { generateSlug } from '../utils/slugify';
 import { getOfficialFormUrl } from '../utils/appUrl';
 import { logActivity } from '../lib/logger';
 import { getElSalvadorIsoTimestamp } from '../utils/dateUtils';
+import { fetchSeccionalesSafe } from '../utils/seccionales';
 
 export default function Formularios() {
   const { user, userName, role, permissions, directorSeccionalId, userSeccionalId, userSeccionalNombre, getModuleScope, getModuleSeccionalIds } = useAuth();
@@ -125,7 +126,10 @@ export default function Formularios() {
 
   const loadSeccionales = async () => {
     try {
-      const { data: supaSeccs } = await supabase.from('seccionales').select('id, nombre');
+      const { data: supaSeccs } = await fetchSeccionalesSafe<{ id: number; nombre: string }>({
+        columns: 'id, nombre, oculta',
+        fallbackColumns: 'id, nombre',
+      });
       if (supaSeccs && supaSeccs.length > 0) {
         setSeccionalesRecords(supaSeccs);
         setSeccionalesList(supaSeccs.map((s: any) => s.nombre).filter(Boolean));

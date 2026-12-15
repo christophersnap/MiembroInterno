@@ -12,6 +12,7 @@ import { applyDuiMask } from '../utils/phoneMasks';
 import { supabase } from '../lib/supabase';
 import { getApiUrl } from '../lib/api';
 import { getElSalvadorIsoTimestamp } from '../utils/dateUtils';
+import { fetchSeccionalesSafe } from '../utils/seccionales';
 
 export default function PublicFormulario() {
   const { slug } = useParams<{ slug: string }>();
@@ -83,7 +84,10 @@ export default function PublicFormulario() {
 
   const loadSeccionales = async () => {
     try {
-      const { data: supaSeccs } = await supabase.from('seccionales').select('nombre');
+      const { data: supaSeccs } = await fetchSeccionalesSafe<{ nombre: string }>({
+        columns: 'nombre, oculta',
+        fallbackColumns: 'nombre',
+      });
       if (supaSeccs && supaSeccs.length > 0) {
         setSeccionales(supaSeccs.map((s: any) => s.nombre).filter(Boolean));
         return;

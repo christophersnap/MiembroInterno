@@ -102,6 +102,8 @@ const PERMISSION_CATEGORIES: Record<string, { label: string; keys: string[] }> =
       'view_anuncios',
       'crear_anuncios',
       'edit_anuncios',
+      'ver_conteo_interacciones_anuncios',
+      'ver_detalle_interacciones_anuncios',
       'view_noticias_ajustes',
       'edit_noticias_banner',
       'view_formularios',
@@ -162,8 +164,8 @@ const SCOPED_MODULES: {
   },
   {
     key: 'solicitudes_compra',
-    label: 'Solicitudes de Compra',
-    subtitle: 'Insumos, repuestos y mantenimiento',
+    label: 'Solicitudes de Mantenimiento',
+    subtitle: 'Repuestos, servicios y mantenimiento',
     viewKey: 'view_solicitudes_compra',
     editKeys: ['edit_solicitudes_compra', 'aprobar_solicitudes_compra'],
     createKey: 'crear_solicitudes_compra',
@@ -345,6 +347,8 @@ export default function PermisosIndividualesModal({
       assign_jdn_cargos: false,
       view_meritos: true,
       view_anuncios: true,
+      ver_conteo_interacciones_anuncios: true,
+      ver_detalle_interacciones_anuncios: false,
       view_formularios: true,
       view_soporte: true,
       crear_soporte: true,
@@ -2224,6 +2228,56 @@ export default function PermisosIndividualesModal({
                     </div>
                   );
                 })}
+              </div>
+
+              {/* Visibilidad de vistas y reacciones en Anuncios y Noticias */}
+              <div className="pt-3 space-y-1.5">
+                <p className="px-1 text-xs font-semibold text-slate-500">
+                  Vistas y reacciones en Anuncios y Noticias (Dashboard)
+                </p>
+                <div className="bg-white rounded-2xl border border-slate-200/80 divide-y divide-slate-100 overflow-hidden">
+                  <div className="p-4 flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold text-slate-900">
+                        Ver cantidad de vistas y reacciones
+                        {customOverrides.ver_conteo_interacciones_anuncios !== undefined && (
+                          <span className="ml-2 text-xs font-normal text-amber-700">
+                            · Personalizado
+                          </span>
+                        )}
+                      </p>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        Muestra los contadores de vistas, total de reacciones y cantidad por cada reacción positiva.
+                      </p>
+                    </div>
+                    <IosSwitch
+                      checked={getPermissionStatus('ver_conteo_interacciones_anuncios').effectiveValue}
+                      onChange={() => handleToggleBooleanPerm('ver_conteo_interacciones_anuncios')}
+                      ariaLabel="Ver cantidad de vistas y reacciones en Anuncios y Noticias"
+                    />
+                  </div>
+
+                  <div className="p-4 flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold text-slate-900">
+                        Ver quiénes vieron y quiénes reaccionaron
+                        {customOverrides.ver_detalle_interacciones_anuncios !== undefined && (
+                          <span className="ml-2 text-xs font-normal text-amber-700">
+                            · Personalizado
+                          </span>
+                        )}
+                      </p>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        Permite abrir la lista detallada de usuarios que han visto o reaccionado a cada anuncio o noticia.
+                      </p>
+                    </div>
+                    <IosSwitch
+                      checked={getPermissionStatus('ver_detalle_interacciones_anuncios').effectiveValue}
+                      onChange={() => handleToggleBooleanPerm('ver_detalle_interacciones_anuncios')}
+                      ariaLabel="Ver quiénes vieron y reaccionaron en Anuncios y Noticias"
+                    />
+                  </div>
+                </div>
               </div>
             </div>
           )}

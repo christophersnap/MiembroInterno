@@ -360,6 +360,17 @@ export default function Login() {
 
         if ((roleRow?.tipo_cuenta === 'socorrista' || roleRow?.role === 'socorrista') && roleRow?.socorrista_id) {
           redirectTarget = '/mi-perfil';
+        } else if (roleRow?.socorrista_id && roleRow?.role !== 'admin') {
+          try {
+            const { data: socState } = await supabase
+              .from('socorristas')
+              .select('estado')
+              .eq('id', roleRow.socorrista_id)
+              .maybeSingle();
+            if (socState?.estado && String(socState.estado).trim().toLowerCase() !== 'activo') {
+              redirectTarget = '/mi-perfil';
+            }
+          } catch {}
         }
       }
 

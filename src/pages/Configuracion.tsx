@@ -155,10 +155,10 @@ export default function Configuracion() {
     solicitudes_enviar_copia_solicitante: true,
     // Permisos de flota
     allow_seccional_edit_vehiculos: false,
-    // Plantilla PDF Formulario Mantenimiento y Compra
+    // Plantilla PDF Formulario Solicitud de Mantenimiento
     solicitudes_pdf_titulo: 'CRUZ VERDE SALVADOREÑA',
     solicitudes_pdf_departamento: 'DEPARTAMENTO ADMINISTRATIVO.',
-    solicitudes_pdf_subtitulo: 'HOJA DE SOLICITUD DE COMPRA.',
+    solicitudes_pdf_subtitulo: 'HOJA DE SOLICITUD DE MANTENIMIENTO.',
     solicitudes_pdf_watermark: true,
     solicitudes_pdf_watermark_text: 'CRUZ VERDE SALVADOREÑA - DOCUMENTO OFICIAL',
     solicitudes_pdf_watermark_opacity: '0.08',
@@ -405,11 +405,11 @@ export default function Configuracion() {
         console.warn('Error supabase config:', errSupabase);
       }
 
-      await logActivity('Actualizó configuración de plantilla de compras/mantenimiento', 'Configuracion', 'plantilla_compras');
-      showSuccessAlert('Plantilla de Solicitud de Compra y Mantenimiento guardada exitosamente.');
+      await logActivity('Actualizó configuración de Solicitud de Mantenimiento', 'Configuracion', 'plantilla_mantenimiento');
+      showSuccessAlert('Configuración de Solicitud de Mantenimiento guardada exitosamente.');
       await refreshSettings();
     } catch (err: any) {
-      alert('Error guardando plantilla de compras: ' + err.message);
+      console.error('Error guardando configuración de Solicitud de Mantenimiento:', err);
     } finally {
       setSavingCompraConfig(false);
     }
@@ -781,7 +781,7 @@ export default function Configuracion() {
                 }`}
               >
                 <ShoppingCart className="w-4 h-4 mr-2 text-emerald-600" />
-                1. Solicitud de Compra / Mantenimiento
+                1. Solicitud de Mantenimiento
               </button>
 
               <button

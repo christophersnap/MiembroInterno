@@ -24,7 +24,7 @@ export default function SolicitudEnProcesoModal({
 }: SolicitudEnProcesoModalProps) {
   if (!open) return null;
 
-  const tipoLabel = tipo === 'combustible' ? 'combustible' : 'compra';
+  const tipoLabel = tipo === 'combustible' ? 'combustible' : 'mantenimiento';
   const isSingleRule = quota.extraAllowed === 0;
 
   return (

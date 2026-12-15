@@ -22,6 +22,14 @@ import {
   Download,
 } from 'lucide-react';
 
+import {
+  CompraConfig,
+  DEFAULT_COMPRA_CONFIG,
+  DEFAULT_TIPOS_SOLICITUD_MANTENIMIENTO,
+  TipoSolicitudMantenimiento,
+} from '../../types/compra';
+import { formatDirectorSeccional, formatSubdirectorSeccional } from '../../utils/seccionales';
+
 export interface ArchivoCotizacion {
   nombre: string;
   tipo: string;
@@ -30,13 +38,23 @@ export interface ArchivoCotizacion {
 }
 
 interface CompraFormProps {
-  seccionales: { id: number; nombre: string; director?: string; correo?: string }[];
+  seccionales: {
+    id: number;
+    nombre: string;
+    director?: string;
+    director_carnet?: string;
+    subdirector?: string;
+    subdirector_carnet?: string;
+    correo?: string;
+  }[];
   vehiculos: { id: number; placa: string; marca: string; modelo: string; carroceria?: string; seccional_id?: number }[];
   isAdmin: boolean;
   canSelectAnySeccional?: boolean;
   userSeccionalNombre: string | null;
   userSeccionalId: number | null;
   submitting: boolean;
+  config?: CompraConfig;
+  tiposSolicitud?: TipoSolicitudMantenimiento[];
   blockedByActive?: boolean;
   blockedNotice?: React.ReactNode;
   onSeccionalChange?: (seccional: { id: number | null; nombre: string }) => void;
@@ -44,6 +62,10 @@ interface CompraFormProps {
     seccional_id?: number;
     seccional_nombre: string;
     solicitado_por: string;
+    director_nombre?: string | null;
+    director_carnet?: string | null;
+    subdirector_nombre?: string | null;
+    subdirector_carnet?: string | null;
     cargo: string;
     tipo_solicitud: string;
     es_para_vehiculo: boolean;
@@ -58,16 +80,7 @@ interface CompraFormProps {
   }) => Promise<void>;
 }
 
-export const TIPOS_SOLICITUD_COMPRA = [
-  'Repuestos Vehiculares y Ambulancias',
-  'Mantenimiento Mecánico (Preventivo / Correctivo)',
-  'Insumos y Equipamiento Médico',
-  'Materiales de Rescate y Operativos',
-  'Mantenimiento de Instalaciones Seccionales',
-  'Equipos de Comunicación y Radios',
-  'Papelería y Suministros de Oficina',
-  'Servicios Generales y Otros Requerimientos',
-];
+export const TIPOS_SOLICITUD_COMPRA = DEFAULT_TIPOS_SOLICITUD_MANTENIMIENTO.map((t) => t.nombre);
 
 export default function CompraForm({
   seccionales,
@@ -77,12 +90,31 @@ export default function CompraForm({
   userSeccionalNombre,
   userSeccionalId,
   submitting,
+  config = DEFAULT_COMPRA_CONFIG,
+  tiposSolicitud,
   blockedByActive = false,
   blockedNotice,
   onSeccionalChange,
   onSubmit,
 }: CompraFormProps) {
   const allowSelectSeccional = canSelectAnySeccional ?? isAdmin;
+  const activeTipos = useMemo(() => {
+    const source = tiposSolicitud?.length
+      ? tiposSolicitud
+      : config?.tiposSolicitud?.length
+        ? config.tiposSolicitud
+        : DEFAULT_TIPOS_SOLICITUD_MANTENIMIENTO;
+    const activos = source.filter((t) => t.activo !== false);
+    return activos.length > 0 ? activos : DEFAULT_TIPOS_SOLICITUD_MANTENIMIENTO;
+  }, [tiposSolicitud, config?.tiposSolicitud]);
+
+  const pedirCosto = config?.solicitarCosto !== false;
+  const pedirProveedor = config?.solicitarProveedor !== false;
+  const pedirVehiculo = config?.solicitarVehiculo !== false;
+  const pedirUrgencia = config?.solicitarUrgencia !== false;
+  const pedirCotizaciones = config?.solicitarCotizaciones !== false;
+  const pedirCargo = config?.solicitarCargo !== false;
+  const showSeccion3 = pedirCosto || pedirProveedor || pedirUrgencia;
   const lastEmittedSecRef = useRef<string>('');
   const [seccionalId, setSeccionalId] = useState<string>(() => {
     if (userSeccionalId) {
@@ -133,30 +165,36 @@ export default function CompraForm({
 
   const getDirectorDisplay = () => {
     if (selectedSec) {
-      if (selectedSec.director && selectedSec.director !== 'N/A') {
-        return `${selectedSec.director} · ${selectedSec.nombre}`;
-      }
-      return `Director Asignado · ${selectedSec.nombre}`;
+      const directorWithCarnet = formatDirectorSeccional(selectedSec, 'Director Asignado');
+      return `${directorWithCarnet} · ${selectedSec.nombre}`;
     }
     return 'Director Seccional';
   };
 
   const getDirectorNombrePuro = () => {
-    if (selectedSec?.director && selectedSec.director !== 'N/A') {
-      return selectedSec.director;
-    }
-    return 'Director Seccional';
+    return formatDirectorSeccional(selectedSec, 'Director Seccional');
+  };
+
+  const getSubdirectorDisplay = () => {
+    return formatSubdirectorSeccional(selectedSec);
   };
 
   const [nombreMotorista, setNombreMotorista] = useState('');
   const [cargoSolicitante, setCargoSolicitante] = useState('Motorista');
-  const [tipoSolicitud, setTipoSolicitud] = useState(TIPOS_SOLICITUD_COMPRA[0]);
-  const [esParaVehiculo, setEsParaVehiculo] = useState<boolean>(true);
+  const [tipoSolicitud, setTipoSolicitud] = useState(() => activeTipos[0]?.nombre || DEFAULT_TIPOS_SOLICITUD_MANTENIMIENTO[0].nombre);
+  const [esParaVehiculo, setEsParaVehiculo] = useState<boolean>(() => Boolean(activeTipos[0]?.requiere_vehiculo ?? true));
   const [vehiculoId, setVehiculoId] = useState<string>('');
   const [descripcion, setDescripcion] = useState('');
   const [montoEstimado, setMontoEstimado] = useState('');
   const [proveedorSugerido, setProveedorSugerido] = useState('');
   const [prioridad, setPrioridad] = useState<'Normal' | 'Urgente' | 'Emergencia'>('Normal');
+
+  useEffect(() => {
+    if (activeTipos.length > 0 && !activeTipos.some((t) => t.nombre === tipoSolicitud)) {
+      setTipoSolicitud(activeTipos[0].nombre);
+      setEsParaVehiculo(Boolean(activeTipos[0].requiere_vehiculo));
+    }
+  }, [activeTipos, tipoSolicitud]);
 
   const [cotizacionesArchivos, setCotizacionesArchivos] = useState<ArchivoCotizacion[]>([]);
   const [uploadingFiles, setUploadingFiles] = useState(false);
@@ -173,10 +211,15 @@ export default function CompraForm({
 
   const handleTipoChange = (val: string) => {
     setTipoSolicitud(val);
+    const matched = activeTipos.find((t) => t.nombre === val);
+    if (matched) {
+      setEsParaVehiculo(Boolean(matched.requiere_vehiculo));
+      return;
+    }
     const esVeh =
-      val.toLowerCase().includes('vehicular') ||
+      val.toLowerCase().includes('vehic') ||
       val.toLowerCase().includes('ambulancia') ||
-      val.toLowerCase().includes('mecánico') ||
+      val.toLowerCase().includes('mecánic') ||
       val.toLowerCase().includes('repuesto');
     setEsParaVehiculo(esVeh);
   };
@@ -265,26 +308,34 @@ export default function CompraForm({
       return;
     }
 
-    const vehiculoSeleccionado = vehiculos.find((v) => String(v.id) === vehiculoId);
+    const vehiculoSeleccionado = pedirVehiculo ? vehiculos.find((v) => String(v.id) === vehiculoId) : undefined;
+    const aplicaVehiculo = pedirVehiculo && esParaVehiculo;
+
+    const directorConCarnet = formatDirectorSeccional(selectedSec, '');
+    const subdirectorConCarnet = formatSubdirectorSeccional(selectedSec);
 
     await onSubmit({
       seccional_id: selectedSec ? selectedSec.id : undefined,
       seccional_nombre: selectedSec ? selectedSec.nombre : userSeccionalNombre || 'Seccional',
       solicitado_por: nombreMotorista.trim() || getDirectorNombrePuro(),
-      cargo: cargoSolicitante.trim() || 'Motorista',
+      director_nombre: directorConCarnet || null,
+      director_carnet: selectedSec?.director_carnet || null,
+      subdirector_nombre: subdirectorConCarnet || null,
+      subdirector_carnet: selectedSec?.subdirector_carnet || null,
+      cargo: pedirCargo ? (cargoSolicitante.trim() || 'Motorista') : 'Solicitante',
       tipo_solicitud: tipoSolicitud,
-      es_para_vehiculo: esParaVehiculo,
-      vehiculo_id: esParaVehiculo && vehiculoSeleccionado ? vehiculoSeleccionado.id : null,
-      vehiculo_placa: esParaVehiculo && vehiculoSeleccionado ? vehiculoSeleccionado.placa : null,
+      es_para_vehiculo: aplicaVehiculo,
+      vehiculo_id: aplicaVehiculo && vehiculoSeleccionado ? vehiculoSeleccionado.id : null,
+      vehiculo_placa: aplicaVehiculo && vehiculoSeleccionado ? vehiculoSeleccionado.placa : null,
       vehiculo_descripcion:
-        esParaVehiculo && vehiculoSeleccionado
+        aplicaVehiculo && vehiculoSeleccionado
           ? `${vehiculoSeleccionado.marca} ${vehiculoSeleccionado.modelo} (${vehiculoSeleccionado.carroceria || 'Unidad'})`
           : null,
       descripcion: descripcion.trim(),
-      monto_estimado: montoEstimado ? parseFloat(montoEstimado) : null,
-      proveedor_sugerido: proveedorSugerido.trim() || null,
-      prioridad,
-      cotizaciones_archivos: cotizacionesArchivos,
+      monto_estimado: pedirCosto && montoEstimado ? parseFloat(montoEstimado) : null,
+      proveedor_sugerido: pedirProveedor ? (proveedorSugerido.trim() || null) : null,
+      prioridad: pedirUrgencia ? prioridad : 'Normal',
+      cotizaciones_archivos: pedirCotizaciones ? cotizacionesArchivos : [],
     });
   };
 
@@ -295,10 +346,10 @@ export default function CompraForm({
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-1">
           <div>
             <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900">
-              Nueva Requisición de Compra y Mantenimiento
+              Nueva Solicitud de Mantenimiento
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Completa los datos por bloque para remitir la solicitud al Departamento Administrativo.
+              Completa los datos por bloque para remitir la solicitud de mantenimiento al Departamento Administrativo.
             </p>
           </div>
           {!allowSelectSeccional && (selectedSec || userSeccionalNombre) && (
@@ -431,17 +482,19 @@ export default function CompraForm({
                     required
                     value={nombreMotorista}
                     onChange={(e) => setNombreMotorista(e.target.value)}
-                    placeholder="Nombre completo del motorista"
+                    placeholder="Nombre completo del solicitante o motorista"
                     className="flex-1 px-3 py-2 bg-slate-50 focus:bg-white border border-slate-200 rounded-xl text-sm text-slate-900 font-medium focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 outline-none transition"
                   />
-                  <input
-                    type="text"
-                    value={cargoSolicitante}
-                    onChange={(e) => setCargoSolicitante(e.target.value)}
-                    placeholder="Cargo (Motorista)"
-                    className="sm:w-36 px-3 py-2 bg-slate-50 focus:bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 outline-none transition"
-                    title="Cargo registrado en la solicitud"
-                  />
+                  {pedirCargo && (
+                    <input
+                      type="text"
+                      value={cargoSolicitante}
+                      onChange={(e) => setCargoSolicitante(e.target.value)}
+                      placeholder="Cargo (Motorista)"
+                      className="sm:w-36 px-3 py-2 bg-slate-50 focus:bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 outline-none transition"
+                      title="Cargo registrado en la solicitud"
+                    />
+                  )}
                 </div>
               </div>
 
@@ -456,13 +509,26 @@ export default function CompraForm({
                   <span className="text-[11px] text-slate-400 shrink-0">Automático</span>
                 </div>
               </div>
+
+              {getSubdirectorDisplay() && (
+                <div className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-4 bg-slate-50/30">
+                  <span className="text-xs font-semibold text-slate-600 flex items-center gap-2 sm:w-52 shrink-0">
+                    <Lock className="w-4 h-4 text-slate-400" />
+                    Subdirector(a)
+                  </span>
+                  <div className="flex-1 flex items-center justify-between gap-2 text-xs text-slate-700 font-medium">
+                    <span className="truncate">{getSubdirectorDisplay()}</span>
+                    <span className="text-[11px] text-slate-400 shrink-0">Automático</span>
+                  </div>
+                </div>
+              )}
             </div>
           </section>
 
           {/* SECCIÓN 2: RUBRO, UNIDAD Y DETALLE */}
           <section className="space-y-1.5">
             <h3 className="px-2 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-              02. Clasificación y Detalle del Requerimiento
+              02. Clasificación y Detalle del Mantenimiento
             </h3>
             <div className="bg-white rounded-2xl border border-slate-200/80 divide-y divide-slate-100 overflow-hidden shadow-2xs">
               {/* Tipo de Solicitud */}
@@ -479,71 +545,73 @@ export default function CompraForm({
                   required
                   className="flex-1 px-3 py-2 bg-slate-50 hover:bg-slate-100/70 focus:bg-white border border-slate-200 rounded-xl text-sm text-slate-900 font-medium focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 outline-none transition"
                 >
-                  {TIPOS_SOLICITUD_COMPRA.map((tipo) => (
-                    <option key={tipo} value={tipo}>
-                      {tipo}
+                  {activeTipos.map((tipo) => (
+                    <option key={`${tipo.id}-${tipo.nombre}`} value={tipo.nombre}>
+                      {tipo.nombre}
                     </option>
                   ))}
                 </select>
               </div>
 
               {/* Switch iOS: Aplica a ambulancia o vehículo */}
-              <div className="px-4 py-3.5 space-y-3">
-                <div className="flex items-center justify-between gap-4">
-                  <div className="flex items-center gap-2.5">
-                    <div className="w-8 h-8 rounded-xl bg-emerald-500/12 text-emerald-600 flex items-center justify-center shrink-0">
-                      <Truck className="w-4 h-4" />
-                    </div>
-                    <div>
-                      <p className="text-xs font-semibold text-slate-900">
-                        ¿Aplica a una ambulancia o vehículo de la seccional?
-                      </p>
-                      <p className="text-[11px] text-slate-500">
-                        Vincula la placa y unidad de flota correspondiente.
-                      </p>
-                    </div>
-                  </div>
-
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={esParaVehiculo}
-                    onClick={() => setEsParaVehiculo((prev) => !prev)}
-                    className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out ${
-                      esParaVehiculo ? 'bg-emerald-500' : 'bg-slate-300'
-                    }`}
-                  >
-                    <span
-                      className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-sm ring-0 transition duration-200 ease-in-out ${
-                        esParaVehiculo ? 'translate-x-5' : 'translate-x-0'
-                      }`}
-                    />
-                  </button>
-                </div>
-
-                {esParaVehiculo && (
-                  <div className="pt-1">
-                    {vehiculosDeSeccional.length === 0 ? (
-                      <div className="px-3 py-2.5 bg-amber-50/70 border border-amber-200/70 rounded-xl text-xs text-amber-800">
-                        No hay vehículos registrados en flota para {selectedSec?.nombre || 'esta seccional'}. Indica la placa o número de equipo en la descripción.
+              {pedirVehiculo && (
+                <div className="px-4 py-3.5 space-y-3">
+                  <div className="flex items-center justify-between gap-4">
+                    <div className="flex items-center gap-2.5">
+                      <div className="w-8 h-8 rounded-xl bg-emerald-500/12 text-emerald-600 flex items-center justify-center shrink-0">
+                        <Truck className="w-4 h-4" />
                       </div>
-                    ) : (
-                      <select
-                        value={vehiculoId}
-                        onChange={(e) => setVehiculoId(e.target.value)}
-                        className="w-full px-3 py-2 bg-slate-50 focus:bg-white border border-slate-200 rounded-xl text-xs font-medium text-slate-900 focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 outline-none"
-                      >
-                        <option value="">Selecciona la unidad vehicular (opcional)...</option>
-                        {vehiculosDeSeccional.map((veh) => (
-                          <option key={veh.id} value={String(veh.id)}>
-                            Placa {veh.placa} — {veh.marca} {veh.modelo} ({veh.carroceria || 'Vehículo'})
-                          </option>
-                        ))}
-                      </select>
-                    )}
+                      <div>
+                        <p className="text-xs font-semibold text-slate-900">
+                          ¿Aplica a una ambulancia o vehículo de la seccional?
+                        </p>
+                        <p className="text-[11px] text-slate-500">
+                          Vincula la placa y unidad de flota correspondiente.
+                        </p>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={esParaVehiculo}
+                      onClick={() => setEsParaVehiculo((prev) => !prev)}
+                      className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out ${
+                        esParaVehiculo ? 'bg-emerald-500' : 'bg-slate-300'
+                      }`}
+                    >
+                      <span
+                        className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-sm ring-0 transition duration-200 ease-in-out ${
+                          esParaVehiculo ? 'translate-x-5' : 'translate-x-0'
+                        }`}
+                      />
+                    </button>
                   </div>
-                )}
-              </div>
+
+                  {esParaVehiculo && (
+                    <div className="pt-1">
+                      {vehiculosDeSeccional.length === 0 ? (
+                        <div className="px-3 py-2.5 bg-amber-50/70 border border-amber-200/70 rounded-xl text-xs text-amber-800">
+                          No hay vehículos registrados en flota para {selectedSec?.nombre || 'esta seccional'}. Indica la placa o número de equipo en la descripción.
+                        </div>
+                      ) : (
+                        <select
+                          value={vehiculoId}
+                          onChange={(e) => setVehiculoId(e.target.value)}
+                          className="w-full px-3 py-2 bg-slate-50 focus:bg-white border border-slate-200 rounded-xl text-xs font-medium text-slate-900 focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 outline-none"
+                        >
+                          <option value="">Selecciona la unidad vehicular (opcional)...</option>
+                          {vehiculosDeSeccional.map((veh) => (
+                            <option key={veh.id} value={String(veh.id)}>
+                              Placa {veh.placa} — {veh.marca} {veh.modelo} ({veh.carroceria || 'Vehículo'})
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
 
               {/* Descripción + Botones de inserción rápida */}
               <div className="p-4 space-y-2.5">
@@ -583,200 +651,210 @@ export default function CompraForm({
             </div>
           </section>
 
-          {/* SECCIÓN 3: PRESUPUESTO, PROVEEDOR Y PRIORIDAD */}
-          <section className="space-y-1.5">
-            <h3 className="px-2 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-              03. Costo, Proveedor y Prioridad
-            </h3>
-            <div className="bg-white rounded-2xl border border-slate-200/80 divide-y divide-slate-100 overflow-hidden shadow-2xs">
-              {/* Costo Total Estimado */}
-              <div className="px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-4">
-                <label className="text-xs font-semibold text-slate-800 flex items-center gap-2 sm:w-52 shrink-0">
-                  <DollarSign className="w-4 h-4 text-slate-400" />
-                  Costo Total ($ USD)
-                </label>
-                <div className="flex-1 flex items-center gap-2">
-                  <div className="relative flex-1">
-                    <span className="absolute left-3.5 top-2.5 text-sm font-semibold text-slate-400 select-none">$</span>
+          {/* SECCIÓN 3: PRESUPUESTO, PROVEEDOR Y PRIORIDAD (SOLO SI HAY CAMPOS ACTIVOS) */}
+          {showSeccion3 && (
+            <section className="space-y-1.5">
+              <h3 className="px-2 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                03. {[pedirCosto && 'Costo', pedirProveedor && 'Proveedor', pedirUrgencia && 'Prioridad'].filter(Boolean).join(', ')}
+              </h3>
+              <div className="bg-white rounded-2xl border border-slate-200/80 divide-y divide-slate-100 overflow-hidden shadow-2xs">
+                {/* Costo Total Estimado */}
+                {pedirCosto && (
+                  <div className="px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-4">
+                    <label className="text-xs font-semibold text-slate-800 flex items-center gap-2 sm:w-52 shrink-0">
+                      <DollarSign className="w-4 h-4 text-slate-400" />
+                      Costo Total ($ USD)
+                    </label>
+                    <div className="flex-1 flex items-center gap-2">
+                      <div className="relative flex-1">
+                        <span className="absolute left-3.5 top-2.5 text-sm font-semibold text-slate-400 select-none">$</span>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          value={montoEstimado}
+                          onChange={(e) => setMontoEstimado(e.target.value)}
+                          placeholder="0.00"
+                          className="w-full pl-8 pr-4 py-2 bg-slate-50 focus:bg-white border border-slate-200 rounded-xl text-sm font-bold text-slate-900 tabular-nums focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 outline-none transition"
+                        />
+                      </div>
+                      <span className="text-[11px] text-slate-400 shrink-0">Según cotización</span>
+                    </div>
+                  </div>
+                )}
+
+                {/* Proveedor Sugerido */}
+                {pedirProveedor && (
+                  <div className="px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-4">
+                    <label className="text-xs font-semibold text-slate-800 flex items-center gap-2 sm:w-52 shrink-0">
+                      <FileText className="w-4 h-4 text-slate-400" />
+                      Proveedor o Taller
+                    </label>
                     <input
-                      type="number"
-                      step="0.01"
-                      min="0"
-                      value={montoEstimado}
-                      onChange={(e) => setMontoEstimado(e.target.value)}
-                      placeholder="0.00"
-                      className="w-full pl-8 pr-4 py-2 bg-slate-50 focus:bg-white border border-slate-200 rounded-xl text-sm font-bold text-slate-900 tabular-nums focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 outline-none transition"
+                      type="text"
+                      value={proveedorSugerido}
+                      onChange={(e) => setProveedorSugerido(e.target.value)}
+                      placeholder="Ej. Taller Central / Repuestos Los Andes"
+                      className="flex-1 px-3 py-2 bg-slate-50 focus:bg-white border border-slate-200 rounded-xl text-sm text-slate-900 focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 outline-none transition"
                     />
                   </div>
-                  <span className="text-[11px] text-slate-400 shrink-0">Según cotización</span>
-                </div>
-              </div>
+                )}
 
-              {/* Proveedor Sugerido */}
-              <div className="px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-4">
-                <label className="text-xs font-semibold text-slate-800 flex items-center gap-2 sm:w-52 shrink-0">
-                  <FileText className="w-4 h-4 text-slate-400" />
-                  Proveedor o Taller
-                </label>
-                <input
-                  type="text"
-                  value={proveedorSugerido}
-                  onChange={(e) => setProveedorSugerido(e.target.value)}
-                  placeholder="Ej. Taller Central / Repuestos Los Andes"
-                  className="flex-1 px-3 py-2 bg-slate-50 focus:bg-white border border-slate-200 rounded-xl text-sm text-slate-900 focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 outline-none transition"
-                />
+                {/* Segmented Control Apple iOS para Prioridad */}
+                {pedirUrgencia && (
+                  <div className="px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-4">
+                    <span className="text-xs font-semibold text-slate-800 sm:w-52 shrink-0">
+                      Nivel de Prioridad <span className="text-rose-500">*</span>
+                    </span>
+                    <div className="flex-1 bg-slate-100 p-1 rounded-xl grid grid-cols-3 gap-1">
+                      {(['Normal', 'Urgente', 'Emergencia'] as const).map((level) => {
+                        const active = prioridad === level;
+                        return (
+                          <button
+                            key={level}
+                            type="button"
+                            onClick={() => setPrioridad(level)}
+                            className={`py-2 px-3 rounded-lg text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
+                              active
+                                ? level === 'Emergencia'
+                                  ? 'bg-rose-600 text-white shadow-2xs'
+                                  : level === 'Urgente'
+                                  ? 'bg-amber-500 text-white shadow-2xs'
+                                  : 'bg-white text-slate-900 shadow-2xs'
+                                : 'text-slate-600 hover:text-slate-900'
+                            }`}
+                          >
+                            {level}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
-
-              {/* Segmented Control Apple iOS para Prioridad */}
-              <div className="px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-4">
-                <span className="text-xs font-semibold text-slate-800 sm:w-52 shrink-0">
-                  Nivel de Prioridad <span className="text-rose-500">*</span>
-                </span>
-                <div className="flex-1 bg-slate-100 p-1 rounded-xl grid grid-cols-3 gap-1">
-                  {(['Normal', 'Urgente', 'Emergencia'] as const).map((level) => {
-                    const active = prioridad === level;
-                    return (
-                      <button
-                        key={level}
-                        type="button"
-                        onClick={() => setPrioridad(level)}
-                        className={`py-2 px-3 rounded-lg text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
-                          active
-                            ? level === 'Emergencia'
-                              ? 'bg-rose-600 text-white shadow-2xs'
-                              : level === 'Urgente'
-                              ? 'bg-amber-500 text-white shadow-2xs'
-                              : 'bg-white text-slate-900 shadow-2xs'
-                            : 'text-slate-600 hover:text-slate-900'
-                        }`}
-                      >
-                        {level}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            </div>
-          </section>
+            </section>
+          )}
 
           {/* SECCIÓN 4: COTIZACIONES ADJUNTAS */}
-          <section className="space-y-1.5">
-            <div className="flex items-center justify-between px-2">
-              <h3 className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                04. Respaldo y Cotizaciones Adjuntas
-              </h3>
-              <span className="text-[11px] font-medium text-slate-400 tabular-nums">
-                {cotizacionesArchivos.length === 1 ? '1 archivo' : `${cotizacionesArchivos.length} archivos`}
-              </span>
-            </div>
-
-            <div className="bg-white rounded-2xl border border-slate-200/80 p-4 space-y-3 shadow-2xs">
-              <div
-                onDragOver={(e) => {
-                  e.preventDefault();
-                  setIsDragging(true);
-                }}
-                onDragLeave={() => setIsDragging(false)}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  setIsDragging(false);
-                  if (e.dataTransfer.files) handleFilesSelected(e.dataTransfer.files);
-                }}
-                onClick={() => fileInputRef.current?.click()}
-                className={`border-2 border-dashed rounded-2xl p-5 text-center cursor-pointer transition-all ${
-                  isDragging
-                    ? 'border-emerald-500 bg-emerald-50/50'
-                    : 'border-slate-200 hover:border-emerald-400 bg-slate-50/60 hover:bg-emerald-50/20'
-                }`}
-              >
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  multiple
-                  accept="image/*,application/pdf"
-                  className="hidden"
-                  onChange={(e) => {
-                    if (e.target.files) {
-                      handleFilesSelected(e.target.files);
-                      e.target.value = '';
-                    }
-                  }}
-                />
-                <div className="flex flex-col items-center space-y-1.5">
-                  <div className="w-10 h-10 rounded-2xl bg-emerald-500/12 text-emerald-600 flex items-center justify-center">
-                    <Upload className="w-5 h-5" />
-                  </div>
-                  <p className="text-xs font-semibold text-slate-800">
-                    Subir fotos o PDF de cotizaciones
-                  </p>
-                  <p className="text-[11px] text-slate-500">
-                    Arrastra tus archivos aquí o toca para seleccionar (JPG, PNG, WEBP o PDF hasta 12 MB)
-                  </p>
-                </div>
+          {pedirCotizaciones && (
+            <section className="space-y-1.5">
+              <div className="flex items-center justify-between px-2">
+                <h3 className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                  {showSeccion3 ? '04.' : '03.'} Respaldo y Cotizaciones Adjuntas
+                </h3>
+                <span className="text-[11px] font-medium text-slate-400 tabular-nums">
+                  {cotizacionesArchivos.length === 1 ? '1 archivo' : `${cotizacionesArchivos.length} archivos`}
+                </span>
               </div>
 
-              {uploadingFiles && (
-                <div className="flex items-center justify-center gap-2 text-xs text-emerald-700 font-medium py-1">
-                  <div className="w-3.5 h-3.5 border-2 border-emerald-600 border-t-transparent rounded-full animate-spin" />
-                  <span>Procesando archivos...</span>
+              <div className="bg-white rounded-2xl border border-slate-200/80 p-4 space-y-3 shadow-2xs">
+                <div
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setIsDragging(true);
+                  }}
+                  onDragLeave={() => setIsDragging(false)}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setIsDragging(false);
+                    if (e.dataTransfer.files) handleFilesSelected(e.dataTransfer.files);
+                  }}
+                  onClick={() => fileInputRef.current?.click()}
+                  className={`border-2 border-dashed rounded-2xl p-5 text-center cursor-pointer transition-all ${
+                    isDragging
+                      ? 'border-emerald-500 bg-emerald-50/50'
+                      : 'border-slate-200 hover:border-emerald-400 bg-slate-50/60 hover:bg-emerald-50/20'
+                  }`}
+                >
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    multiple
+                    accept="image/*,application/pdf"
+                    className="hidden"
+                    onChange={(e) => {
+                      if (e.target.files) {
+                        handleFilesSelected(e.target.files);
+                        e.target.value = '';
+                      }
+                    }}
+                  />
+                  <div className="flex flex-col items-center space-y-1.5">
+                    <div className="w-10 h-10 rounded-2xl bg-emerald-500/12 text-emerald-600 flex items-center justify-center">
+                      <Upload className="w-5 h-5" />
+                    </div>
+                    <p className="text-xs font-semibold text-slate-800">
+                      Subir fotos o PDF de cotizaciones
+                    </p>
+                    <p className="text-[11px] text-slate-500">
+                      Arrastra tus archivos aquí o toca para seleccionar (JPG, PNG, WEBP o PDF hasta 12 MB)
+                    </p>
+                  </div>
                 </div>
-              )}
 
-              {cotizacionesArchivos.length > 0 && (
-                <div className="divide-y divide-slate-100 border border-slate-200/80 rounded-xl overflow-hidden">
-                  {cotizacionesArchivos.map((file, idx) => (
-                    <div
-                      key={idx}
-                      className="px-3.5 py-2.5 flex items-center justify-between gap-3 bg-white hover:bg-slate-50/60 transition-colors"
-                    >
-                      <button
-                        type="button"
-                        onClick={() => setPreviewModalFile(file)}
-                        className="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer"
+                {uploadingFiles && (
+                  <div className="flex items-center justify-center gap-2 text-xs text-emerald-700 font-medium py-1">
+                    <div className="w-3.5 h-3.5 border-2 border-emerald-600 border-t-transparent rounded-full animate-spin" />
+                    <span>Procesando archivos...</span>
+                  </div>
+                )}
+
+                {cotizacionesArchivos.length > 0 && (
+                  <div className="divide-y divide-slate-100 border border-slate-200/80 rounded-xl overflow-hidden">
+                    {cotizacionesArchivos.map((file, idx) => (
+                      <div
+                        key={idx}
+                        className="px-3.5 py-2.5 flex items-center justify-between gap-3 bg-white hover:bg-slate-50/60 transition-colors"
                       >
-                        {file.tipo.startsWith('image/') ? (
-                          <img
-                            src={file.url}
-                            alt={file.nombre}
-                            className="w-9 h-9 rounded-lg object-cover border border-slate-200 shrink-0"
-                          />
-                        ) : (
-                          <div className="w-9 h-9 rounded-lg bg-rose-50 text-rose-600 border border-rose-200/70 flex items-center justify-center shrink-0">
-                            <FileText className="w-4 h-4" />
-                          </div>
-                        )}
-                        <div className="min-w-0 flex-1">
-                          <p className="text-xs font-semibold text-slate-900 truncate">{file.nombre}</p>
-                          <p className="text-[11px] text-slate-400">
-                            {formatFileSize(file.tamano)} · {file.tipo.startsWith('image/') ? 'Imagen' : 'PDF'}
-                          </p>
-                        </div>
-                      </button>
-
-                      <div className="flex items-center gap-1 shrink-0">
                         <button
                           type="button"
                           onClick={() => setPreviewModalFile(file)}
-                          className="p-1.5 text-slate-400 hover:text-emerald-700 hover:bg-emerald-50 rounded-lg transition cursor-pointer"
-                          title="Previsualizar"
+                          className="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer"
                         >
-                          <Eye className="w-4 h-4" />
+                          {file.tipo.startsWith('image/') ? (
+                            <img
+                              src={file.url}
+                              alt={file.nombre}
+                              className="w-9 h-9 rounded-lg object-cover border border-slate-200 shrink-0"
+                            />
+                          ) : (
+                            <div className="w-9 h-9 rounded-lg bg-rose-50 text-rose-600 border border-rose-200/70 flex items-center justify-center shrink-0">
+                              <FileText className="w-4 h-4" />
+                            </div>
+                          )}
+                          <div className="min-w-0 flex-1">
+                            <p className="text-xs font-semibold text-slate-900 truncate">{file.nombre}</p>
+                            <p className="text-[11px] text-slate-400">
+                              {formatFileSize(file.tamano)} · {file.tipo.startsWith('image/') ? 'Imagen' : 'PDF'}
+                            </p>
+                          </div>
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveFile(idx)}
-                          className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition cursor-pointer"
-                          title="Quitar"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
+
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => setPreviewModalFile(file)}
+                            className="p-1.5 text-slate-400 hover:text-emerald-700 hover:bg-emerald-50 rounded-lg transition cursor-pointer"
+                            title="Previsualizar"
+                          >
+                            <Eye className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveFile(idx)}
+                            className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition cursor-pointer"
+                            title="Quitar"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
                       </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          </section>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </section>
+          )}
 
           {/* BOTÓN DE ENVÍO */}
           <div className="pt-2 flex justify-end">
@@ -793,7 +871,7 @@ export default function CompraForm({
               ) : (
                 <>
                   <Send className="w-4 h-4 mr-2" />
-                  Enviar Solicitud de Compra
+                  Enviar Solicitud de Mantenimiento
                 </>
               )}
             </button>

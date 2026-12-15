@@ -4,7 +4,8 @@ import {
   LayoutDashboard, LayoutTemplate, Users, BookOpen, MapPin, Settings, LogOut, Menu, X, 
   IdCard, ChevronLeft, ChevronRight, User as UserIcon, UserCheck, Activity, Shield, 
   PhoneCall, BadgeCheck, FileText, Truck, ClipboardList, Fuel, FolderDown, 
-  Megaphone, Newspaper, Sparkles, ChevronDown, Palette, FileSpreadsheet, Award, LifeBuoy
+  Megaphone, Newspaper, Sparkles, ChevronDown, Palette, FileSpreadsheet, Award, LifeBuoy,
+  AlertTriangle, RefreshCw
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useSettings } from '../contexts/SettingsContext';
@@ -41,6 +42,9 @@ export default function Layout() {
     role,
     tipoCuenta,
     socorristaId,
+    socorristaCarnet,
+    socorristaEstado,
+    isSocorristaInactivo,
     directorSeccionalId,
     userSeccionalId,
     userSeccionalNombre,
@@ -49,6 +53,7 @@ export default function Layout() {
     getModuleScope,
     getModuleSeccionalIds,
     signOut,
+    refreshUserPermissions,
   } = useAuth();
   const { logos, colors } = useSettings();
   const { onlineCount, activeUsers, refreshPresence } = usePresence();
@@ -58,6 +63,7 @@ export default function Layout() {
   const [showMisAccesosModal, setShowMisAccesosModal] = useState(false);
   const [showPresenceModal, setShowPresenceModal] = useState(false);
   const [showSoporteModal, setShowSoporteModal] = useState(false);
+  const [checkingInactiveStatus, setCheckingInactiveStatus] = useState(false);
 
   const isAdmin = role === 'admin' || role === 'superadmin';
   const isSocorristaMember =
@@ -613,7 +619,7 @@ export default function Layout() {
     { name: 'Solicitudes', href: '/solicitudes', icon: ClipboardList, show: Boolean(isAdmin || permissions.view_solicitudes_compra || permissions.view_solicitudes_combustible), category: 'gestion', badge: totalUnreadSolicitudes > 0 ? totalUnreadSolicitudes : undefined },
     { name: 'Solicitudes de Carnet', href: '/solicitudes?tab=carnet', icon: IdCard, show: Boolean(isAdmin || permissions.view_solicitudes_carnet), category: 'gestion', badge: unreadCarnet > 0 ? unreadCarnet : undefined },
     { name: 'Cambios de Perfil', href: '/solicitudes?tab=cambios_perfil', icon: UserCheck, show: canManageCambiosPerfil, category: 'gestion', badge: pendingCambiosPerfil > 0 ? pendingCambiosPerfil : undefined },
-    { name: 'Solicitud Compra', href: '/solicitudes-compra', icon: FileText, show: Boolean(isAdmin || permissions.view_solicitudes_compra), category: 'gestion', badge: unreadCompra > 0 ? unreadCompra : undefined },
+    { name: 'Solicitud Mantenimiento', href: '/solicitudes-compra', icon: FileText, show: Boolean(isAdmin || permissions.view_solicitudes_compra), category: 'gestion', badge: unreadCompra > 0 ? unreadCompra : undefined },
     { name: 'Combustible', href: '/solicitudes-combustible', icon: Fuel, show: Boolean(isAdmin || permissions.view_solicitudes_combustible), category: 'gestion', badge: unreadCombustible > 0 ? unreadCombustible : undefined },
     
     // Identificación
@@ -690,13 +696,37 @@ export default function Layout() {
     }
   }, [location.pathname]);
 
+  useEffect(() => {
+    if (isSocorristaInactivo) {
+      setIsMobileMenuOpen(false);
+      setShowMisAccesosModal(false);
+      setShowPresenceModal(false);
+      setShowSoporteModal(false);
+    }
+  }, [isSocorristaInactivo]);
+
+  const handleRecheckActiveStatus = async () => {
+    setCheckingInactiveStatus(true);
+    try {
+      await refreshUserPermissions();
+    } finally {
+      setCheckingInactiveStatus(false);
+    }
+  };
+
   return (
-    <div 
-      style={{ backgroundColor: colors.dashboardBg || '#f8faf9' }} 
-      className="min-h-screen flex font-sans antialiased transition-colors duration-200"
-    >
+    <div className="relative min-h-screen font-sans antialiased">
+      <div
+        style={{ backgroundColor: colors.dashboardBg || '#f8faf9' }}
+        aria-hidden={isSocorristaInactivo ? true : undefined}
+        className={`min-h-screen flex transition-all duration-200 ${
+          isSocorristaInactivo
+            ? 'grayscale saturate-0 opacity-70 pointer-events-none select-none overflow-hidden max-h-screen'
+            : ''
+        }`}
+      >
       {/* MOBILE DRAWER (Estilo iOS) */}
-      {isMobileMenuOpen && (
+      {isMobileMenuOpen && !isSocorristaInactivo && (
         <div className="fixed inset-0 z-50 flex md:hidden animate-in fade-in duration-200">
           <div 
             className="fixed inset-0 bg-black/60 backdrop-blur-xs" 
@@ -1115,7 +1145,7 @@ export default function Layout() {
       )}
 
       {/* Botón pequeño flotante de Soporte (reporte rápido de anomalías si tiene permiso de crear solicitudes de soporte) */}
-      {canViewSoporte && canCreateSoporte && (
+      {!isSocorristaInactivo && canViewSoporte && canCreateSoporte && (
         <>
           <button
             type="button"
@@ -1137,6 +1167,86 @@ export default function Layout() {
             onClose={() => setShowSoporteModal(false)}
           />
         </>
+      )}
+      </div>
+
+      {/* ========================================================================= */}
+      {/* MODAL SUPERPUESTO A COLOR COMPLETO PARA ELEMENTOS EN ESTADO INACTIVO      */}
+      {/* ========================================================================= */}
+      {isSocorristaInactivo && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="socorrista-inactivo-title"
+          className="fixed inset-0 z-[100] bg-slate-950/35 backdrop-blur-[1.5px] flex items-center justify-center p-4 animate-in fade-in duration-200"
+        >
+          <div className="w-full max-w-md rounded-3xl bg-white border border-amber-200 shadow-2xl overflow-hidden animate-in zoom-in-95 duration-200">
+            <div className="bg-gradient-to-r from-amber-500 via-orange-500 to-rose-500 px-6 py-4 text-white flex items-center gap-3">
+              <div className="w-11 h-11 rounded-2xl bg-white/20 backdrop-blur-xs border border-white/30 flex items-center justify-center shrink-0">
+                <AlertTriangle className="w-6 h-6 text-white" />
+              </div>
+              <div className="min-w-0">
+                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider bg-black/20 text-white">
+                  Estado actual: {socorristaEstado || 'Inactivo'}
+                </span>
+                <h2 id="socorrista-inactivo-title" className="text-base font-extrabold tracking-tight leading-snug mt-0.5">
+                  Navegación bloqueada
+                </h2>
+              </div>
+            </div>
+
+            <div className="p-6 space-y-4">
+              <p className="text-sm sm:text-[15px] font-semibold text-slate-900 leading-relaxed">
+                Solicita a tu Director cambiar tu estado a miembro <span className="text-emerald-700 font-extrabold">Activo</span> para poder navegar en el sistema.
+              </p>
+
+              <div className="rounded-2xl bg-slate-50 border border-slate-200/80 p-3.5 text-xs text-slate-600 space-y-1">
+                {userName && (
+                  <p className="flex items-center justify-between gap-2">
+                    <span className="text-slate-500">Elemento:</span>
+                    <span className="font-bold text-slate-900 text-right">{userName}</span>
+                  </p>
+                )}
+                {socorristaCarnet && (
+                  <p className="flex items-center justify-between gap-2">
+                    <span className="text-slate-500">Carnet:</span>
+                    <span className="font-mono font-bold text-slate-900">{socorristaCarnet}</span>
+                  </p>
+                )}
+                {userSeccionalNombre && (
+                  <p className="flex items-center justify-between gap-2">
+                    <span className="text-slate-500">Seccional:</span>
+                    <span className="font-bold text-slate-900 text-right">{userSeccionalNombre}</span>
+                  </p>
+                )}
+              </div>
+
+              <p className="text-xs text-slate-500 leading-relaxed">
+                Mientras tu expediente figure en estado inactivo, los menús y botones del sistema permanecerán deshabilitados. En cuanto tu Director actualice tu estado a <strong>Activo</strong>, podrás volver a ingresar normalmente.
+              </p>
+
+              <div className="pt-2 flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={handleRecheckActiveStatus}
+                  disabled={checkingInactiveStatus}
+                  className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs transition-colors cursor-pointer disabled:opacity-60"
+                >
+                  <RefreshCw className={`w-4 h-4 ${checkingInactiveStatus ? 'animate-spin' : ''}`} />
+                  <span>{checkingInactiveStatus ? 'Verificando...' : 'Verificar estado'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSignOut}
+                  className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-bold transition-colors cursor-pointer"
+                >
+                  <LogOut className="w-4 h-4" />
+                  <span>Cerrar sesión</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

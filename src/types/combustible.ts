@@ -17,6 +17,9 @@ export interface SolicitudCombustible {
   seccional_id?: number;
   seccional_nombre: string;
   director_nombre: string;
+  director_carnet?: string | null;
+  subdirector_nombre?: string | null;
+  subdirector_carnet?: string | null;
   correo_electronico: string;
   actividad: string;
   entrego_liquidacion_anterior: boolean;
