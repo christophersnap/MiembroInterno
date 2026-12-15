@@ -346,17 +346,21 @@ export default function SocorristaProfile() {
         }
       }
 
-      // Cargar cargos secundarios (columna cargos_secundarios o respaldo configuracion)
-      let cargosSecundariosArr = parseCargosSecundarios(socData.cargos_secundarios);
+      // Cargar especialidades (columna especialidades, cargos_secundarios o respaldo configuracion)
+      let cargosSecundariosArr = parseCargosSecundarios(socData.especialidades);
+      if (cargosSecundariosArr.length === 0) {
+        cargosSecundariosArr = parseCargosSecundarios(socData.cargos_secundarios);
+      }
       if (cargosSecundariosArr.length === 0) {
         try {
-          const { data: cargoConf } = await supabase
+          const { data: cargoConfs } = await supabase
             .from('configuracion')
-            .select('valor')
-            .eq('clave', `socorrista_cargos_${id}`)
-            .maybeSingle();
-          if (cargoConf?.valor) {
-            cargosSecundariosArr = parseCargosSecundarios(cargoConf.valor);
+            .select('clave, valor')
+            .in('clave', [`socorrista_especialidades_${id}`, `socorrista_cargos_${id}`]);
+          if (cargoConfs && cargoConfs.length > 0) {
+            const espRow = cargoConfs.find((r) => r.clave === `socorrista_especialidades_${id}` && r.valor);
+            const legRow = cargoConfs.find((r) => r.clave === `socorrista_cargos_${id}` && r.valor);
+            cargosSecundariosArr = parseCargosSecundarios(espRow?.valor || legRow?.valor);
           }
         } catch {}
       }
@@ -367,6 +371,7 @@ export default function SocorristaProfile() {
       const formattedSocorrista = {
         ...socData,
         ...mergedKyc,
+        especialidades: cargosSecundariosArr,
         cargos_secundarios: cargosSecundariosArr,
         contacto_emergencia_nombre: contactoNombre,
         contacto_emergencia_telefono: contactoTelefono,
@@ -771,6 +776,7 @@ export default function SocorristaProfile() {
         fecha_ingreso: editForm.fecha_ingreso,
         cargo_institucional: editForm.cargo_institucional,
         cargos_secundarios: cleanCargosSecundarios,
+        especialidades: cleanCargosSecundarios,
         cargo_administrativo: editForm.cargo_administrativo,
         segundo_cargo_administrativo: editForm.segundo_cargo_administrativo || null,
         tipo_sangre: editForm.tipo_sangre,
@@ -833,7 +839,8 @@ export default function SocorristaProfile() {
           error.code === 'PGRST204' ||
           error.message?.includes('segundo_cargo_administrativo') ||
           error.message?.includes('contacto_emergencia') ||
-          error.message?.includes('cargos_secundarios')
+          error.message?.includes('cargos_secundarios') ||
+          error.message?.includes('especialidades')
         ) {
           const {
             segundo_cargo_administrativo,
@@ -842,6 +849,7 @@ export default function SocorristaProfile() {
             contacto_emergencia_nombre_2,
             contacto_emergencia_telefono_2,
             cargos_secundarios: _ignoredSec,
+            especialidades: _ignoredEsp,
             ...fallbackPayload
           } = updatePayload;
           const { error: retryError } = await supabase
@@ -2045,20 +2053,26 @@ export default function SocorristaProfile() {
               </div>
               <div className="py-4 sm:py-5 sm:grid sm:grid-cols-3 sm:gap-4 sm:px-6">
                 <dt className="text-sm font-medium text-gray-500">Cargo Institucional</dt>
-                <dd className="mt-1 text-sm text-gray-900 sm:mt-0 sm:col-span-2 space-y-2">
+                <dd className="mt-1 text-sm text-gray-900 sm:mt-0 sm:col-span-2">
                   <div className="font-semibold text-gray-900">{socorrista.cargo_institucional || 'N/A'}</div>
-                  {Array.isArray(socorrista.cargos_secundarios) && socorrista.cargos_secundarios.length > 0 && (
+                </dd>
+              </div>
+              <div className="py-4 sm:py-5 sm:grid sm:grid-cols-3 sm:gap-4 sm:px-6">
+                <dt className="text-sm font-medium text-gray-500">Especialidades</dt>
+                <dd className="mt-1 text-sm text-gray-900 sm:mt-0 sm:col-span-2">
+                  {Array.isArray(socorrista.cargos_secundarios) && socorrista.cargos_secundarios.length > 0 ? (
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="text-xs text-gray-500 mr-1">Especialidades / Secundarios:</span>
                       {socorrista.cargos_secundarios.map((c: string, idx: number) => (
                         <span
                           key={`${c}-${idx}`}
-                          className="inline-flex items-center px-2 py-0.5 rounded-md text-xs font-medium bg-emerald-50 text-emerald-800 border border-emerald-200"
+                          className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200"
                         >
                           {c}
                         </span>
                       ))}
                     </div>
+                  ) : (
+                    <span className="text-gray-400 italic text-xs">Sin especialidades registradas</span>
                   )}
                 </dd>
               </div>

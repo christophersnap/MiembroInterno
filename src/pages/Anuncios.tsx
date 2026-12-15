@@ -29,6 +29,7 @@ import {
   sanitizeAnuncioUrl,
   serializeAnuncioAudienceForStorage,
 } from '../lib/anunciosAudience';
+import ExpandableAnuncioContent from '../components/dashboard/ExpandableAnuncioContent';
 
 const KNOWN_ROLES_BASE = [
   'admin',
@@ -1226,9 +1227,17 @@ CREATE POLICY "anuncios_delete_authorized" ON public.anuncios FOR DELETE TO auth
                     </div>
                   )}
 
-                  <p className="mt-2 text-sm text-gray-600 whitespace-pre-line leading-relaxed">
-                    {anuncio.contenido}
-                  </p>
+                  <div className="mt-2">
+                    <ExpandableAnuncioContent
+                      contentKey={anuncio.id}
+                      collapsedHeightPx={116}
+                      uniformHeight
+                    >
+                      <p className="text-sm text-gray-600 whitespace-pre-line leading-relaxed">
+                        {anuncio.contenido}
+                      </p>
+                    </ExpandableAnuncioContent>
+                  </div>
 
                   {/* Enlace o Archivo adjunto si existen */}
                   {(anuncio.enlace_url || anuncio.archivo_url) && (

@@ -17,6 +17,7 @@ import { useAuth } from '../contexts/AuthContext';
 import PresenceModal from '../components/PresenceModal';
 import NoticiasBannerSlider from '../components/dashboard/NoticiasBannerSlider';
 import ContenidoInteraccionesBar from '../components/dashboard/ContenidoInteraccionesBar';
+import ExpandableAnuncioContent from '../components/dashboard/ExpandableAnuncioContent';
 import CountdownBannerSection from '../components/dashboard/CountdownBannerSection';
 import JuntaDirectivaSection from '../components/dashboard/JuntaDirectivaSection';
 import {
@@ -114,6 +115,7 @@ export default function Dashboard() {
   });
   const [boxIndex, setBoxIndex] = useState(0);
   const [isBoxPaused, setIsBoxPaused] = useState(false);
+  const [isBoxExpanded, setIsBoxExpanded] = useState(false);
   const boxTouchStartX = useRef<number | null>(null);
   const [tickerIndex, setTickerIndex] = useState(0);
   const [isTickerPaused, setIsTickerPaused] = useState(false);
@@ -487,7 +489,7 @@ export default function Dashboard() {
 
   // Slide automático para el cuadro de anuncios cuando hay 2 o más anuncios visibles para el usuario
   useEffect(() => {
-    if (isBoxPaused || activeBoxAnuncios.length <= 1) return;
+    if (isBoxPaused || isBoxExpanded || activeBoxAnuncios.length <= 1) return;
 
     const prefersReducedMotion =
       typeof window !== 'undefined' &&
@@ -500,7 +502,12 @@ export default function Dashboard() {
     }, 7000);
 
     return () => clearInterval(timer);
-  }, [activeBoxAnuncios.length, isBoxPaused]);
+  }, [activeBoxAnuncios.length, isBoxPaused, isBoxExpanded]);
+
+  // Al cambiar de slide, contraer para mantener el tamaño uniforme del cuadro
+  useEffect(() => {
+    setIsBoxExpanded(false);
+  }, [boxIndex]);
 
   // Ticker interval para cambiar titulares automáticamente según anuncios de la audiencia
   useEffect(() => {
@@ -952,24 +959,43 @@ export default function Dashboard() {
                 )}
               </div>
 
-              <h3 className="text-base sm:text-lg font-black text-gray-900 leading-snug">
-                {currentBoxAnuncio.titulo}
-              </h3>
-              <p className="mt-1.5 text-xs sm:text-sm text-gray-700 leading-relaxed whitespace-pre-line">
-                {currentBoxAnuncio.contenido}
-              </p>
+              <ExpandableAnuncioContent
+                contentKey={currentBoxAnuncio.id}
+                collapsedHeightPx={152}
+                uniformHeight
+                expanded={isBoxExpanded}
+                onToggleExpand={setIsBoxExpanded}
+                fadeGradientClass={
+                  currentBoxAnuncio.tipo === 'urgente'
+                    ? 'from-rose-50 via-rose-50/75 to-transparent'
+                    : currentBoxAnuncio.tipo === 'alerta'
+                    ? 'from-amber-50 via-amber-50/75 to-transparent'
+                    : currentBoxAnuncio.tipo === 'exito'
+                    ? 'from-emerald-50 via-emerald-50/75 to-transparent'
+                    : currentBoxAnuncio.tipo === 'evento'
+                    ? 'from-purple-50 via-purple-50/75 to-transparent'
+                    : 'from-white via-white/80 to-transparent'
+                }
+              >
+                <h3 className="text-base sm:text-lg font-black text-gray-900 leading-snug">
+                  {currentBoxAnuncio.titulo}
+                </h3>
+                <p className="mt-1.5 text-xs sm:text-sm text-gray-700 leading-relaxed whitespace-pre-line">
+                  {currentBoxAnuncio.contenido}
+                </p>
 
-              {safeImageUrl && (
-                <div className="mt-3.5 rounded-2xl overflow-hidden border border-gray-200/80 shadow-xs max-h-72 bg-white/60">
-                  <img 
-                    src={safeImageUrl} 
-                    alt={currentBoxAnuncio.titulo}
-                    className="w-full h-auto max-h-64 object-cover object-center cursor-pointer hover:scale-[1.01] transition-transform duration-200"
-                    onClick={() => setSelectedAnuncioModal(currentBoxAnuncio)}
-                    onError={(e) => { (e.target as HTMLElement).style.display = 'none'; }}
-                  />
-                </div>
-              )}
+                {safeImageUrl && (
+                  <div className="mt-3 rounded-2xl overflow-hidden border border-gray-200/80 shadow-xs bg-white/60">
+                    <img
+                      src={safeImageUrl}
+                      alt={currentBoxAnuncio.titulo}
+                      className="w-full h-auto max-h-64 object-cover object-center cursor-pointer hover:scale-[1.01] transition-transform duration-200"
+                      onClick={() => setSelectedAnuncioModal(currentBoxAnuncio)}
+                      onError={(e) => { (e.target as HTMLElement).style.display = 'none'; }}
+                    />
+                  </div>
+                )}
+              </ExpandableAnuncioContent>
 
               {(safeFileUrl || safeLinkUrl) && (
                 <div className="mt-4 pt-3.5 border-t border-gray-200/60 flex flex-wrap items-center gap-2.5">
@@ -1035,7 +1061,7 @@ export default function Dashboard() {
                     })}
                   </div>
                   <span className="text-[11px] font-medium text-gray-500 hidden sm:inline">
-                    {isBoxPaused ? 'Slide en pausa' : 'Slide automático'}
+                    {isBoxPaused || isBoxExpanded ? 'Slide en pausa' : 'Slide automático'}
                   </span>
                 </div>
               )}

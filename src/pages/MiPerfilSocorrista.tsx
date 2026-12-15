@@ -58,6 +58,7 @@ import GeneratedCarnetModal from '../components/socorristas/GeneratedCarnetModal
 import SocialPeerProfileView from '../components/socorristas/SocialPeerProfileView';
 import MiSeccionalDirectory from '../components/socorristas/MiSeccionalDirectory';
 import { fetchHistorialEmisionesCarnet } from '../lib/carnetHistorial';
+import { parseEspecialidades } from '../utils/cargosCatalog';
 
 const TIPOS_SANGRE = ['O+', 'O-', 'A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'Desconocido'];
 const CLASES_LICENCIA_VEHICULO = ['Particular', 'Liviana', 'Pesada', 'Pesada T', 'Juvenil'];
@@ -196,7 +197,7 @@ export default function MiPerfilSocorrista() {
           supabase
             .from('socorristas')
             .select(
-              'id, primer_nombre, segundo_nombre, primer_apellido, segundo_apellido, foto_url, carnet, seccional_id, cargo_institucional, cargo_administrativo, segundo_cargo_administrativo, cargo_jdn, estado, fecha_ingreso, seccionales(nombre)'
+              'id, primer_nombre, segundo_nombre, primer_apellido, segundo_apellido, foto_url, carnet, seccional_id, cargo_institucional, cargo_administrativo, segundo_cargo_administrativo, cargo_jdn, especialidades, cargos_secundarios, estado, fecha_ingreso, seccionales!socorristas_seccional_id_fkey(nombre)'
             )
             .eq('seccional_id', seccionalIdVal)
             .neq('id', socorristaId || 0)
@@ -232,6 +233,14 @@ export default function MiPerfilSocorrista() {
                   : r.seccionales?.nombre
                 : null,
               cargo_institucional: vis.cargo_institucional ? r.cargo_institucional : null,
+              cargo_administrativo: vis.cargo_administrativo ? r.cargo_administrativo : null,
+              segundo_cargo_administrativo: vis.cargo_administrativo
+                ? r.segundo_cargo_administrativo
+                : null,
+              cargo_jdn: vis.cargo_administrativo ? r.cargo_jdn : null,
+              especialidades: vis.especialidades
+                ? parseEspecialidades(r.especialidades, r.cargos_secundarios)
+                : [],
               estado: vis.estado ? r.estado : null,
               fecha_ingreso: vis.fecha_ingreso ? r.fecha_ingreso : null,
               antiguedad_orden: antiguedadRank.get(Number(r.id)) ?? 999999,
@@ -256,10 +265,10 @@ export default function MiPerfilSocorrista() {
 
     setLoading(true);
     try {
-      const [socRes, cursosRes, cambiosRes, settingsRes, myBadges] = await Promise.all([
+      const [socRes, cursosRes, cambiosRes, settingsRes, myBadges, espFallbackRes] = await Promise.all([
         supabase
           .from('socorristas')
-          .select('*, seccionales(id, nombre)')
+          .select('*, seccionales!socorristas_seccional_id_fkey(id, nombre)')
           .eq('id', socorristaId)
           .single(),
         supabase
@@ -275,6 +284,10 @@ export default function MiPerfilSocorrista() {
           .limit(30),
         fetchSocorristaProfileSettings(),
         fetchSocorristaInsignias(socorristaId),
+        supabase
+          .from('configuracion')
+          .select('clave, valor')
+          .in('clave', [`socorrista_especialidades_${socorristaId}`, `socorrista_cargos_${socorristaId}`]),
       ]);
 
       setBadgesCatalog(settingsRes.settings.insignias_catalog);
@@ -286,9 +299,17 @@ export default function MiPerfilSocorrista() {
         const secName = Array.isArray(socRes.data.seccionales)
           ? socRes.data.seccionales[0]?.nombre
           : socRes.data.seccionales?.nombre;
+        const rowEsp = parseEspecialidades(socRes.data.especialidades, socRes.data.cargos_secundarios);
+        let fallbackEsp: string[] = [];
+        if (rowEsp.length === 0 && Array.isArray(espFallbackRes.data)) {
+          const espRow = espFallbackRes.data.find((r: any) => r.clave === `socorrista_especialidades_${socorristaId}`);
+          const oldRow = espFallbackRes.data.find((r: any) => r.clave === `socorrista_cargos_${socorristaId}`);
+          fallbackEsp = parseEspecialidades(espRow?.valor, oldRow?.valor);
+        }
         const formatted = {
           ...socRes.data,
           seccional_nombre: secName || 'Sin seccional',
+          especialidades: rowEsp.length > 0 ? rowEsp : fallbackEsp,
         };
         resolvedSecId = socRes.data.seccional_id || null;
         setSocorrista(formatted);
@@ -670,6 +691,10 @@ export default function MiPerfilSocorrista() {
   ]
     .filter(Boolean)
     .join(' · ');
+  const myEspecialidades = parseEspecialidades(
+    socorrista.especialidades,
+    socorrista.cargos_secundarios
+  );
 
   const handleLabel = socorrista.carnet
     ? `@${String(socorrista.carnet).trim()}`
@@ -806,6 +831,20 @@ export default function MiPerfilSocorrista() {
                 <span className="block text-xs text-slate-500 mt-0.5">{cargoAdminText}</span>
               ) : null}
             </p>
+
+            {/* Especialidades operativas y técnicas */}
+            {myEspecialidades.length > 0 && (
+              <div className="mt-2.5 flex flex-wrap items-center justify-center gap-1.5 max-w-md">
+                {myEspecialidades.map((esp) => (
+                  <span
+                    key={esp}
+                    className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-700 text-white shadow-2xs"
+                  >
+                    {esp}
+                  </span>
+                ))}
+              </div>
+            )}
 
             {/* Franja de 3 métricas centradas estilo TikTok */}
             <div className="mt-5 w-full max-w-sm grid grid-cols-3 divide-x divide-slate-200/90">
@@ -1016,6 +1055,73 @@ export default function MiPerfilSocorrista() {
                   label="Tipo de sangre"
                   value={socorrista.tipo_sangre || 'No registrado'}
                 />
+              </div>
+            </section>
+
+            <section className="space-y-2">
+              <div className="flex items-center justify-between px-1">
+                <div className="flex items-center gap-1.5">
+                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
+                  <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                    Cargos y Especialidades
+                  </h2>
+                </div>
+                <span className="text-[11px] text-slate-400">Asignación institucional</span>
+              </div>
+
+              <div className="bg-white rounded-2xl border border-slate-200/80 divide-y divide-slate-100 overflow-hidden">
+                <InfoRow
+                  icon={<ShieldCheck className="w-4 h-4 text-emerald-600" />}
+                  label="Cargo institucional / profesional"
+                  value={socorrista.cargo_institucional || 'Socorrista Voluntario'}
+                />
+                {socorrista.cargo_administrativo && (
+                  <InfoRow
+                    icon={<Briefcase className="w-4 h-4 text-emerald-700" />}
+                    label="Cargo administrativo"
+                    value={socorrista.cargo_administrativo}
+                  />
+                )}
+                {socorrista.segundo_cargo_administrativo && (
+                  <InfoRow
+                    icon={<Briefcase className="w-4 h-4 text-teal-600" />}
+                    label="Segundo cargo administrativo"
+                    value={socorrista.segundo_cargo_administrativo}
+                  />
+                )}
+                {socorrista.cargo_jdn && (
+                  <InfoRow
+                    icon={<Award className="w-4 h-4 text-amber-600" />}
+                    label="Cargo Junta Directiva Nacional (JDN)"
+                    value={socorrista.cargo_jdn}
+                  />
+                )}
+                <div className="px-4 py-3.5 flex items-start gap-3.5">
+                  <div className="w-9 h-9 rounded-xl bg-slate-50 border border-slate-100 flex items-center justify-center shrink-0">
+                    <Sparkles className="w-4 h-4 text-emerald-600" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-[11px] font-medium text-slate-400">
+                      Especialidades operativas y técnicas
+                    </p>
+                    {myEspecialidades.length > 0 ? (
+                      <div className="mt-1.5 flex flex-wrap gap-1.5">
+                        {myEspecialidades.map((esp) => (
+                          <span
+                            key={esp}
+                            className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200"
+                          >
+                            {esp}
+                          </span>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="text-sm font-semibold text-slate-400 mt-0.5">
+                        Sin especialidades registradas
+                      </p>
+                    )}
+                  </div>
+                </div>
               </div>
             </section>
 

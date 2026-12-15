@@ -47,7 +47,17 @@ interface CompraFormProps {
     subdirector_carnet?: string;
     correo?: string;
   }[];
-  vehiculos: { id: number; placa: string; marca: string; modelo: string; carroceria?: string; seccional_id?: number }[];
+  vehiculos: {
+    id: number;
+    placa: string;
+    marca: string;
+    modelo: string;
+    carroceria?: string;
+    anio?: number;
+    estado?: string;
+    seccional_id?: number;
+    seccional_nombre?: string;
+  }[];
   isAdmin: boolean;
   canSelectAnySeccional?: boolean;
   userSeccionalNombre: string | null;
@@ -72,6 +82,7 @@ interface CompraFormProps {
     vehiculo_id?: number | null;
     vehiculo_placa?: string | null;
     vehiculo_descripcion?: string | null;
+    equipo_nombre?: string | null;
     descripcion: string;
     monto_estimado?: number | null;
     proveedor_sugerido?: string | null;
@@ -184,6 +195,7 @@ export default function CompraForm({
   const [tipoSolicitud, setTipoSolicitud] = useState(() => activeTipos[0]?.nombre || DEFAULT_TIPOS_SOLICITUD_MANTENIMIENTO[0].nombre);
   const [esParaVehiculo, setEsParaVehiculo] = useState<boolean>(() => Boolean(activeTipos[0]?.requiere_vehiculo ?? true));
   const [vehiculoId, setVehiculoId] = useState<string>('');
+  const [otroEquipoNombre, setOtroEquipoNombre] = useState<string>('');
   const [descripcion, setDescripcion] = useState('');
   const [montoEstimado, setMontoEstimado] = useState('');
   const [proveedorSugerido, setProveedorSugerido] = useState('');
@@ -206,8 +218,40 @@ export default function CompraForm({
 
   const vehiculosDeSeccional = useMemo(() => {
     if (!selectedSec) return [];
-    return vehiculos.filter((v) => v.seccional_id === selectedSec.id);
+    const targetSecId = Number(selectedSec.id);
+    const targetSecName = (selectedSec.nombre || '').trim().toLowerCase();
+    return vehiculos.filter((v) => {
+      if (v.seccional_id !== undefined && v.seccional_id !== null && !Number.isNaN(Number(v.seccional_id))) {
+        return Number(v.seccional_id) === targetSecId;
+      }
+      if (v.seccional_nombre && targetSecName) {
+        return v.seccional_nombre.trim().toLowerCase() === targetSecName;
+      }
+      return false;
+    });
   }, [vehiculos, selectedSec]);
+
+  const selectedVehiculoObj = useMemo(() => {
+    if (!vehiculoId || vehiculoId === '__OTRO__') return null;
+    return vehiculosDeSeccional.find((v) => String(v.id) === String(vehiculoId)) || null;
+  }, [vehiculosDeSeccional, vehiculoId]);
+
+  const selectedTipoObj = useMemo(
+    () => activeTipos.find((t) => t.nombre === tipoSolicitud) || null,
+    [activeTipos, tipoSolicitud]
+  );
+
+  const tipoRequiereEquipo = Boolean(selectedTipoObj?.requiere_vehiculo);
+
+  // Al cambiar de seccional, limpiar vehículo si no pertenece a la nueva seccional
+  useEffect(() => {
+    if (vehiculoId && vehiculoId !== '__OTRO__') {
+      const stillExists = vehiculosDeSeccional.some((v) => String(v.id) === String(vehiculoId));
+      if (!stillExists) {
+        setVehiculoId('');
+      }
+    }
+  }, [vehiculosDeSeccional, vehiculoId]);
 
   const handleTipoChange = (val: string) => {
     setTipoSolicitud(val);
@@ -227,7 +271,12 @@ export default function CompraForm({
   const handleInsertPrefix = (prefix: string) => {
     const clean = descripcion.trimStart();
     if (clean.startsWith(prefix)) return;
-    setDescripcion(`${prefix}${clean}`);
+    const eqSuffix = selectedVehiculoObj?.placa
+      ? `${selectedVehiculoObj.placa}: `
+      : vehiculoId === '__OTRO__' && otroEquipoNombre.trim()
+        ? `${otroEquipoNombre.trim()}: `
+        : '';
+    setDescripcion(`${prefix}${eqSuffix}${clean}`);
   };
 
   const handleFilesSelected = (files: FileList | File[]) => {
@@ -308,8 +357,30 @@ export default function CompraForm({
       return;
     }
 
-    const vehiculoSeleccionado = pedirVehiculo ? vehiculos.find((v) => String(v.id) === vehiculoId) : undefined;
-    const aplicaVehiculo = pedirVehiculo && esParaVehiculo;
+    const vehiculoSeleccionado =
+      pedirVehiculo && vehiculoId && vehiculoId !== '__OTRO__'
+        ? vehiculosDeSeccional.find((v) => String(v.id) === String(vehiculoId))
+        : undefined;
+    const esOtroEquipo = pedirVehiculo && vehiculoId === '__OTRO__';
+    const cleanOtroEquipo = otroEquipoNombre.trim();
+
+    if (pedirVehiculo && tipoRequiereEquipo) {
+      if (vehiculosDeSeccional.length > 0 && !vehiculoSeleccionado && !esOtroEquipo) {
+        setFormError('Seleccione a qué equipo o vehículo de la seccional corresponde esta solicitud.');
+        return;
+      }
+      if (esOtroEquipo && !cleanOtroEquipo) {
+        setFormError('Especifique el nombre o código del equipo al que aplica la solicitud.');
+        return;
+      }
+    }
+
+    const aplicaVehiculo = Boolean(vehiculoSeleccionado || (esOtroEquipo && cleanOtroEquipo) || (pedirVehiculo && esParaVehiculo && Boolean(vehiculoSeleccionado)));
+    const equipoNombreFinal = vehiculoSeleccionado
+      ? `${vehiculoSeleccionado.placa} — ${vehiculoSeleccionado.marca} ${vehiculoSeleccionado.modelo} (${vehiculoSeleccionado.carroceria || 'Unidad'})`
+      : esOtroEquipo && cleanOtroEquipo
+        ? cleanOtroEquipo
+        : null;
 
     const directorConCarnet = formatDirectorSeccional(selectedSec, '');
     const subdirectorConCarnet = formatSubdirectorSeccional(selectedSec);
@@ -325,12 +396,14 @@ export default function CompraForm({
       cargo: pedirCargo ? (cargoSolicitante.trim() || 'Motorista') : 'Solicitante',
       tipo_solicitud: tipoSolicitud,
       es_para_vehiculo: aplicaVehiculo,
-      vehiculo_id: aplicaVehiculo && vehiculoSeleccionado ? vehiculoSeleccionado.id : null,
-      vehiculo_placa: aplicaVehiculo && vehiculoSeleccionado ? vehiculoSeleccionado.placa : null,
-      vehiculo_descripcion:
-        aplicaVehiculo && vehiculoSeleccionado
-          ? `${vehiculoSeleccionado.marca} ${vehiculoSeleccionado.modelo} (${vehiculoSeleccionado.carroceria || 'Unidad'})`
+      vehiculo_id: vehiculoSeleccionado ? vehiculoSeleccionado.id : null,
+      vehiculo_placa: vehiculoSeleccionado ? vehiculoSeleccionado.placa : null,
+      vehiculo_descripcion: vehiculoSeleccionado
+        ? `${vehiculoSeleccionado.marca} ${vehiculoSeleccionado.modelo}${vehiculoSeleccionado.anio ? ` ${vehiculoSeleccionado.anio}` : ''} (${vehiculoSeleccionado.carroceria || 'Unidad'})`
+        : esOtroEquipo && cleanOtroEquipo
+          ? cleanOtroEquipo
           : null,
+      equipo_nombre: equipoNombreFinal,
       descripcion: descripcion.trim(),
       monto_estimado: pedirCosto && montoEstimado ? parseFloat(montoEstimado) : null,
       proveedor_sugerido: pedirProveedor ? (proveedorSugerido.trim() || null) : null,
@@ -553,63 +626,87 @@ export default function CompraForm({
                 </select>
               </div>
 
-              {/* Switch iOS: Aplica a ambulancia o vehículo */}
+              {/* ¿A qué equipo / vehículo es? (Vehículos asignados a la seccional en módulo Vehículos) */}
               {pedirVehiculo && (
-                <div className="px-4 py-3.5 space-y-3">
-                  <div className="flex items-center justify-between gap-4">
-                    <div className="flex items-center gap-2.5">
-                      <div className="w-8 h-8 rounded-xl bg-emerald-500/12 text-emerald-600 flex items-center justify-center shrink-0">
-                        <Truck className="w-4 h-4" />
-                      </div>
-                      <div>
-                        <p className="text-xs font-semibold text-slate-900">
-                          ¿Aplica a una ambulancia o vehículo de la seccional?
-                        </p>
-                        <p className="text-[11px] text-slate-500">
-                          Vincula la placa y unidad de flota correspondiente.
-                        </p>
-                      </div>
-                    </div>
+                <div className="px-4 py-3.5 space-y-2.5">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-4">
+                    <label className="text-xs font-semibold text-slate-800 flex items-center gap-2 sm:w-52 shrink-0">
+                      <Truck className="w-4 h-4 text-emerald-600 shrink-0" />
+                      <span>
+                        ¿A qué equipo es? {tipoRequiereEquipo && <span className="text-rose-500">*</span>}
+                      </span>
+                    </label>
+                    <div className="flex-1 space-y-2">
+                      <select
+                        value={vehiculoId}
+                        onChange={(e) => {
+                          const next = e.target.value;
+                          setVehiculoId(next);
+                          setEsParaVehiculo(Boolean(next));
+                          if (next !== '__OTRO__') setOtroEquipoNombre('');
+                        }}
+                        required={tipoRequiereEquipo && vehiculosDeSeccional.length > 0}
+                        className="w-full px-3 py-2 bg-slate-50 hover:bg-slate-100/70 focus:bg-white border border-slate-200 rounded-xl text-sm font-medium text-slate-900 focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 outline-none transition cursor-pointer"
+                      >
+                        <option value="">
+                          {vehiculosDeSeccional.length > 0
+                            ? tipoRequiereEquipo
+                              ? `Seleccione el equipo / vehículo de ${selectedSec?.nombre || 'la seccional'}...`
+                              : `Sin vehículo específico (opcional · ${vehiculosDeSeccional.length} registrados)`
+                            : `Sin vehículos asignados a ${selectedSec?.nombre || 'esta seccional'}`}
+                        </option>
+                        {vehiculosDeSeccional.map((veh) => (
+                          <option key={veh.id} value={String(veh.id)}>
+                            {veh.placa} — {veh.marca} {veh.modelo}
+                            {veh.anio ? ` (${veh.anio})` : ''} · {veh.carroceria || 'Unidad'}
+                            {veh.estado ? ` [${veh.estado}]` : ''}
+                          </option>
+                        ))}
+                        <option value="__OTRO__">Otro equipo de la seccional (especificar nombre / código)</option>
+                      </select>
 
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={esParaVehiculo}
-                      onClick={() => setEsParaVehiculo((prev) => !prev)}
-                      className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out ${
-                        esParaVehiculo ? 'bg-emerald-500' : 'bg-slate-300'
-                      }`}
-                    >
-                      <span
-                        className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-sm ring-0 transition duration-200 ease-in-out ${
-                          esParaVehiculo ? 'translate-x-5' : 'translate-x-0'
-                        }`}
-                      />
-                    </button>
-                  </div>
+                      {vehiculoId === '__OTRO__' && (
+                        <input
+                          type="text"
+                          value={otroEquipoNombre}
+                          onChange={(e) => setOtroEquipoNombre(e.target.value)}
+                          required={tipoRequiereEquipo}
+                          placeholder="Ej. Planta eléctrica EQ-04, Compresor de rescate, Equipo hidráulico..."
+                          className="w-full px-3 py-2 bg-white border border-emerald-300 rounded-xl text-xs font-medium text-slate-900 focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 outline-none"
+                        />
+                      )}
 
-                  {esParaVehiculo && (
-                    <div className="pt-1">
+                      {selectedVehiculoObj && (
+                        <div className="px-3 py-2 rounded-xl bg-emerald-50/70 border border-emerald-200/80 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                          <div className="flex items-center gap-2 text-emerald-950 font-semibold">
+                            <span className="font-mono font-bold px-2 py-0.5 rounded-md bg-white border border-emerald-200 text-emerald-800">
+                              {selectedVehiculoObj.placa}
+                            </span>
+                            <span>
+                              {selectedVehiculoObj.marca} {selectedVehiculoObj.modelo}
+                              {selectedVehiculoObj.carroceria ? ` · ${selectedVehiculoObj.carroceria}` : ''}
+                            </span>
+                          </div>
+                          {selectedVehiculoObj.estado && (
+                            <span className="text-[10px] font-bold uppercase tracking-wide px-2 py-0.5 rounded-md bg-white/90 text-emerald-800 border border-emerald-200">
+                              {selectedVehiculoObj.estado}
+                            </span>
+                          )}
+                        </div>
+                      )}
+
                       {vehiculosDeSeccional.length === 0 ? (
-                        <div className="px-3 py-2.5 bg-amber-50/70 border border-amber-200/70 rounded-xl text-xs text-amber-800">
-                          No hay vehículos registrados en flota para {selectedSec?.nombre || 'esta seccional'}. Indica la placa o número de equipo en la descripción.
+                        <div className="px-3 py-2 bg-amber-50/70 border border-amber-200/70 rounded-xl text-[11px] text-amber-800">
+                          No hay vehículos asignados a <strong>{selectedSec?.nombre || 'esta seccional'}</strong> en el módulo <strong>Vehículos</strong>. Puedes elegir «Otro equipo de la seccional» o indicarlo en la descripción.
                         </div>
                       ) : (
-                        <select
-                          value={vehiculoId}
-                          onChange={(e) => setVehiculoId(e.target.value)}
-                          className="w-full px-3 py-2 bg-slate-50 focus:bg-white border border-slate-200 rounded-xl text-xs font-medium text-slate-900 focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 outline-none"
-                        >
-                          <option value="">Selecciona la unidad vehicular (opcional)...</option>
-                          {vehiculosDeSeccional.map((veh) => (
-                            <option key={veh.id} value={String(veh.id)}>
-                              Placa {veh.placa} — {veh.marca} {veh.modelo} ({veh.carroceria || 'Vehículo'})
-                            </option>
-                          ))}
-                        </select>
+                        <p className="text-[11px] text-slate-500">
+                          Mostrando los <strong>{vehiculosDeSeccional.length}</strong> vehículo(s) asignados a{' '}
+                          <strong>{selectedSec?.nombre || 'tu seccional'}</strong> registrados previamente en el módulo Vehículos.
+                        </p>
                       )}
                     </div>
-                  )}
+                  </div>
                 </div>
               )}
 

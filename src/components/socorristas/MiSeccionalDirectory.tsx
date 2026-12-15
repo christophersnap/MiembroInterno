@@ -31,6 +31,7 @@ import {
 } from '../../lib/perfilSocialConfig';
 import VerificationBadgesList, { BadgeGlyph } from './VerificationBadgesList';
 import SocialPeerProfileView from './SocialPeerProfileView';
+import { parseEspecialidades } from '../../utils/cargosCatalog';
 
 export interface SeccionalPeerItem {
   id: number;
@@ -46,6 +47,8 @@ export interface SeccionalPeerItem {
   cargo_administrativo?: string | null;
   segundo_cargo_administrativo?: string | null;
   cargo_jdn?: string | null;
+  especialidades?: string[] | null;
+  cargos_secundarios?: string[] | null;
   estado?: string | null;
   fecha_ingreso?: string | null;
   antiguedad_orden?: number | null;
@@ -194,7 +197,7 @@ export default function MiSeccionalDirectory({
         supabase
           .from('socorristas')
           .select(
-            'id, primer_nombre, segundo_nombre, primer_apellido, segundo_apellido, foto_url, carnet, seccional_id, cargo_institucional, cargo_administrativo, segundo_cargo_administrativo, estado, fecha_ingreso, telefono, tipo_sangre, motorista_autorizado, seccionales(nombre)'
+            'id, primer_nombre, segundo_nombre, primer_apellido, segundo_apellido, foto_url, carnet, seccional_id, cargo_institucional, cargo_administrativo, segundo_cargo_administrativo, cargo_jdn, especialidades, cargos_secundarios, estado, fecha_ingreso, telefono, tipo_sangre, motorista_autorizado, seccionales!socorristas_seccional_id_fkey(nombre)'
           )
           .eq('seccional_id', mySecId)
           .ilike('estado', 'activo')
@@ -239,6 +242,10 @@ export default function MiSeccionalDirectory({
             segundo_cargo_administrativo: vis.cargo_administrativo
               ? r.segundo_cargo_administrativo
               : null,
+            cargo_jdn: vis.cargo_administrativo ? r.cargo_jdn : null,
+            especialidades: vis.especialidades
+              ? parseEspecialidades(r.especialidades, r.cargos_secundarios)
+              : [],
             estado: vis.estado ? r.estado : null,
             fecha_ingreso: vis.fecha_ingreso ? r.fecha_ingreso : null,
             antiguedad_orden: antiguedadRank.get(Number(r.id)) ?? 999999,
@@ -313,12 +320,16 @@ export default function MiSeccionalDirectory({
         .filter(Boolean)
         .join(' ')
         .toLowerCase();
+      const espText = parseEspecialidades(p.especialidades, p.cargos_secundarios)
+        .join(' ')
+        .toLowerCase();
       return (
         fullName.includes(q) ||
         String(p.carnet || '').toLowerCase().includes(q) ||
         String(p.seccional_nombre || '').toLowerCase().includes(q) ||
         String(p.cargo_institucional || '').toLowerCase().includes(q) ||
-        String(p.cargo_administrativo || '').toLowerCase().includes(q)
+        String(p.cargo_administrativo || '').toLowerCase().includes(q) ||
+        espText.includes(q)
       );
     });
   }, [activeSourceList, scopeTab, badgeFilter, searchTerm, cargoFilter]);
@@ -602,8 +613,8 @@ export default function MiSeccionalDirectory({
             onChange={(e) => setSearchTerm(e.target.value)}
             placeholder={
               scopeTab === 'referentes'
-                ? 'Buscar referente por nombre, carnet, cargo o seccional...'
-                : `Buscar por nombre, carnet o cargo en ${seccionalNombre}...`
+                ? 'Buscar referente por nombre, carnet, cargo, especialidad o seccional...'
+                : `Buscar por nombre, carnet, cargo o especialidad en ${seccionalNombre}...`
             }
             className="w-full text-sm bg-transparent outline-none text-slate-900 placeholder:text-slate-400"
           />
@@ -811,6 +822,29 @@ export default function MiSeccionalDirectory({
                         {cargoAdmin}
                       </p>
                     )}
+
+                    {(() => {
+                      if (!effVis.especialidades) return null;
+                      const peerEsp = parseEspecialidades(peer.especialidades, peer.cargos_secundarios);
+                      if (peerEsp.length === 0) return null;
+                      return (
+                        <div className="mt-1.5 flex flex-wrap gap-1">
+                          {peerEsp.slice(0, 3).map((esp) => (
+                            <span
+                              key={esp}
+                              className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200/80"
+                            >
+                              {esp}
+                            </span>
+                          ))}
+                          {peerEsp.length > 3 && (
+                            <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 text-slate-600">
+                              +{peerEsp.length - 3}
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </div>
                 </div>
 
@@ -939,6 +973,28 @@ export default function MiSeccionalDirectory({
                       .filter(Boolean)
                       .join(' · ') || seccionalNombre}
                   </p>
+                  {(() => {
+                    if (!effVis.especialidades) return null;
+                    const peerEsp = parseEspecialidades(peer.especialidades, peer.cargos_secundarios);
+                    if (peerEsp.length === 0) return null;
+                    return (
+                      <div className="mt-1 flex flex-wrap gap-1">
+                        {peerEsp.slice(0, 4).map((esp) => (
+                          <span
+                            key={esp}
+                            className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200/80"
+                          >
+                            {esp}
+                          </span>
+                        ))}
+                        {peerEsp.length > 4 && (
+                          <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 text-slate-600">
+                            +{peerEsp.length - 4}
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 <div className="hidden sm:flex items-center gap-3 text-xs text-slate-500 shrink-0">

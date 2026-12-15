@@ -713,6 +713,7 @@ export default function NewSocorrista() {
         contacto_emergencia_telefono: cleanEmergenciaTel1,
         contacto_emergencia_telefono_2: cleanEmergenciaTel2,
         cargos_secundarios: cargosSecundarios,
+        especialidades: cargosSecundarios,
         licencia_vehiculo_numero: tiene_licencia_vehiculo ? restFormData.licencia_vehiculo_numero : null,
         licencia_vehiculo_clase: tiene_licencia_vehiculo ? restFormData.licencia_vehiculo_clase : null,
         licencia_vehiculo_vencimiento: tiene_licencia_vehiculo && restFormData.licencia_vehiculo_vencimiento ? restFormData.licencia_vehiculo_vencimiento : null,
@@ -737,7 +738,8 @@ export default function NewSocorrista() {
           error.code === 'PGRST204' ||
           error.message?.includes('segundo_cargo_administrativo') ||
           error.message?.includes('contacto_emergencia') ||
-          error.message?.includes('cargos_secundarios')
+          error.message?.includes('cargos_secundarios') ||
+          error.message?.includes('especialidades')
         ) {
           const {
             segundo_cargo_administrativo,
@@ -746,6 +748,7 @@ export default function NewSocorrista() {
             contacto_emergencia_nombre_2,
             contacto_emergencia_telefono_2,
             cargos_secundarios: _ignoredSec,
+            especialidades: _ignoredEsp,
             ...fallbackData
           } = insertData;
           const { data: retryData, error: retryError } = await supabase

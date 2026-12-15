@@ -597,8 +597,8 @@ export default function CompraTemplateConfig({
                       showKey: 'pdfMostrarProveedor' as const,
                     },
                     {
-                      label: 'Vehículo / Ambulancia',
-                      desc: 'Selección de unidad vehicular y número de placa asociada',
+                      label: 'Equipo / Vehículo de la Seccional',
+                      desc: 'Pregunta "¿A qué equipo es?" mostrando los vehículos asignados a la seccional en Vehículos',
                       reqKey: 'solicitarVehiculo' as const,
                       showKey: 'pdfMostrarVehiculo' as const,
                     },

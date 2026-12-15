@@ -76,6 +76,7 @@ export interface SolicitudCompra {
   vehiculo_id?: number;
   vehiculo_placa?: string;
   vehiculo_descripcion?: string;
+  equipo_nombre?: string | null;
   descripcion: string;
   monto_estimado?: number;
   proveedor_sugerido?: string;
@@ -105,6 +106,8 @@ export interface VehiculoSimple {
   marca: string;
   modelo: string;
   carroceria: string;
+  anio?: number;
+  estado?: string;
   seccional_id?: number;
   seccional_nombre?: string;
   millaje_actual?: number;
@@ -362,17 +365,34 @@ export default function SolicitudesCompra() {
       ];
       setSeccionales(loadedSeccs);
 
-      // 2. Cargar Vehículos
-      const { data: vehData, error: vehErr } = await supabase
+      // 2. Cargar Vehículos asignados a seccionales (desde módulo Vehículos)
+      let vehData: any[] | null = null;
+      let vehErr: any = null;
+      const vehRes = await supabase
         .from('vehiculos')
-        .select('id, placa, marca, modelo, carroceria, seccional_id, millaje_actual, unidad_distancia');
+        .select('id, placa, marca, modelo, carroceria, anio, estado, seccional_id, millaje_actual, unidad_distancia')
+        .order('placa', { ascending: true });
+      vehData = vehRes.data;
+      vehErr = vehRes.error;
+
+      if (vehErr) {
+        const fallbackVeh = await supabase
+          .from('vehiculos')
+          .select('id, placa, marca, modelo, carroceria, seccional_id, millaje_actual, unidad_distancia');
+        vehData = fallbackVeh.data;
+        vehErr = fallbackVeh.error;
+      }
 
       let loadedVehs: VehiculoSimple[] = [];
       if (!vehErr && vehData) {
-        loadedVehs = vehData.map((v: any) => ({
-          ...v,
-          seccional_nombre: loadedSeccs.find(s => s.id === v.seccional_id)?.nombre || 'Sin seccional'
-        }));
+        loadedVehs = vehData.map((v: any) => {
+          const normalizedSecId = v.seccional_id !== null && v.seccional_id !== undefined ? Number(v.seccional_id) : undefined;
+          return {
+            ...v,
+            seccional_id: normalizedSecId,
+            seccional_nombre: loadedSeccs.find(s => Number(s.id) === normalizedSecId)?.nombre || 'Sin seccional'
+          };
+        });
       } else {
         // Fallback local desde storage si la tabla aún no se ha ejecutado
         const localV = sessionStorage.getItem('cruz_verde_demo_vehiculos');
@@ -382,10 +402,10 @@ export default function SolicitudesCompra() {
           } catch (e) {}
         } else {
           loadedVehs = [
-            { id: 1, placa: 'CVS-014', marca: 'Toyota', modelo: 'Land Cruiser HZJ78', carroceria: 'Ambulancia', seccional_id: loadedSeccs[0]?.id, millaje_actual: 34500, unidad_distancia: 'km' },
-            { id: 2, placa: 'CVS-022', marca: 'Nissan', modelo: 'Urvan NV350', carroceria: 'Ambulancia', seccional_id: loadedSeccs[1]?.id, millaje_actual: 58200, unidad_distancia: 'km' },
-            { id: 3, placa: 'P-445-912', marca: 'Toyota', modelo: 'Hilux 4x4', carroceria: 'Pick Up', seccional_id: loadedSeccs[0]?.id, millaje_actual: 91400, unidad_distancia: 'km' },
-            { id: 4, placa: 'M-112-908', marca: 'Yamaha', modelo: 'XTZ 125', carroceria: 'Motocicleta', seccional_id: loadedSeccs[2]?.id, millaje_actual: 12400, unidad_distancia: 'km' }
+            { id: 1, placa: 'CVS-014', marca: 'Toyota', modelo: 'Land Cruiser HZJ78', carroceria: 'Ambulancia', estado: 'Disponible', seccional_id: loadedSeccs[0]?.id, millaje_actual: 34500, unidad_distancia: 'km' },
+            { id: 2, placa: 'CVS-022', marca: 'Nissan', modelo: 'Urvan NV350', carroceria: 'Ambulancia', estado: 'Disponible', seccional_id: loadedSeccs[1]?.id, millaje_actual: 58200, unidad_distancia: 'km' },
+            { id: 3, placa: 'P-445-912', marca: 'Toyota', modelo: 'Hilux 4x4', carroceria: 'Pick Up', estado: 'Disponible', seccional_id: loadedSeccs[0]?.id, millaje_actual: 91400, unidad_distancia: 'km' },
+            { id: 4, placa: 'M-112-908', marca: 'Yamaha', modelo: 'XTZ 125', carroceria: 'Motocicleta', estado: 'Disponible', seccional_id: loadedSeccs[2]?.id, millaje_actual: 12400, unidad_distancia: 'km' }
           ];
         }
       }
@@ -960,6 +980,7 @@ NOTIFY pgrst, 'reload schema';`;
     vehiculo_id?: number | null;
     vehiculo_placa?: string | null;
     vehiculo_descripcion?: string | null;
+    equipo_nombre?: string | null;
     descripcion: string;
     monto_estimado?: number | null;
     proveedor_sugerido?: string | null;
@@ -1029,6 +1050,7 @@ NOTIFY pgrst, 'reload schema';`;
         vehiculo_id: payloadData.vehiculo_id || null,
         vehiculo_placa: payloadData.vehiculo_placa || null,
         vehiculo_descripcion: payloadData.vehiculo_descripcion || null,
+        equipo_nombre: payloadData.equipo_nombre || null,
         descripcion: payloadData.descripcion.trim(),
         monto_estimado: payloadData.monto_estimado || null,
         proveedor_sugerido: payloadData.proveedor_sugerido?.trim() || null,
@@ -1062,11 +1084,11 @@ NOTIFY pgrst, 'reload schema';`;
           .from('solicitudes_compra')
           .insert([payload]);
 
-        // Si columnas opcionales aún no existen en Supabase (antes de M63/M70), reintentar sin columnas opcionales
+        // Si columnas opcionales aún no existen en Supabase (antes de M63/M70/M73), reintentar sin columnas opcionales
         if (
           insErr &&
           (insErr.message?.includes('cotizaciones_archivos') ||
-            /director_nombre|director_carnet|subdirector_nombre|subdirector_carnet|column .* does not exist|schema cache/i.test(insErr.message || '') ||
+            /equipo_nombre|director_nombre|director_carnet|subdirector_nombre|subdirector_carnet|column .* does not exist|schema cache/i.test(insErr.message || '') ||
             isMissingAuditColumnError(insErr))
         ) {
           console.warn('Columnas opcionales no detectadas en Supabase, guardando campos principales...');
@@ -1077,6 +1099,7 @@ NOTIFY pgrst, 'reload schema';`;
             director_carnet: _dc,
             subdirector_nombre: _sn,
             subdirector_carnet: _sc,
+            equipo_nombre: _eq,
             ...payloadBase
           } = payload;
           const retry = await supabase.from('solicitudes_compra').insert([payloadBase]);
@@ -2106,19 +2129,24 @@ NOTIFY pgrst, 'reload schema';`;
                             </div>
                           </td>
 
-                          {/* Tipo y Vehículo */}
+                          {/* Tipo y Equipo / Vehículo */}
                           <td className="px-4 py-3.5">
                             <span className={`text-xs block ${rowUnread ? 'font-bold text-slate-950' : 'font-medium text-gray-800'}`}>
                               {sol.tipo_solicitud}
                             </span>
                             {visibleFields.vehiculo && (
                               sol.vehiculo_placa ? (
-                                <div className="inline-flex items-center space-x-1 text-2xs font-mono font-bold text-blue-800 bg-blue-50 px-2 py-0.5 rounded mt-1 border border-blue-200">
+                                <div className="inline-flex items-center space-x-1 text-2xs font-mono font-bold text-blue-800 bg-blue-50 px-2 py-0.5 rounded mt-1 border border-blue-200" title={sol.vehiculo_descripcion || sol.vehiculo_placa}>
                                   <Truck className="w-3 h-3 text-blue-600 mr-1" />
                                   <span>{sol.vehiculo_placa}</span>
                                 </div>
+                              ) : (sol.equipo_nombre || sol.vehiculo_descripcion) ? (
+                                <div className="inline-flex items-center space-x-1 text-2xs font-semibold text-emerald-800 bg-emerald-50 px-2 py-0.5 rounded mt-1 border border-emerald-200">
+                                  <Truck className="w-3 h-3 text-emerald-600 mr-1" />
+                                  <span>{sol.equipo_nombre || sol.vehiculo_descripcion}</span>
+                                </div>
                               ) : (
-                                <span className="text-2xs text-gray-400">Sin vehículo vinculado</span>
+                                <span className="text-2xs text-gray-400">Sin equipo vinculado</span>
                               )
                             )}
                           </td>

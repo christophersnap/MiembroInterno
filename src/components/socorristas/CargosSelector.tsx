@@ -4,6 +4,7 @@ import {
   CargoAssignmentRulesMap,
   DEFAULT_CARGOS_ADMINISTRATIVOS,
   DEFAULT_CARGOS_INSTITUCIONALES,
+  DEFAULT_ESPECIALIDADES,
   canUserAssignCargo,
   getCachedCargosCatalog,
   getCargoAssignScope,
@@ -47,6 +48,9 @@ export default function CargosSelector({
   const [institucionales, setInstitucionales] = useState<string[]>(
     initial.institucionales || DEFAULT_CARGOS_INSTITUCIONALES
   );
+  const [especialidadesCatalog, setEspecialidadesCatalog] = useState<string[]>(
+    initial.especialidades || DEFAULT_ESPECIALIDADES
+  );
   const [administrativos, setAdministrativos] = useState<string[]>(
     initial.administrativos || DEFAULT_CARGOS_ADMINISTRATIVOS
   );
@@ -60,6 +64,7 @@ export default function CargosSelector({
       loadCargosCatalog().then((res) => {
         if (!active) return;
         setInstitucionales(res.institucionales);
+        setEspecialidadesCatalog(res.especialidades || DEFAULT_ESPECIALIDADES);
         setAdministrativos(res.administrativos);
         setAsignacionReglas(res.asignacionReglas || {});
       });
@@ -95,10 +100,8 @@ export default function CargosSelector({
     return list;
   })();
 
-  const availableSecondaryOptions = institucionales.filter(
-    (c) =>
-      c.toLowerCase() !== (cargoPrincipal || '').trim().toLowerCase() &&
-      !cargosSecundarios.some((s) => s.toLowerCase() === c.toLowerCase())
+  const availableSecondaryOptions = especialidadesCatalog.filter(
+    (c) => !cargosSecundarios.some((s) => s.toLowerCase() === c.toLowerCase())
   );
 
   const hasAnyRestrictedInst = institucionales.some((c) => !isCargoAllowed(c));
@@ -130,7 +133,6 @@ export default function CargosSelector({
     const clean = cargo.trim();
     if (!clean) return;
     if (!isCargoAllowed(clean)) return;
-    if (clean.toLowerCase() === (cargoPrincipal || '').trim().toLowerCase()) return;
     if (cargosSecundarios.some((s) => s.toLowerCase() === clean.toLowerCase())) return;
     onChangeSecundarios([...cargosSecundarios, clean]);
   };
@@ -273,16 +275,28 @@ export default function CargosSelector({
 
       {/* Mini preview of how it displays on Carnet */}
       {(cargoPrincipal || cargosSecundarios.length > 0) && (
-        <div className="p-2.5 rounded-xl bg-slate-900 text-white text-center max-w-sm shadow-2xs">
-          <div className="text-[10px] uppercase tracking-wider text-slate-400 mb-1">
-            Vista previa jerarquía en carnet
+        <div className="p-3 rounded-xl bg-emerald-950 text-white text-center max-w-md shadow-2xs space-y-2">
+          <div className="text-[10px] uppercase tracking-wider text-emerald-300/80">
+            Vista previa en Carnet Oficial (hasta 4 especialidades)
           </div>
-          <div className="text-sm font-extrabold tracking-wide leading-tight">
-            {(cargoPrincipal || 'CARGO PRINCIPAL').toUpperCase()}
+          <div className="text-xs font-bold text-white/90">
+            {cargoPrincipal || 'Cargo Institucional'}
           </div>
           {cargosSecundarios.length > 0 && (
-            <div className="text-[11px] font-semibold text-emerald-300 mt-0.5 tracking-wide">
-              {cargosSecundarios.map((s) => s.toUpperCase()).join(' | ')}
+            <div className="flex flex-wrap items-center justify-center gap-1.5 pt-0.5">
+              {cargosSecundarios.slice(0, 4).map((s, i) => (
+                <span
+                  key={`${s}-${i}`}
+                  className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-700 text-white border border-emerald-500/60"
+                >
+                  {s}
+                </span>
+              ))}
+              {cargosSecundarios.length > 4 && (
+                <span className="text-[10px] text-emerald-200/80">
+                  +{cargosSecundarios.length - 4} en expediente
+                </span>
+              )}
             </div>
           )}
         </div>
@@ -377,10 +391,10 @@ export default function CargosSelector({
 
         <div className="sm:col-span-6">
           <label className="block text-sm font-medium text-gray-700">
-            Cargos Secundarios / Especialidades en Carnet
+            Especialidades Operativas / Técnicas
           </label>
           <p className="text-xs text-gray-500 mb-2">
-            Agrega y ordena especialidades (ej. APAA, Rescatista Vertical). Se mostrarán en formato pequeño debajo del Cargo Principal en el carnet.
+            Agrega y ordena las especialidades del elemento (ej. APAA, Vertical, Vehicular, BREC, Acuático). Las primeras 4 aparecerán como insignias debajo del nombre en el Carnet Oficial.
           </p>
           {renderSecondarySection()}
         </div>
@@ -393,10 +407,10 @@ export default function CargosSelector({
       <div className="sm:grid sm:grid-cols-3 sm:gap-4 sm:items-start sm:border-t sm:border-gray-200 sm:pt-5">
         <div>
           <label className="block text-sm font-medium text-gray-700 sm:mt-px sm:pt-2">
-            Cargo Institucional Principal <span className="text-red-500">*</span>
+            Cargo Institucional / Grado Profesional <span className="text-red-500">*</span>
           </label>
           <p className="text-xs text-gray-500 mt-1">
-            Aparecerá en tamaño destacado (grande) en el carnet. Configurado en Ajustes.
+            Rol operativo o título profesional (ej. Rescatista, Socorrista, Téc. en Enfermería, Lic. en Enfermería, Médico).
           </p>
         </div>
         <div className="mt-1 sm:mt-0 sm:col-span-2">
@@ -434,10 +448,10 @@ export default function CargosSelector({
       <div className="sm:grid sm:grid-cols-3 sm:gap-4 sm:items-start sm:border-t sm:border-gray-200 sm:pt-5">
         <div>
           <label className="block text-sm font-medium text-gray-700 sm:mt-px sm:pt-2">
-            Cargos Secundarios / Especialidades
+            Especialidades Operativas / Técnicas
           </label>
           <p className="text-xs text-gray-500 mt-1">
-            Opcionales (ej. APAA, BREC). Se ordenan y aparecen en tamaño pequeño debajo del cargo principal en el carnet.
+            Opcionales (ej. APAA, Vertical, Vehicular, BREC, Acuático). Se ordenan y hasta 4 se muestran como insignias en el Carnet Oficial.
           </p>
         </div>
         <div className="mt-1 sm:mt-0 sm:col-span-2">{renderSecondarySection()}</div>

@@ -10,12 +10,48 @@ import { getApiUrl } from '../lib/api';
 import WatermarkImage from '../components/WatermarkImage';
 import SmartStorageImage from '../components/common/SmartStorageImage';
 import CarnetPhotoCaptureModal from '../components/common/CarnetPhotoCaptureModal';
-import { parseCargosSecundarios } from '../utils/cargosCatalog';
+import {
+  DEFAULT_ESPECIALIDADES,
+  getCachedCargosCatalog,
+  loadCargosCatalog,
+  parseCargosSecundarios,
+  parseEspecialidades,
+} from '../utils/cargosCatalog';
 import { optimizeImageForUpload, getExtensionFromFile } from '../utils/imageOptimizer';
 import { uploadCarnetPhotoWithFallback } from '../utils/solicitudesCarnet';
 import { loadImageSafelyAsDataUrl } from '../utils/carnetPhotoAnalyzer';
 import { formatFechaSV, getElSalvadorIsoTimestamp } from '../utils/dateUtils';
 import { formatNumeroEmisionLabel, registrarEmisionCarnet } from '../lib/carnetHistorial';
+
+type CargoSlotSource =
+  | 'auto'
+  | 'segundo_cargo_admin'
+  | 'cargo_admin'
+  | 'cargo_jdn'
+  | 'cargo_institucional'
+  | 'primera_especialidad'
+  | 'custom'
+  | 'none';
+
+type TextAlignOption = 'left' | 'center' | 'right';
+
+interface CarnetEspecialidadStyle {
+  variant: 'filled' | 'outline';
+  bgColor: string;
+  textColor: string;
+  borderColor: string;
+}
+
+interface CarnetEspecialidadItem {
+  label: string;
+  variant?: 'filled' | 'outline';
+  bgColor?: string;
+  textColor?: string;
+  borderColor?: string;
+}
+
+const DEFAULT_CARNET_LAYOUT_CONFIG_KEY = 'carnet_default_layout_config';
+const MAX_CARNET_ESPECIALIDADES = 4;
 
 export const VERIFICATION_FIELD_DEFINITIONS = [
   { id: 'foto', label: 'Fotografía Oficial' },
@@ -103,12 +139,63 @@ export default function GenerarCarnet() {
   const [showBgCargo, setShowBgCargo] = useState<boolean>(true);
   const [bgCargoWidth, setBgCargoWidth] = useState<number>(75);
   const [bgCargoHeight, setBgCargoHeight] = useState<number>(80);
-  const [showCargoSecundario, setShowCargoSecundario] = useState<boolean>(true);
+  const [showCargoSecundario, setShowCargoSecundario] = useState<boolean>(false);
   const [fontSizeCargoSecundario, setFontSizeCargoSecundario] = useState<number>(26);
   const [fontColorCargoSecundario, setFontColorCargoSecundario] = useState<string>('#E2E8F0');
   const [cargoSecundarioSeparator, setCargoSecundarioSeparator] = useState<string>(' | ');
   const [cargoSecundarioGap, setCargoSecundarioGap] = useState<number>(6);
-  
+
+  // Selector flexible de Cargo Superior (ej. DIRECTOR DE SECCIONAL) y Sub-cargo (ej. Rescatista)
+  const [cargoSuperiorSource, setCargoSuperiorSource] = useState<CargoSlotSource>('auto');
+  const [cargoSuperiorCustom, setCargoSuperiorCustom] = useState<string>('');
+  const [cargoSuperiorAlign, setCargoSuperiorAlign] = useState<TextAlignOption>('center');
+  const [cargoSuperiorUppercase, setCargoSuperiorUppercase] = useState<boolean>(true);
+
+  const [showSubCargo, setShowSubCargo] = useState<boolean>(true);
+  const [subCargoSource, setSubCargoSource] = useState<CargoSlotSource>('cargo_institucional');
+  const [subCargoCustom, setSubCargoCustom] = useState<string>('');
+  const [subCargoAlign, setSubCargoAlign] = useState<TextAlignOption>('center');
+  const [subCargoUppercase, setSubCargoUppercase] = useState<boolean>(false);
+  const [subCargoBold, setSubCargoBold] = useState<boolean>(false);
+  const [fontSizeSubCargo, setFontSizeSubCargo] = useState<number>(30);
+  const [fontColorSubCargo, setFontColorSubCargo] = useState<string>('#FFFFFF');
+  const [posSubCargoX, setPosSubCargoX] = useState<number>(50);
+  const [posSubCargoY, setPosSubCargoY] = useState<number>(20);
+
+  // Insignias de Especialidades debajo de la foto / nombre (hasta máximo 4, configurables y guardables)
+  const [especialidadesCatalog, setEspecialidadesCatalog] = useState<string[]>(
+    () => getCachedCargosCatalog().especialidades || DEFAULT_ESPECIALIDADES
+  );
+  const [showEspecialidades, setShowEspecialidades] = useState<boolean>(true);
+  const [selectedEspecialidades, setSelectedEspecialidades] = useState<CarnetEspecialidadItem[]>([]);
+  const [customEspInput, setCustomEspInput] = useState<string>('');
+  const [espDefaultVariant, setEspDefaultVariant] = useState<'filled' | 'outline'>('filled');
+  const [espBgColor, setEspBgColor] = useState<string>('#166534');
+  const [espTextColor, setEspTextColor] = useState<string>('#FFFFFF');
+  const [espBorderColor, setEspBorderColor] = useState<string>('#166534');
+  const [espOutlineTextColor, setEspOutlineTextColor] = useState<string>('#166534');
+  const [espStyleByName, setEspStyleByName] = useState<Record<string, CarnetEspecialidadStyle>>({});
+  const [posEspX, setPosEspX] = useState<number>(50);
+  const [posEspY, setPosEspY] = useState<number>(57);
+  const [fontSizeEsp, setFontSizeEsp] = useState<number>(22);
+  const [espPaddingX, setEspPaddingX] = useState<number>(18);
+  const [espPaddingY, setEspPaddingY] = useState<number>(7);
+  const [espGap, setEspGap] = useState<number>(10);
+  const [espBorderRadius, setEspBorderRadius] = useState<number>(999);
+  const [espBorderWidth, setEspBorderWidth] = useState<number>(2.5);
+  const [espUppercase, setEspUppercase] = useState<boolean>(false);
+
+  // Fecha de vencimiento opcional
+  const [showVencimiento, setShowVencimiento] = useState<boolean>(false);
+  const [vencimientoText, setVencimientoText] = useState<string>('31/12/2028');
+  const [fontSizeVencimiento, setFontSizeVencimiento] = useState<number>(26);
+  const [fontColorVencimiento, setFontColorVencimiento] = useState<string>('#166534');
+  const [posVencimientoX, setPosVencimientoX] = useState<number>(78);
+  const [posVencimientoY, setPosVencimientoY] = useState<number>(77);
+
+  const [savingDefaultConfig, setSavingDefaultConfig] = useState<boolean>(false);
+  const [showCargoAdminLegacy, setShowCargoAdminLegacy] = useState<boolean>(false);
+
   const [showBgCargoAdmin, setShowBgCargoAdmin] = useState<boolean>(true);
   const [bgCargoAdminWidth, setBgCargoAdminWidth] = useState<number>(55);
   const [bgCargoAdminHeight, setBgCargoAdminHeight] = useState<number>(50);
@@ -236,26 +323,53 @@ export default function GenerarCarnet() {
         return;
       }
 
-      const { data, error } = await supabase
+      let data: any[] | null = null;
+      const primarySocRes = await supabase
         .from('socorristas')
-        .select('*, seccionales(nombre)')
+        .select('*, seccionales!socorristas_seccional_id_fkey(nombre)')
         .in('id', acceptedSocorristaIds);
 
-      if (error) throw error;
+      if (primarySocRes.error) {
+        const fallbackSocRes = await supabase
+          .from('socorristas')
+          .select('*')
+          .in('id', acceptedSocorristaIds);
+        if (fallbackSocRes.error) throw fallbackSocRes.error;
+        const { data: secList } = await supabase.from('seccionales').select('id, nombre');
+        const secMap: Record<number, string> = {};
+        (secList || []).forEach((sec: any) => {
+          secMap[Number(sec.id)] = sec.nombre;
+        });
+        data = (fallbackSocRes.data || []).map((row: any) => ({
+          ...row,
+          seccionales: row.seccional_id ? { nombre: secMap[Number(row.seccional_id)] || 'N/A' } : null,
+        }));
+      } else {
+        data = primarySocRes.data || [];
+      }
 
-      // Consultar cargos secundarios de respaldo en configuracion solo para los aceptados
+      // Consultar especialidades / cargos secundarios de respaldo en configuracion solo para los aceptados
       const cargosBackupMap: Record<number, string[]> = {};
       try {
+        const backupKeys = acceptedSocorristaIds.flatMap((id) => [
+          `socorrista_especialidades_${id}`,
+          `socorrista_cargos_${id}`,
+        ]);
         const { data: cargosBackupRows } = await supabase
           .from('configuracion')
           .select('clave, valor')
-          .in('clave', acceptedSocorristaIds.map((id) => `socorrista_cargos_${id}`));
+          .in('clave', backupKeys);
         if (cargosBackupRows) {
           cargosBackupRows.forEach((row) => {
-            const idStr = row.clave.replace('socorrista_cargos_', '');
+            if (!row.valor) return;
+            const isEspKey = row.clave.startsWith('socorrista_especialidades_');
+            const idStr = row.clave.replace('socorrista_especialidades_', '').replace('socorrista_cargos_', '');
             const idNum = Number(idStr);
-            if (!Number.isNaN(idNum) && row.valor) {
-              cargosBackupMap[idNum] = parseCargosSecundarios(row.valor);
+            if (!Number.isNaN(idNum)) {
+              const parsed = parseCargosSecundarios(row.valor);
+              if (parsed.length > 0 && (isEspKey || !cargosBackupMap[idNum]?.length)) {
+                cargosBackupMap[idNum] = parsed;
+              }
             }
           });
         }
@@ -272,12 +386,14 @@ export default function GenerarCarnet() {
               seccional_nombre = (s.seccionales as any).nombre || 'N/A';
             }
           }
-          const directSecundarios = parseCargosSecundarios(s.cargos_secundarios);
+          const directEsp = parseEspecialidades(s.especialidades, s.cargos_secundarios);
+          const resolvedEsp = directEsp.length > 0 ? directEsp : (cargosBackupMap[s.id] || []);
           const acceptedSol = solicitudesMap[Number(s.id)];
           return {
             ...s,
             seccional_nombre,
-            cargos_secundarios: directSecundarios.length > 0 ? directSecundarios : (cargosBackupMap[s.id] || []),
+            especialidades: resolvedEsp,
+            cargos_secundarios: resolvedEsp,
             foto_url: s.foto_url || acceptedSol?.foto_url || null,
             solicitud: acceptedSol,
           };
@@ -315,7 +431,23 @@ export default function GenerarCarnet() {
     } catch (e) { console.warn(e); }
 
     try {
-      const { data: configRows } = await supabase.from('configuracion').select('clave, valor').in('clave', ['verificacion_fields', 'qr_base_url', 'qr_link_format']);
+      const cat = await loadCargosCatalog();
+      if (cat.especialidades?.length) {
+        setEspecialidadesCatalog(cat.especialidades);
+      }
+    } catch {}
+
+    let defaultLayoutLoaded: any = null;
+    try {
+      const localDef = localStorage.getItem(DEFAULT_CARNET_LAYOUT_CONFIG_KEY);
+      if (localDef) defaultLayoutLoaded = JSON.parse(localDef);
+    } catch {}
+
+    try {
+      const { data: configRows } = await supabase
+        .from('configuracion')
+        .select('clave, valor')
+        .in('clave', ['verificacion_fields', 'qr_base_url', 'qr_link_format', DEFAULT_CARNET_LAYOUT_CONFIG_KEY]);
       if (configRows) {
         configRows.forEach(row => {
           if (row.clave === 'verificacion_fields' && row.valor) {
@@ -330,6 +462,11 @@ export default function GenerarCarnet() {
           }
           if (row.clave === 'qr_link_format' && row.valor) {
             setQrLinkFormat(row.valor);
+          }
+          if (row.clave === DEFAULT_CARNET_LAYOUT_CONFIG_KEY && row.valor) {
+            try {
+              defaultLayoutLoaded = JSON.parse(row.valor);
+            } catch (e) {}
           }
         });
       }
@@ -348,8 +485,162 @@ export default function GenerarCarnet() {
         }
         if (confObj.qr_base_url) setQrBaseUrl(confObj.qr_base_url);
         if (confObj.qr_link_format) setQrLinkFormat(confObj.qr_link_format);
+        if (!defaultLayoutLoaded && confObj[DEFAULT_CARNET_LAYOUT_CONFIG_KEY]) {
+          try {
+            defaultLayoutLoaded = JSON.parse(confObj[DEFAULT_CARNET_LAYOUT_CONFIG_KEY]);
+          } catch (e) {}
+        }
       }
     } catch (e) {}
+
+    if (defaultLayoutLoaded) {
+      applyAdjustments(defaultLayoutLoaded);
+    }
+  };
+
+  const buildLayoutConfigSnapshot = (includePerSocorrista = false) => ({
+    templateUrl: currentTemplateUrl,
+    customFontName,
+    fontSizeNames, fontColorNames, posNamesX, posNamesY,
+    fontSizeLastNames, fontColorLastNames, posLastNamesX, posLastNamesY,
+    fontSizeCargo, fontColorCargo, bgColorCargo, borderRadiusCargo, posCargoX, posCargoY, showBgCargo, bgCargoWidth, bgCargoHeight,
+    cargoSuperiorSource, cargoSuperiorCustom, cargoSuperiorAlign, cargoSuperiorUppercase,
+    showSubCargo, subCargoSource, subCargoCustom, subCargoAlign, subCargoUppercase, subCargoBold,
+    fontSizeSubCargo, fontColorSubCargo, posSubCargoX, posSubCargoY,
+    showCargoSecundario, fontSizeCargoSecundario, fontColorCargoSecundario, cargoSecundarioSeparator, cargoSecundarioGap,
+    showEspecialidades, espDefaultVariant, espBgColor, espTextColor, espBorderColor, espOutlineTextColor,
+    espStyleByName, posEspX, posEspY, fontSizeEsp, espPaddingX, espPaddingY, espGap, espBorderRadius, espBorderWidth, espUppercase,
+    ...(includePerSocorrista ? { selectedEspecialidades } : {}),
+    showVencimiento, vencimientoText, fontSizeVencimiento, fontColorVencimiento, posVencimientoX, posVencimientoY,
+    showCargoAdminLegacy,
+    fontSizeCargoAdmin, fontColorCargoAdmin, bgColorCargoAdmin, borderRadiusCargoAdmin, posCargoAdminX, posCargoAdminY, showBgCargoAdmin, bgCargoAdminWidth, bgCargoAdminHeight,
+    fontSizeSeccional, fontColorSeccional, posSeccionalX, posSeccionalY,
+    fontSizeDui, fontColorDui, posDuiX, posDuiY,
+    fontSizeCarnet, fontColorCarnet, posCarnetX, posCarnetY,
+    showMotorista, fontSizeMotorista, fontColorMotorista, posMotoristaX, posMotoristaY, showBgMotorista, bgColorMotorista, borderRadiusMotorista, bgMotoristaWidth, bgMotoristaHeight,
+    showQR, qrSize, posQrX, posQrY, qrBaseUrl, qrLinkFormat,
+    photoSize, posPhotoX, posPhotoY,
+    verificationMode, verificationFields,
+  });
+
+  const saveDefaultCarnetConfig = async () => {
+    setSavingDefaultConfig(true);
+    setSaveFeedback(null);
+    const configObj = buildLayoutConfigSnapshot(false);
+    const serialized = JSON.stringify(configObj);
+    try {
+      localStorage.setItem(DEFAULT_CARNET_LAYOUT_CONFIG_KEY, serialized);
+    } catch {}
+    try {
+      const { data: existing } = await supabase
+        .from('configuracion')
+        .select('id')
+        .eq('clave', DEFAULT_CARNET_LAYOUT_CONFIG_KEY)
+        .maybeSingle();
+      if (existing) {
+        await supabase.from('configuracion').update({ valor: serialized }).eq('id', existing.id);
+      } else {
+        await supabase.from('configuracion').insert({ clave: DEFAULT_CARNET_LAYOUT_CONFIG_KEY, valor: serialized });
+      }
+      try {
+        await fetch(getApiUrl('/api/configuracion'), {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ [DEFAULT_CARNET_LAYOUT_CONFIG_KEY]: serialized }),
+        });
+      } catch {}
+      setSaveFeedback({
+        type: 'success',
+        text: 'Configuración de plantilla, cargos y estilos de especialidades guardada como predeterminada.',
+      });
+    } catch (err: any) {
+      console.error('Error guardando configuración predeterminada de carnet:', err);
+      setSaveFeedback({
+        type: 'error',
+        text: 'No se pudo guardar en la nube, pero se guardó en este navegador.',
+      });
+    } finally {
+      setSavingDefaultConfig(false);
+    }
+  };
+
+  const applyVerticalTemplateLayoutPreset = () => {
+    setCargoSuperiorSource('auto');
+    setCargoSuperiorAlign('left');
+    setCargoSuperiorUppercase(true);
+    setShowBgCargo(false);
+    setFontSizeCargo(54);
+    setFontColorCargo('#FFFFFF');
+    setPosCargoX(8);
+    setPosCargoY(13);
+
+    setShowSubCargo(true);
+    setSubCargoSource('cargo_institucional');
+    setSubCargoAlign('left');
+    setSubCargoUppercase(false);
+    setSubCargoBold(false);
+    setFontSizeSubCargo(30);
+    setFontColorSubCargo('#FFFFFF');
+    setPosSubCargoX(8);
+    setPosSubCargoY(19);
+
+    setPhotoSize(21);
+    setPosPhotoX(50);
+    setPosPhotoY(31);
+
+    setFontSizeNames(46);
+    setFontColorNames('#111827');
+    setPosNamesX(50);
+    setPosNamesY(47);
+
+    setFontSizeLastNames(34);
+    setFontColorLastNames('#1F2937');
+    setPosLastNamesX(50);
+    setPosLastNamesY(51);
+
+    setShowEspecialidades(true);
+    setEspDefaultVariant('filled');
+    setEspBgColor('#166534');
+    setEspTextColor('#FFFFFF');
+    setEspBorderColor('#166534');
+    setEspOutlineTextColor('#166534');
+    setPosEspX(50);
+    setPosEspY(56);
+    setFontSizeEsp(22);
+    setEspPaddingX(20);
+    setEspPaddingY(7);
+    setEspGap(10);
+    setEspBorderRadius(999);
+    setEspBorderWidth(2.5);
+
+    setShowCargoSecundario(false);
+    setShowCargoAdminLegacy(false);
+    setShowMotorista(false);
+
+    setFontSizeSeccional(26);
+    setFontColorSeccional('#166534');
+    setPosSeccionalX(26);
+    setPosSeccionalY(63);
+
+    setFontSizeDui(26);
+    setFontColorDui('#166534');
+    setPosDuiX(17);
+    setPosDuiY(67);
+
+    setFontSizeCarnet(26);
+    setFontColorCarnet('#166534');
+    setPosCarnetX(26);
+    setPosCarnetY(71);
+
+    setShowQR(true);
+    setQrSize(22);
+    setPosQrX(80);
+    setPosQrY(67);
+
+    setSaveFeedback({
+      type: 'success',
+      text: 'Posiciones ajustadas al diseño vertical nuevo. Puedes afinar X/Y y pulsar "Guardar Diseño Predeterminado".',
+    });
   };
 
   const saveVerificationConfig = async (fields: any) => {
@@ -365,19 +656,7 @@ export default function GenerarCarnet() {
 
   const savePreset = async (name: string) => {
     if (!name) return;
-    const presetData = {
-      fontSizeNames, fontColorNames, posNamesX, posNamesY,
-      fontSizeLastNames, fontColorLastNames, posLastNamesX, posLastNamesY,
-      fontSizeCargo, fontColorCargo, bgColorCargo, borderRadiusCargo, posCargoX, posCargoY, showBgCargo, bgCargoWidth, bgCargoHeight,
-      showCargoSecundario, fontSizeCargoSecundario, fontColorCargoSecundario, cargoSecundarioSeparator, cargoSecundarioGap,
-      fontSizeCargoAdmin, fontColorCargoAdmin, bgColorCargoAdmin, borderRadiusCargoAdmin, posCargoAdminX, posCargoAdminY, showBgCargoAdmin, bgCargoAdminWidth, bgCargoAdminHeight,
-      fontSizeSeccional, fontColorSeccional, posSeccionalX, posSeccionalY,
-      fontSizeDui, fontColorDui, posDuiX, posDuiY,
-      fontSizeCarnet, fontColorCarnet, posCarnetX, posCarnetY,
-      showMotorista, fontSizeMotorista, fontColorMotorista, posMotoristaX, posMotoristaY, showBgMotorista, bgColorMotorista, borderRadiusMotorista, bgMotoristaWidth, bgMotoristaHeight,
-      qrSize, posQrX, posQrY,
-      photoSize, posPhotoX, posPhotoY
-    };
+    const presetData = buildLayoutConfigSnapshot(false);
 
     try {
       // Fetch max ID to avoid sequence out of sync errors
@@ -401,77 +680,19 @@ export default function GenerarCarnet() {
       if (data) setPresets([...presets, data[0]]);
       setShowPresetModal(false);
       setPresetName('');
+      setSaveFeedback({ type: 'success', text: `Preset "${name}" guardado correctamente.` });
     } catch (error) {
       console.error('Error saving preset:', error);
-      alert('Error al guardar el preset');
+      setSaveFeedback({ type: 'error', text: 'Error al guardar el preset.' });
     }
   };
 
   const applyPreset = (preset: any) => {
-    const config = preset.configuracion;
-    setFontSizeNames(config.fontSizeNames);
-    setFontColorNames(config.fontColorNames);
-    setPosNamesX(config.posNamesX);
-    setPosNamesY(config.posNamesY);
-    setFontSizeLastNames(config.fontSizeLastNames);
-    setFontColorLastNames(config.fontColorLastNames);
-    setPosLastNamesX(config.posLastNamesX);
-    setPosLastNamesY(config.posLastNamesY);
-    setFontSizeCargo(config.fontSizeCargo);
-    setFontColorCargo(config.fontColorCargo);
-    setBgColorCargo(config.bgColorCargo);
-    setBorderRadiusCargo(config.borderRadiusCargo);
-    setPosCargoX(config.posCargoX);
-    setPosCargoY(config.posCargoY);
-    setShowBgCargo(config.showBgCargo);
-    setBgCargoWidth(config.bgCargoWidth || 75);
-    setBgCargoHeight(config.bgCargoHeight || 80);
-    setShowCargoSecundario(config.showCargoSecundario !== undefined ? config.showCargoSecundario : true);
-    setFontSizeCargoSecundario(config.fontSizeCargoSecundario || 26);
-    setFontColorCargoSecundario(config.fontColorCargoSecundario || '#E2E8F0');
-    setCargoSecundarioSeparator(config.cargoSecundarioSeparator || ' | ');
-    setCargoSecundarioGap(config.cargoSecundarioGap !== undefined ? config.cargoSecundarioGap : 6);
-    setFontSizeCargoAdmin(config.fontSizeCargoAdmin);
-    setFontColorCargoAdmin(config.fontColorCargoAdmin);
-    setBgColorCargoAdmin(config.bgColorCargoAdmin);
-    setBorderRadiusCargoAdmin(config.borderRadiusCargoAdmin);
-    setPosCargoAdminX(config.posCargoAdminX);
-    setPosCargoAdminY(config.posCargoAdminY);
-    setShowBgCargoAdmin(config.showBgCargoAdmin);
-    setBgCargoAdminWidth(config.bgCargoAdminWidth || 55);
-    setBgCargoAdminHeight(config.bgCargoAdminHeight || 50);
-    setFontSizeSeccional(config.fontSizeSeccional || 35);
-    setFontColorSeccional(config.fontColorSeccional || '#008000');
-    setPosSeccionalX(config.posSeccionalX || 18);
-    setPosSeccionalY(config.posSeccionalY || 72);
-    setFontSizeDui(config.fontSizeDui || 35);
-    setFontColorDui(config.fontColorDui || '#008000');
-    setPosDuiX(config.posDuiX || 18);
-    setPosDuiY(config.posDuiY || 78);
-    setFontSizeCarnet(config.fontSizeCarnet || 35);
-    setFontColorCarnet(config.fontColorCarnet || '#008000');
-    setPosCarnetX(config.posCarnetX || 18);
-    setPosCarnetY(config.posCarnetY || 84);
-    setShowMotorista(config.showMotorista !== undefined ? config.showMotorista : true);
-    setFontSizeMotorista(config.fontSizeMotorista || 32);
-    setFontColorMotorista(config.fontColorMotorista || '#ffffff');
-    setPosMotoristaX(config.posMotoristaX !== undefined ? config.posMotoristaX : 50);
-    setPosMotoristaY(config.posMotoristaY !== undefined ? config.posMotoristaY : 88);
-    setShowBgMotorista(config.showBgMotorista !== undefined ? config.showBgMotorista : true);
-    setBgColorMotorista(config.bgColorMotorista || '#008000');
-    setBorderRadiusMotorista(config.borderRadiusMotorista !== undefined ? config.borderRadiusMotorista : 8);
-    setBgMotoristaWidth(config.bgMotoristaWidth || 55);
-    setBgMotoristaHeight(config.bgMotoristaHeight || 48);
-    setQrSize(config.qrSize);
-    setPosQrX(config.posQrX);
-    setPosQrY(config.posQrY);
-    setPhotoSize(config.photoSize);
-    setPosPhotoX(config.posPhotoX);
-    setPosPhotoY(config.posPhotoY);
+    applyAdjustments(preset.configuracion);
     setShowPresetModal(false);
   };
 
-  // Carga y aplica todos los ajustes guardados de un carnet específico
+  // Carga y aplica todos los ajustes guardados de un carnet específico o preset
   const applyAdjustments = (config: any) => {
     if (!config) return;
     if (config.customFontName) setCustomFontName(config.customFontName);
@@ -494,12 +715,57 @@ export default function GenerarCarnet() {
     if (config.showBgCargo !== undefined) setShowBgCargo(config.showBgCargo);
     if (config.bgCargoWidth !== undefined) setBgCargoWidth(config.bgCargoWidth);
     if (config.bgCargoHeight !== undefined) setBgCargoHeight(config.bgCargoHeight);
+
+    if (config.cargoSuperiorSource) setCargoSuperiorSource(config.cargoSuperiorSource);
+    if (config.cargoSuperiorCustom !== undefined) setCargoSuperiorCustom(config.cargoSuperiorCustom);
+    if (config.cargoSuperiorAlign) setCargoSuperiorAlign(config.cargoSuperiorAlign);
+    if (config.cargoSuperiorUppercase !== undefined) setCargoSuperiorUppercase(config.cargoSuperiorUppercase);
+
+    if (config.showSubCargo !== undefined) setShowSubCargo(config.showSubCargo);
+    if (config.subCargoSource) setSubCargoSource(config.subCargoSource);
+    if (config.subCargoCustom !== undefined) setSubCargoCustom(config.subCargoCustom);
+    if (config.subCargoAlign) setSubCargoAlign(config.subCargoAlign);
+    if (config.subCargoUppercase !== undefined) setSubCargoUppercase(config.subCargoUppercase);
+    if (config.subCargoBold !== undefined) setSubCargoBold(config.subCargoBold);
+    if (config.fontSizeSubCargo !== undefined) setFontSizeSubCargo(config.fontSizeSubCargo);
+    if (config.fontColorSubCargo) setFontColorSubCargo(config.fontColorSubCargo);
+    if (config.posSubCargoX !== undefined) setPosSubCargoX(config.posSubCargoX);
+    if (config.posSubCargoY !== undefined) setPosSubCargoY(config.posSubCargoY);
+
     if (config.showCargoSecundario !== undefined) setShowCargoSecundario(config.showCargoSecundario);
     if (config.fontSizeCargoSecundario !== undefined) setFontSizeCargoSecundario(config.fontSizeCargoSecundario);
     if (config.fontColorCargoSecundario) setFontColorCargoSecundario(config.fontColorCargoSecundario);
     if (config.cargoSecundarioSeparator !== undefined) setCargoSecundarioSeparator(config.cargoSecundarioSeparator);
     if (config.cargoSecundarioGap !== undefined) setCargoSecundarioGap(config.cargoSecundarioGap);
 
+    if (config.showEspecialidades !== undefined) setShowEspecialidades(config.showEspecialidades);
+    if (config.espDefaultVariant) setEspDefaultVariant(config.espDefaultVariant);
+    if (config.espBgColor) setEspBgColor(config.espBgColor);
+    if (config.espTextColor) setEspTextColor(config.espTextColor);
+    if (config.espBorderColor) setEspBorderColor(config.espBorderColor);
+    if (config.espOutlineTextColor) setEspOutlineTextColor(config.espOutlineTextColor);
+    if (config.espStyleByName && typeof config.espStyleByName === 'object') setEspStyleByName(config.espStyleByName);
+    if (Array.isArray(config.selectedEspecialidades)) {
+      setSelectedEspecialidades(config.selectedEspecialidades.slice(0, MAX_CARNET_ESPECIALIDADES));
+    }
+    if (config.posEspX !== undefined) setPosEspX(config.posEspX);
+    if (config.posEspY !== undefined) setPosEspY(config.posEspY);
+    if (config.fontSizeEsp !== undefined) setFontSizeEsp(config.fontSizeEsp);
+    if (config.espPaddingX !== undefined) setEspPaddingX(config.espPaddingX);
+    if (config.espPaddingY !== undefined) setEspPaddingY(config.espPaddingY);
+    if (config.espGap !== undefined) setEspGap(config.espGap);
+    if (config.espBorderRadius !== undefined) setEspBorderRadius(config.espBorderRadius);
+    if (config.espBorderWidth !== undefined) setEspBorderWidth(config.espBorderWidth);
+    if (config.espUppercase !== undefined) setEspUppercase(config.espUppercase);
+
+    if (config.showVencimiento !== undefined) setShowVencimiento(config.showVencimiento);
+    if (config.vencimientoText !== undefined) setVencimientoText(config.vencimientoText);
+    if (config.fontSizeVencimiento !== undefined) setFontSizeVencimiento(config.fontSizeVencimiento);
+    if (config.fontColorVencimiento) setFontColorVencimiento(config.fontColorVencimiento);
+    if (config.posVencimientoX !== undefined) setPosVencimientoX(config.posVencimientoX);
+    if (config.posVencimientoY !== undefined) setPosVencimientoY(config.posVencimientoY);
+
+    if (config.showCargoAdminLegacy !== undefined) setShowCargoAdminLegacy(config.showCargoAdminLegacy);
     if (config.fontSizeCargoAdmin !== undefined) setFontSizeCargoAdmin(config.fontSizeCargoAdmin);
     if (config.fontColorCargoAdmin) setFontColorCargoAdmin(config.fontColorCargoAdmin);
     if (config.bgColorCargoAdmin) setBgColorCargoAdmin(config.bgColorCargoAdmin);
@@ -556,11 +822,22 @@ export default function GenerarCarnet() {
     }
   };
 
-  // Al seleccionar un socorrista, cargar todos los ajustes que se realizaron previamente a su carnet
+  // Al seleccionar un socorrista, cargar sus especialidades y ajustes previos si existen
   const handleSelectSocorrista = async (socorrista: any) => {
     setSelectedSocorrista(socorrista);
     setPreviewSolicitudPhoto(false);
     setLoadedSocorristaAjustes(false);
+
+    // Pre-cargar hasta 4 especialidades del expediente del socorrista
+    const socEspList = parseEspecialidades(socorrista.especialidades, socorrista.cargos_secundarios).slice(
+      0,
+      MAX_CARNET_ESPECIALIDADES
+    );
+    const initialChips: CarnetEspecialidadItem[] = socEspList.map((label) => {
+      const savedStyle = espStyleByName[label.toLowerCase()];
+      return savedStyle ? { label, ...savedStyle } : { label };
+    });
+    setSelectedEspecialidades(initialChips);
 
     let loadedConfig: any = null;
 
@@ -604,6 +881,9 @@ export default function GenerarCarnet() {
 
     if (loadedConfig) {
       applyAdjustments(loadedConfig);
+      if (!Array.isArray(loadedConfig.selectedEspecialidades)) {
+        setSelectedEspecialidades(initialChips);
+      }
       setLoadedSocorristaAjustes(true);
     }
   };
@@ -884,6 +1164,90 @@ export default function GenerarCarnet() {
     }
   };
 
+  const resolveCargoTextForSlot = (
+    soc: any,
+    source: CargoSlotSource,
+    customText: string,
+    slotRole: 'superior' | 'sub'
+  ): string => {
+    if (!soc || source === 'none') return '';
+    if (source === 'custom') return (customText || '').trim();
+    if (source === 'cargo_jdn') return (soc.cargo_jdn || '').trim();
+    if (source === 'segundo_cargo_admin') return (soc.segundo_cargo_administrativo || '').trim();
+    if (source === 'cargo_admin') return (soc.cargo_administrativo || '').trim();
+    if (source === 'cargo_institucional') return (soc.cargo_institucional || '').trim();
+    if (source === 'primera_especialidad') {
+      const list = selectedEspecialidades.length > 0
+        ? selectedEspecialidades.map((e) => e.label)
+        : parseEspecialidades(soc.especialidades, soc.cargos_secundarios);
+      return (list[0] || '').trim();
+    }
+    // 'auto'
+    if (slotRole === 'superior') {
+      return (
+        (soc.cargo_jdn || '').trim() ||
+        (soc.segundo_cargo_administrativo || '').trim() ||
+        (soc.cargo_administrativo || '').trim() ||
+        (soc.cargo_institucional || 'SOCORRISTA').trim()
+      );
+    }
+    // sub-cargo auto: muestra cargo institucional si no es igual al superior
+    return (soc.cargo_institucional || '').trim();
+  };
+
+  const resolveChipStyle = (chip: CarnetEspecialidadItem): CarnetEspecialidadStyle => {
+    const byName = espStyleByName[chip.label.toLowerCase()];
+    const variant = chip.variant || byName?.variant || espDefaultVariant;
+    const bgColor = chip.bgColor || byName?.bgColor || espBgColor;
+    const borderColor = chip.borderColor || byName?.borderColor || espBorderColor;
+    const textColor =
+      chip.textColor ||
+      byName?.textColor ||
+      (variant === 'outline' ? espOutlineTextColor : espTextColor);
+    return { variant, bgColor, textColor, borderColor };
+  };
+
+  const handleAddEspecialidadChip = (labelRaw: string) => {
+    const label = labelRaw.trim();
+    if (!label) return;
+    if (selectedEspecialidades.length >= MAX_CARNET_ESPECIALIDADES) return;
+    if (selectedEspecialidades.some((item) => item.label.toLowerCase() === label.toLowerCase())) return;
+    const savedStyle = espStyleByName[label.toLowerCase()];
+    setSelectedEspecialidades((prev) => [
+      ...prev,
+      savedStyle ? { label, ...savedStyle } : { label },
+    ]);
+  };
+
+  const handleRemoveEspecialidadChip = (idx: number) => {
+    setSelectedEspecialidades((prev) => prev.filter((_, i) => i !== idx));
+  };
+
+  const handleUpdateEspecialidadChipStyle = (
+    idx: number,
+    patch: Partial<CarnetEspecialidadStyle>
+  ) => {
+    setSelectedEspecialidades((prev) => {
+      const target = prev[idx];
+      if (!target) return prev;
+      const mergedStyle: CarnetEspecialidadStyle = {
+        ...resolveChipStyle(target),
+        ...patch,
+      };
+      // Si se cambia de filled a outline y no pasaron textColor explícito, usar color contorno/outlineTextColor
+      if (patch.variant === 'outline' && !patch.textColor) {
+        mergedStyle.textColor = espOutlineTextColor;
+      } else if (patch.variant === 'filled' && !patch.textColor) {
+        mergedStyle.textColor = espTextColor;
+      }
+      setEspStyleByName((prevMap) => ({
+        ...prevMap,
+        [target.label.toLowerCase()]: mergedStyle,
+      }));
+      return prev.map((item, i) => (i === idx ? { ...item, ...mergedStyle } : item));
+    });
+  };
+
   useEffect(() => {
     if (templateImage && selectedSocorrista && canvasRef.current) {
       drawCarnet().catch(e => console.error('Error drawing carnet:', e));
@@ -893,7 +1257,14 @@ export default function GenerarCarnet() {
     fontSizeNames, fontColorNames, posNamesX, posNamesY,
     fontSizeLastNames, fontColorLastNames, posLastNamesX, posLastNamesY,
     fontSizeCargo, fontColorCargo, bgColorCargo, borderRadiusCargo, posCargoX, posCargoY, showBgCargo, bgCargoWidth, bgCargoHeight,
+    cargoSuperiorSource, cargoSuperiorCustom, cargoSuperiorAlign, cargoSuperiorUppercase,
+    showSubCargo, subCargoSource, subCargoCustom, subCargoAlign, subCargoUppercase, subCargoBold,
+    fontSizeSubCargo, fontColorSubCargo, posSubCargoX, posSubCargoY,
     showCargoSecundario, fontSizeCargoSecundario, fontColorCargoSecundario, cargoSecundarioSeparator, cargoSecundarioGap,
+    showEspecialidades, selectedEspecialidades, espDefaultVariant, espBgColor, espTextColor, espBorderColor, espOutlineTextColor,
+    espStyleByName, posEspX, posEspY, fontSizeEsp, espPaddingX, espPaddingY, espGap, espBorderRadius, espBorderWidth, espUppercase,
+    showVencimiento, vencimientoText, fontSizeVencimiento, fontColorVencimiento, posVencimientoX, posVencimientoY,
+    showCargoAdminLegacy,
     fontSizeCargoAdmin, fontColorCargoAdmin, bgColorCargoAdmin, borderRadiusCargoAdmin, posCargoAdminX, posCargoAdminY, showBgCargoAdmin, bgCargoAdminWidth, bgCargoAdminHeight,
     fontSizeSeccional, fontColorSeccional, posSeccionalX, posSeccionalY,
     fontSizeDui, fontColorDui, posDuiX, posDuiY,
@@ -991,12 +1362,23 @@ export default function GenerarCarnet() {
     const apellidos = `${selectedSocorrista.primer_apellido} ${selectedSocorrista.segundo_apellido || ''}`.trim();
     ctx.fillText(apellidos.toUpperCase(), canvas.width * (posLastNamesX / 100), canvas.height * (posLastNamesY / 100));
 
-    // Cargo Institucional (Jerarquía: Principal en grande + Cargos Secundarios / Especialidades debajo)
+    // 1. Cargo Superior (ej. DIRECTOR DE SECCIONAL o Cargo Institucional / JDN)
     const isMinor = selectedSocorrista.cargo_institucional === 'Aspirante a Socorrista' || selectedSocorrista.dui === 'Menor de edad';
-    
-    if (!isMinor) {
-      const cargo = (selectedSocorrista.cargo_institucional || 'SOCORRISTA').toUpperCase();
-      const secCargos = parseCargosSecundarios(selectedSocorrista.cargos_secundarios);
+    const rawCargoSuperior = resolveCargoTextForSlot(
+      selectedSocorrista,
+      cargoSuperiorSource,
+      cargoSuperiorCustom,
+      'superior'
+    );
+    const cargoSuperiorDisplay = cargoSuperiorUppercase
+      ? rawCargoSuperior.toUpperCase()
+      : rawCargoSuperior;
+
+    if (cargoSuperiorDisplay && (!isMinor || cargoSuperiorSource !== 'auto')) {
+      const secCargos = parseEspecialidades(
+        selectedSocorrista.especialidades,
+        selectedSocorrista.cargos_secundarios
+      );
       const hasSecCargos = showCargoSecundario && secCargos.length > 0;
       const secText = secCargos.map(c => c.toUpperCase()).join(cargoSecundarioSeparator);
 
@@ -1004,43 +1386,159 @@ export default function GenerarCarnet() {
       const boxHeight = bgCargoHeight;
       const boxY = canvas.height * (posCargoY / 100);
       const boxX = canvas.width * (posCargoX / 100);
-      
+      const maxWidthText = cargoSuperiorAlign === 'left'
+        ? Math.max(canvas.width - boxX - canvas.width * 0.06, canvas.width * 0.4)
+        : cargoSuperiorAlign === 'right'
+          ? Math.max(boxX - canvas.width * 0.06, canvas.width * 0.4)
+          : boxWidth * 0.94;
+
       if (showBgCargo) {
         ctx.fillStyle = bgColorCargo;
         ctx.beginPath();
-        ctx.roundRect(boxX - boxWidth / 2, boxY, boxWidth, boxHeight, borderRadiusCargo);
+        const rectX =
+          cargoSuperiorAlign === 'left'
+            ? boxX
+            : cargoSuperiorAlign === 'right'
+              ? boxX - boxWidth
+              : boxX - boxWidth / 2;
+        ctx.roundRect(rectX, boxY, boxWidth, boxHeight, borderRadiusCargo);
         ctx.fill();
       }
-      
+
+      ctx.textAlign = cargoSuperiorAlign;
       ctx.textBaseline = 'middle';
+      const textCenterY = showBgCargo ? boxY + boxHeight / 2 : boxY;
       if (hasSecCargos) {
         const totalStackH = fontSizeCargo + cargoSecundarioGap + fontSizeCargoSecundario;
-        const topY = boxY + (boxHeight - totalStackH) / 2;
+        const topY = showBgCargo ? boxY + (boxHeight - totalStackH) / 2 : boxY - fontSizeCargo / 2;
         const principalCenterY = topY + fontSizeCargo / 2;
         const secCenterY = topY + fontSizeCargo + cargoSecundarioGap + fontSizeCargoSecundario / 2;
 
         ctx.fillStyle = fontColorCargo;
         ctx.font = `bold ${fontSizeCargo}px "${customFontName}"`;
-        ctx.fillText(cargo, boxX, principalCenterY, boxWidth * 0.94);
+        ctx.fillText(cargoSuperiorDisplay, boxX, principalCenterY, maxWidthText);
 
         ctx.fillStyle = fontColorCargoSecundario;
         ctx.font = `600 ${fontSizeCargoSecundario}px "${customFontName}"`;
-        ctx.fillText(secText, boxX, secCenterY, boxWidth * 0.94);
+        ctx.fillText(secText, boxX, secCenterY, maxWidthText);
       } else {
         ctx.fillStyle = fontColorCargo;
         ctx.font = `bold ${fontSizeCargo}px "${customFontName}"`;
-        ctx.fillText(cargo, boxX, boxY + boxHeight / 2, boxWidth * 0.94);
+        ctx.fillText(cargoSuperiorDisplay, boxX, textCenterY, maxWidthText);
       }
-      ctx.textBaseline = 'alphabetic'; // reset
+      ctx.textBaseline = 'alphabetic';
+      ctx.textAlign = 'center';
     }
 
-    // Cargo Administrativo (incluye segundo cargo administrativo si existe)
+    // 2. Sub-cargo (debajo del cargo superior — ej. Rescatista, Téc. en Enfermería)
+    if (showSubCargo) {
+      const rawSubCargo = resolveCargoTextForSlot(
+        selectedSocorrista,
+        subCargoSource,
+        subCargoCustom,
+        'sub'
+      );
+      const isDuplicateWithTop =
+        subCargoSource === 'auto' &&
+        rawSubCargo.toLowerCase() === rawCargoSuperior.toLowerCase();
+      if (rawSubCargo && !isDuplicateWithTop) {
+        const subDisplay = subCargoUppercase ? rawSubCargo.toUpperCase() : rawSubCargo;
+        const subX = canvas.width * (posSubCargoX / 100);
+        const subY = canvas.height * (posSubCargoY / 100);
+        const maxSubWidth =
+          subCargoAlign === 'left'
+            ? Math.max(canvas.width - subX - canvas.width * 0.06, canvas.width * 0.4)
+            : subCargoAlign === 'right'
+              ? Math.max(subX - canvas.width * 0.06, canvas.width * 0.4)
+              : canvas.width * 0.88;
+
+        ctx.textAlign = subCargoAlign;
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = fontColorSubCargo;
+        ctx.font = `${subCargoBold ? 'bold' : '600'} ${fontSizeSubCargo}px "${customFontName}"`;
+        ctx.fillText(subDisplay, subX, subY, maxSubWidth);
+        ctx.textBaseline = 'alphabetic';
+        ctx.textAlign = 'center';
+      }
+    }
+
+    // 3. Insignias de Especialidades debajo de la foto/nombre (hasta máximo 4 — fondo o solo contorno)
+    const activeChips = selectedEspecialidades.slice(0, MAX_CARNET_ESPECIALIDADES);
+    if (showEspecialidades && activeChips.length > 0) {
+      ctx.save();
+      ctx.font = `600 ${fontSizeEsp}px "${customFontName}"`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+
+      const chipMetrics = activeChips.map((chip) => {
+        const displayLabel = espUppercase ? chip.label.toUpperCase() : chip.label;
+        const textW = ctx.measureText(displayLabel).width;
+        const width = textW + espPaddingX * 2;
+        const height = fontSizeEsp + espPaddingY * 2;
+        return { chip, displayLabel, width, height, style: resolveChipStyle(chip) };
+      });
+
+      const maxRowWidth = canvas.width * 0.92;
+      const totalWidth =
+        chipMetrics.reduce((acc, m) => acc + m.width, 0) +
+        espGap * Math.max(0, chipMetrics.length - 1);
+
+      // Si los 4 chips son muy largos, escalar proporcionalmente sin recortar texto
+      const scaleFactor = totalWidth > maxRowWidth ? maxRowWidth / totalWidth : 1;
+      const effFontSize = Math.max(10, Math.round(fontSizeEsp * scaleFactor));
+      const effPadX = espPaddingX * scaleFactor;
+      const effPadY = espPaddingY * scaleFactor;
+      const effGap = espGap * scaleFactor;
+
+      ctx.font = `600 ${effFontSize}px "${customFontName}"`;
+      const finalChips = activeChips.map((chip) => {
+        const displayLabel = espUppercase ? chip.label.toUpperCase() : chip.label;
+        const textW = ctx.measureText(displayLabel).width;
+        return {
+          displayLabel,
+          width: textW + effPadX * 2,
+          height: effFontSize + effPadY * 2,
+          style: resolveChipStyle(chip),
+        };
+      });
+
+      const finalTotalWidth =
+        finalChips.reduce((acc, m) => acc + m.width, 0) +
+        effGap * Math.max(0, finalChips.length - 1);
+      const centerRowX = canvas.width * (posEspX / 100);
+      const centerRowY = canvas.height * (posEspY / 100);
+      let cursorX = centerRowX - finalTotalWidth / 2;
+
+      for (const item of finalChips) {
+        const rectY = centerRowY - item.height / 2;
+        const radius = Math.min(espBorderRadius, item.height / 2);
+
+        ctx.beginPath();
+        ctx.roundRect(cursorX, rectY, item.width, item.height, radius);
+        if (item.style.variant === 'filled') {
+          ctx.fillStyle = item.style.bgColor;
+          ctx.fill();
+        } else {
+          ctx.strokeStyle = item.style.borderColor;
+          ctx.lineWidth = Math.max(1, espBorderWidth);
+          ctx.stroke();
+        }
+
+        ctx.fillStyle = item.style.textColor;
+        ctx.fillText(item.displayLabel, cursorX + item.width / 2, centerRowY + 0.5);
+        cursorX += item.width + effGap;
+      }
+
+      ctx.restore();
+    }
+
+    // 4. Cargo Administrativo (caja adicional opcional / compatibilidad plantillas anteriores)
     const combinedCargoAdmin = [
       selectedSocorrista.cargo_administrativo,
       selectedSocorrista.segundo_cargo_administrativo
     ].filter(Boolean).join(' - ');
 
-    if (combinedCargoAdmin) {
+    if (showCargoAdminLegacy && combinedCargoAdmin) {
       ctx.fillStyle = fontColorCargoAdmin;
       ctx.font = `bold ${fontSizeCargoAdmin}px "${customFontName}"`;
       const cargoAdmin = combinedCargoAdmin.toUpperCase();
@@ -1078,6 +1576,19 @@ export default function GenerarCarnet() {
     ctx.fillStyle = fontColorCarnet;
     ctx.font = `bold ${fontSizeCarnet}px "${customFontName}"`;
     ctx.fillText(selectedSocorrista.carnet || 'N/A', canvas.width * (posCarnetX / 100), canvas.height * (posCarnetY / 100));
+
+    // Fecha de Vencimiento opcional
+    if (showVencimiento && vencimientoText.trim()) {
+      ctx.textAlign = 'center';
+      ctx.fillStyle = fontColorVencimiento;
+      ctx.font = `bold ${fontSizeVencimiento}px "${customFontName}"`;
+      ctx.fillText(
+        vencimientoText.trim(),
+        canvas.width * (posVencimientoX / 100),
+        canvas.height * (posVencimientoY / 100)
+      );
+      ctx.textAlign = 'left';
+    }
 
     // Motorista Autorizado (Conductor Autorizado con icono de timon)
     const isAuthorized = Boolean(
@@ -1436,24 +1947,8 @@ export default function GenerarCarnet() {
         } catch (e) {}
       }
 
-      // Guardar todos los ajustes específicos para este socorrista
-      const carnetAjustes = {
-        templateUrl: currentTemplateUrl,
-        customFontName,
-        fontSizeNames, fontColorNames, posNamesX, posNamesY,
-        fontSizeLastNames, fontColorLastNames, posLastNamesX, posLastNamesY,
-        fontSizeCargo, fontColorCargo, bgColorCargo, borderRadiusCargo, posCargoX, posCargoY, showBgCargo, bgCargoWidth, bgCargoHeight,
-        showCargoSecundario, fontSizeCargoSecundario, fontColorCargoSecundario, cargoSecundarioSeparator, cargoSecundarioGap,
-        fontSizeCargoAdmin, fontColorCargoAdmin, bgColorCargoAdmin, borderRadiusCargoAdmin, posCargoAdminX, posCargoAdminY, showBgCargoAdmin, bgCargoAdminWidth, bgCargoAdminHeight,
-        fontSizeSeccional, fontColorSeccional, posSeccionalX, posSeccionalY,
-        fontSizeDui, fontColorDui, posDuiX, posDuiY,
-        fontSizeCarnet, fontColorCarnet, posCarnetX, posCarnetY,
-        showMotorista, fontSizeMotorista, fontColorMotorista, posMotoristaX, posMotoristaY, showBgMotorista, bgColorMotorista, borderRadiusMotorista, bgMotoristaWidth, bgMotoristaHeight,
-        showQR, posQrX, posQrY, qrSize, qrBaseUrl, qrLinkFormat,
-        photoSize, posPhotoX, posPhotoY,
-        verificationMode,
-        verificationFields
-      };
+      // Guardar todos los ajustes específicos para este socorrista (incluyendo cargos y especialidades)
+      const carnetAjustes = buildLayoutConfigSnapshot(true);
 
       const ajustesClave = `carnet_ajustes_${selectedSocorrista.id}`;
       try {
@@ -2099,25 +2594,67 @@ export default function GenerarCarnet() {
           </div>
 
           <div className="bg-white shadow rounded-lg p-6">
-            <div className="flex items-center justify-between mb-4">
-              <h2 className="text-lg font-medium text-gray-900">4. Personalización de Texto</h2>
-              <div className="flex space-x-2">
-                <button 
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+              <h2 className="text-lg font-medium text-gray-900">4. Personalización del Carnet</h2>
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <button
+                  type="button"
+                  onClick={applyVerticalTemplateLayoutPreset}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 text-xs font-semibold transition-colors cursor-pointer"
+                  title="Ajusta automáticamente posiciones para el diseño vertical nuevo"
+                >
+                  <Sliders className="h-3.5 w-3.5" />
+                  Acoplar Plantilla Vertical
+                </button>
+                <button
+                  type="button"
+                  disabled={savingDefaultConfig}
+                  onClick={saveDefaultCarnetConfig}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-emerald-700 text-white hover:bg-emerald-800 text-xs font-semibold transition-colors disabled:opacity-50 cursor-pointer"
+                  title="Guardar esta configuración de cargos, posiciones y colores de especialidades como predeterminada"
+                >
+                  <Save className="h-3.5 w-3.5" />
+                  {savingDefaultConfig ? 'Guardando...' : 'Guardar Predeterminado'}
+                </button>
+                <button
+                  type="button"
                   onClick={() => setShowPresetModal(true)}
-                  className="p-2 text-gray-400 hover:text-primary transition-colors"
+                  className="p-1.5 text-gray-500 hover:text-primary border border-gray-200 rounded-md transition-colors cursor-pointer"
                   title="Presets de Ajustes"
                 >
-                  <Settings className="h-5 w-5" />
+                  <Settings className="h-4 w-4" />
                 </button>
               </div>
             </div>
+
+            {saveFeedback && (
+              <div
+                className={`mb-4 rounded-md px-3 py-2 text-xs flex items-start justify-between gap-2 border ${
+                  saveFeedback.type === 'success'
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                    : 'bg-red-50 border-red-200 text-red-800'
+                }`}
+              >
+                <span>{saveFeedback.text}</span>
+                <button
+                  type="button"
+                  onClick={() => setSaveFeedback(null)}
+                  className="opacity-70 hover:opacity-100 shrink-0 cursor-pointer"
+                  aria-label="Cerrar aviso"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
             <div className="space-y-4">
               <div>
                 <label className="block text-sm font-medium text-gray-700 mb-1">Tipografía</label>
                 <div className="flex space-x-2">
-                  <button 
+                  <button
+                    type="button"
                     onClick={() => setShowFontModal(true)}
-                    className="flex-1 inline-flex items-center justify-center px-3 py-2 border border-gray-300 shadow-sm text-sm font-medium rounded-md text-gray-700 bg-white hover:bg-gray-50"
+                    className="flex-1 inline-flex items-center justify-center px-3 py-2 border border-gray-300 shadow-sm text-sm font-medium rounded-md text-gray-700 bg-white hover:bg-gray-50 cursor-pointer"
                   >
                     <TypeIcon className="-ml-1 mr-2 h-4 w-4 text-gray-400" />
                     Guardadas
@@ -2130,7 +2667,527 @@ export default function GenerarCarnet() {
                 </div>
                 <p className="mt-1 text-xs text-gray-500">Fuente actual: {customFontName}</p>
               </div>
-              
+
+              {/* CARGO SUPERIOR (ENCABEZADO) */}
+              <div className="border-t border-gray-200 pt-4">
+                <div className="flex items-center justify-between mb-2">
+                  <div>
+                    <h3 className="text-sm font-semibold text-gray-900">Cargo Superior (Encabezado)</h3>
+                    <p className="text-[11px] text-gray-500">
+                      Ej. DIRECTOR DE SECCIONAL — selecciona qué cargo mostrar arriba
+                    </p>
+                  </div>
+                  <label className="flex items-center cursor-pointer">
+                    <span className="mr-2 text-xs text-gray-500">Fondo</span>
+                    <div className="relative">
+                      <input type="checkbox" className="sr-only" checked={showBgCargo} onChange={e => setShowBgCargo(e.target.checked)} />
+                      <div className={`block w-8 h-5 rounded-full ${showBgCargo ? 'bg-primary' : 'bg-gray-300'}`}></div>
+                      <div className={`dot absolute left-1 top-1 bg-white w-3 h-3 rounded-full transition ${showBgCargo ? 'transform translate-x-3' : ''}`}></div>
+                    </div>
+                  </label>
+                </div>
+
+                <div className="space-y-2 mb-3">
+                  <div>
+                    <label className="block text-xs text-gray-600 mb-1">Qué cargo mostrar arriba</label>
+                    <select
+                      value={cargoSuperiorSource}
+                      onChange={e => setCargoSuperiorSource(e.target.value as CargoSlotSource)}
+                      className="block w-full border border-gray-300 rounded-md shadow-sm py-1.5 px-2.5 focus:ring-primary focus:border-primary text-xs bg-white"
+                    >
+                      <option value="auto">Automático (JDN → 2° Admin → Admin → Institucional)</option>
+                      <option value="cargo_admin">Cargo Administrativo (ej. Director de Seccional)</option>
+                      <option value="segundo_cargo_admin">2° Cargo Administrativo</option>
+                      <option value="cargo_jdn">Cargo JDN</option>
+                      <option value="cargo_institucional">Cargo Institucional / Profesional</option>
+                      <option value="primera_especialidad">Primera Especialidad</option>
+                      <option value="custom">Texto personalizado...</option>
+                      <option value="none">Ocultar cargo superior</option>
+                    </select>
+                  </div>
+
+                  {cargoSuperiorSource === 'custom' && (
+                    <input
+                      type="text"
+                      value={cargoSuperiorCustom}
+                      onChange={e => setCargoSuperiorCustom(e.target.value)}
+                      placeholder="Ej. DIRECTOR DE SECCIONAL"
+                      className="block w-full border border-gray-300 rounded-md shadow-sm py-1.5 px-2.5 focus:ring-primary focus:border-primary text-xs"
+                    />
+                  )}
+
+                  {selectedSocorrista && cargoSuperiorSource !== 'none' && (
+                    <div className="text-[11px] text-emerald-800 bg-emerald-50 border border-emerald-200 rounded px-2.5 py-1 flex items-center justify-between gap-2">
+                      <span className="truncate">
+                        Vista previa:{' '}
+                        <strong>
+                          {(() => {
+                            const txt = resolveCargoTextForSlot(selectedSocorrista, cargoSuperiorSource, cargoSuperiorCustom, 'superior');
+                            return txt ? (cargoSuperiorUppercase ? txt.toUpperCase() : txt) : '(Sin dato en este campo)';
+                          })()}
+                        </strong>
+                      </span>
+                    </div>
+                  )}
+                </div>
+
+                {cargoSuperiorSource !== 'none' && (
+                  <>
+                    <div className="grid grid-cols-3 gap-2 mb-2">
+                      <div>
+                        <label className="block text-xs text-gray-500">Alineación</label>
+                        <select
+                          value={cargoSuperiorAlign}
+                          onChange={e => setCargoSuperiorAlign(e.target.value as TextAlignOption)}
+                          className="mt-1 block w-full border border-gray-300 rounded-md shadow-sm py-1 px-2 text-xs bg-white"
+                        >
+                          <option value="left">Izquierda</option>
+                          <option value="center">Centro</option>
+                          <option value="right">Derecha</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-xs text-gray-500">Tamaño</label>
+                        <input type="number" value={fontSizeCargo} onChange={e => setFontSizeCargo(Number(e.target.value))} className="mt-1 block w-full border border-gray-300 rounded-md shadow-sm py-1 px-2 text-xs" />
+                      </div>
+                      <div>
+                        <label className="block text-xs text-gray-500">Color Texto</label>
+                        <input type="color" value={fontColorCargo} onChange={e => setFontColorCargo(e.target.value)} className="mt-1 block w-full h-7 border border-gray-300 rounded-md shadow-sm" />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-2 mb-2 items-end">
+                      <div>
+                        <label className="block text-xs text-gray-500">Posición X (%)</label>
+                        <input type="number" value={posCargoX} onChange={e => setPosCargoX(Number(e.target.value))} className="mt-1 block w-full border border-gray-300 rounded-md shadow-sm py-1 px-2 text-xs" />
+                      </div>
+                      <div>
+                        <label className="block text-xs text-gray-500">Posición Y (%)</label>
+                        <input type="number" value={posCargoY} onChange={e => setPosCargoY(Number(e.target.value))} className="mt-1 block w-full border border-gray-300 rounded-md shadow-sm py-1 px-2 text-xs" />
+                      </div>
+                      <label className="flex items-center gap-1.5 text-xs text-gray-700 pb-1.5 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={cargoSuperiorUppercase}
+                          onChange={e => setCargoSuperiorUppercase(e.target.checked)}
+                          className="rounded border-gray-300 text-primary focus:ring-primary"
+                        />
+                        Mayúsculas
+                      </label>
+                    </div>
+
+                    {showBgCargo && (
+                      <div className="grid grid-cols-4 gap-2 pt-2 border-t border-dashed border-gray-200">
+                        <div>
+                          <label className="block text-[11px] text-gray-500">Color Fondo</label>
+                          <input type="color" value={bgColorCargo} onChange={e => setBgColorCargo(e.target.value)} className="mt-1 block w-full h-7 border border-gray-300 rounded-md shadow-sm" />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] text-gray-500">Ancho (%)</label>
+                          <input type="number" value={bgCargoWidth} onChange={e => setBgCargoWidth(Number(e.target.value))} className="mt-1 block w-full border border-gray-300 rounded-md shadow-sm py-1 px-2 text-xs" />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] text-gray-500">Alto (px)</label>
+                          <input type="number" value={bgCargoHeight} onChange={e => setBgCargoHeight(Number(e.target.value))} className="mt-1 block w-full border border-gray-300 rounded-md shadow-sm py-1 px-2 text-xs" />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] text-gray-500">Redondez</label>
+                          <input type="number" value={borderRadiusCargo} onChange={e => setBorderRadiusCargo(Number(e.target.value))} className="mt-1 block w-full border border-gray-300 rounded-md shadow-sm py-1 px-2 text-xs" />
+                        </div>
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+
+              {/* SUB-CARGO (DEBAJO DEL CARGO SUPERIOR — ej. Rescatista) */}
+              <div className="border-t border-gray-200 pt-4">
+                <div className="flex items-center justify-between mb-2">
+                  <div>
+                    <h3 className="text-sm font-semibold text-gray-900">Sub-cargo (Debajo del Cargo Superior)</h3>
+                    <p className="text-[11px] text-gray-500">
+                      Ej. Rescatista, Téc. en Enfermería, Socorrista
+                    </p>
+                  </div>
+                  <label className="flex items-center cursor-pointer">
+                    <span className="mr-2 text-xs text-gray-500">Mostrar</span>
+                    <div className="relative">
+                      <input type="checkbox" className="sr-only" checked={showSubCargo} onChange={e => setShowSubCargo(e.target.checked)} />
+                      <div className={`block w-8 h-5 rounded-full ${showSubCargo ? 'bg-primary' : 'bg-gray-300'}`}></div>
+                      <div className={`dot absolute left-1 top-1 bg-white w-3 h-3 rounded-full transition ${showSubCargo ? 'transform translate-x-3' : ''}`}></div>
+                    </div>
+                  </label>
+                </div>
+
+                {showSubCargo && (
+                  <div className="space-y-2.5">
+                    <div>
+                      <label className="block text-xs text-gray-600 mb-1">Qué cargo mostrar en sub-cargo</label>
+                      <select
+                        value={subCargoSource}
+                        onChange={e => setSubCargoSource(e.target.value as CargoSlotSource)}
+                        className="block w-full border border-gray-300 rounded-md shadow-sm py-1.5 px-2.5 focus:ring-primary focus:border-primary text-xs bg-white"
+                      >
+                        <option value="cargo_institucional">Cargo Institucional / Profesional (ej. Rescatista)</option>
+                        <option value="auto">Automático (Cargo Institucional si es distinto al superior)</option>
+                        <option value="cargo_admin">Cargo Administrativo</option>
+                        <option value="segundo_cargo_admin">2° Cargo Administrativo</option>
+                        <option value="cargo_jdn">Cargo JDN</option>
+                        <option value="primera_especialidad">Primera Especialidad</option>
+                        <option value="custom">Texto personalizado...</option>
+                        <option value="none">Ocultar</option>
+                      </select>
+                    </div>
+
+                    {subCargoSource === 'custom' && (
+                      <input
+                        type="text"
+                        value={subCargoCustom}
+                        onChange={e => setSubCargoCustom(e.target.value)}
+                        placeholder="Ej. Rescatista"
+                        className="block w-full border border-gray-300 rounded-md shadow-sm py-1.5 px-2.5 focus:ring-primary focus:border-primary text-xs"
+                      />
+                    )}
+
+                    {selectedSocorrista && subCargoSource !== 'none' && (
+                      <div className="text-[11px] text-slate-700 bg-slate-50 border border-slate-200 rounded px-2.5 py-1">
+                        Vista previa:{' '}
+                        <strong>
+                          {(() => {
+                            const txt = resolveCargoTextForSlot(selectedSocorrista, subCargoSource, subCargoCustom, 'sub');
+                            return txt ? (subCargoUppercase ? txt.toUpperCase() : txt) : '(Sin dato en este campo)';
+                          })()}
+                        </strong>
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-3 gap-2">
+                      <div>
+                        <label className="block text-xs text-gray-500">Alineación</label>
+                        <select
+                          value={subCargoAlign}
+                          onChange={e => setSubCargoAlign(e.target.value as TextAlignOption)}
+                          className="mt-1 block w-full border border-gray-300 rounded-md shadow-sm py-1 px-2 text-xs bg-white"
+                        >
+                          <option value="left">Izquierda</option>
+                          <option value="center">Centro</option>
+                          <option value="right">Derecha</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-xs text-gray-500">Tamaño</label>
+                        <input type="number" value={fontSizeSubCargo} onChange={e => setFontSizeSubCargo(Number(e.target.value))} className="mt-1 block w-full border border-gray-300 rounded-md shadow-sm py-1 px-2 text-xs" />
+                      </div>
+                      <div>
+                        <label className="block text-xs text-gray-500">Color Texto</label>
+                        <input type="color" value={fontColorSubCargo} onChange={e => setFontColorSubCargo(e.target.value)} className="mt-1 block w-full h-7 border border-gray-300 rounded-md shadow-sm" />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="block text-xs text-gray-500">Posición X (%)</label>
+                        <input type="number" value={posSubCargoX} onChange={e => setPosSubCargoX(Number(e.target.value))} className="mt-1 block w-full border border-gray-300 rounded-md shadow-sm py-1 px-2 text-xs" />
+                      </div>
+                      <div>
+                        <label className="block text-xs text-gray-500">Posición Y (%)</label>
+                        <input type="number" value={posSubCargoY} onChange={e => setPosSubCargoY(Number(e.target.value))} className="mt-1 block w-full border border-gray-300 rounded-md shadow-sm py-1 px-2 text-xs" />
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-4 text-xs text-gray-700">
+                      <label className="flex items-center gap-1.5 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={subCargoBold}
+                          onChange={e => setSubCargoBold(e.target.checked)}
+                          className="rounded border-gray-300 text-primary focus:ring-primary"
+                        />
+                        Negrita
+                      </label>
+                      <label className="flex items-center gap-1.5 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={subCargoUppercase}
+                          onChange={e => setSubCargoUppercase(e.target.checked)}
+                          className="rounded border-gray-300 text-primary focus:ring-primary"
+                        />
+                        Mayúsculas
+                      </label>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* INSIGNIAS DE ESPECIALIDADES (HASTA MÁXIMO 4) */}
+              <div className="border-t border-gray-200 pt-4">
+                <div className="flex items-center justify-between mb-2">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <h3 className="text-sm font-semibold text-gray-900">Especialidades (Debajo del Nombre)</h3>
+                      <span
+                        className={`text-[11px] font-bold px-2 py-0.5 rounded ${
+                          selectedEspecialidades.length >= MAX_CARNET_ESPECIALIDADES
+                            ? 'bg-amber-100 text-amber-800'
+                            : 'bg-emerald-100 text-emerald-800'
+                        }`}
+                      >
+                        {selectedEspecialidades.length} / {MAX_CARNET_ESPECIALIDADES}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-gray-500">
+                      Agrega hasta 4 especialidades (ej. APAA, Vertical, Vehicular) y define relleno o contorno.
+                    </p>
+                  </div>
+                  <label className="flex items-center cursor-pointer shrink-0">
+                    <span className="mr-2 text-xs text-gray-500">Mostrar</span>
+                    <div className="relative">
+                      <input type="checkbox" className="sr-only" checked={showEspecialidades} onChange={e => setShowEspecialidades(e.target.checked)} />
+                      <div className={`block w-8 h-5 rounded-full ${showEspecialidades ? 'bg-primary' : 'bg-gray-300'}`}></div>
+                      <div className={`dot absolute left-1 top-1 bg-white w-3 h-3 rounded-full transition ${showEspecialidades ? 'transform translate-x-3' : ''}`}></div>
+                    </div>
+                  </label>
+                </div>
+
+                {showEspecialidades && (
+                  <div className="space-y-3">
+                    {/* Lista de insignias seleccionadas con estilo individual Relleno / Contorno y colores */}
+                    {selectedEspecialidades.length > 0 ? (
+                      <div className="space-y-2">
+                        {selectedEspecialidades.map((chip, idx) => {
+                          const resolved = resolveChipStyle(chip);
+                          const isOutline = resolved.variant === 'outline';
+                          return (
+                            <div
+                              key={`${chip.label}-${idx}`}
+                              className="p-2.5 rounded-lg border border-gray-200 bg-gray-50/70 space-y-2"
+                            >
+                              <div className="flex items-center justify-between gap-2 flex-wrap">
+                                <span
+                                  className="inline-flex items-center px-3 py-0.5 text-xs font-bold"
+                                  style={{
+                                    borderRadius: `${Math.min(espBorderRadius, 999)}px`,
+                                    backgroundColor: isOutline ? 'transparent' : resolved.bgColor,
+                                    color: resolved.textColor,
+                                    border: isOutline
+                                      ? `${Math.max(1.5, Math.min(espBorderWidth, 3))}px solid ${resolved.borderColor}`
+                                      : '1.5px solid transparent',
+                                  }}
+                                >
+                                  {espUppercase ? chip.label.toUpperCase() : chip.label}
+                                </span>
+
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleUpdateEspecialidadChipStyle(idx, {
+                                        variant: isOutline ? 'filled' : 'outline',
+                                      })
+                                    }
+                                    className={`px-2 py-1 rounded text-[11px] font-semibold border transition-colors cursor-pointer ${
+                                      isOutline
+                                        ? 'bg-white border-emerald-600 text-emerald-700 hover:bg-emerald-50'
+                                        : 'bg-emerald-700 border-emerald-700 text-white hover:bg-emerald-800'
+                                    }`}
+                                    title="Alternar entre fondo sólido o solo contorno"
+                                  >
+                                    {isOutline ? 'Solo contorno' : 'Con relleno'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleRemoveEspecialidadChip(idx)}
+                                    className="p-1 text-red-500 hover:text-red-700 hover:bg-red-50 rounded cursor-pointer"
+                                    title="Quitar especialidad"
+                                  >
+                                    <X className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              </div>
+
+                              <div className="grid grid-cols-2 gap-2">
+                                <label className="flex items-center justify-between gap-2 text-[11px] text-gray-600 bg-white border border-gray-200 rounded px-2 py-1">
+                                  <span>{isOutline ? 'Color contorno' : 'Color fondo'}</span>
+                                  <input
+                                    type="color"
+                                    value={isOutline ? resolved.borderColor : resolved.bgColor}
+                                    onChange={e =>
+                                      handleUpdateEspecialidadChipStyle(
+                                        idx,
+                                        isOutline ? { borderColor: e.target.value } : { bgColor: e.target.value }
+                                      )
+                                    }
+                                    className="h-5 w-7 border-0 p-0 bg-transparent cursor-pointer"
+                                  />
+                                </label>
+                                <label className="flex items-center justify-between gap-2 text-[11px] text-gray-600 bg-white border border-gray-200 rounded px-2 py-1">
+                                  <span>Color texto</span>
+                                  <input
+                                    type="color"
+                                    value={resolved.textColor}
+                                    onChange={e =>
+                                      handleUpdateEspecialidadChipStyle(idx, { textColor: e.target.value })
+                                    }
+                                    className="h-5 w-7 border-0 p-0 bg-transparent cursor-pointer"
+                                  />
+                                </label>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <div className="text-xs text-gray-500 bg-gray-50 border border-dashed border-gray-300 rounded-md p-2.5 text-center">
+                        Sin especialidades seleccionadas para este carnet. Agrega abajo hasta {MAX_CARNET_ESPECIALIDADES}.
+                      </div>
+                    )}
+
+                    {/* Agregar rápido desde catálogo o personalizado */}
+                    {selectedEspecialidades.length < MAX_CARNET_ESPECIALIDADES && (
+                      <div className="space-y-2">
+                        <div className="flex flex-wrap gap-1.5">
+                          {especialidadesCatalog
+                            .filter(
+                              (esp) =>
+                                !selectedEspecialidades.some(
+                                  (sel) => sel.label.toLowerCase() === esp.toLowerCase()
+                                )
+                            )
+                            .map((esp) => (
+                              <button
+                                key={esp}
+                                type="button"
+                                onClick={() => handleAddEspecialidadChip(esp)}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded border border-emerald-200 bg-emerald-50/70 hover:bg-emerald-100 text-emerald-900 text-[11px] font-medium transition-colors cursor-pointer"
+                              >
+                                <Plus className="w-3 h-3" />
+                                {esp}
+                              </button>
+                            ))}
+                        </div>
+
+                        <div className="flex gap-1.5">
+                          <input
+                            type="text"
+                            value={customEspInput}
+                            onChange={e => setCustomEspInput(e.target.value)}
+                            onKeyDown={e => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                handleAddEspecialidadChip(customEspInput);
+                                setCustomEspInput('');
+                              }
+                            }}
+                            placeholder="Otra especialidad (ej. BREC, Acuático)..."
+                            className="flex-1 border border-gray-300 rounded-md shadow-sm py-1 px-2.5 text-xs focus:ring-primary focus:border-primary"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              handleAddEspecialidadChip(customEspInput);
+                              setCustomEspInput('');
+                            }}
+                            disabled={!customEspInput.trim()}
+                            className="px-2.5 py-1 rounded-md bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800 disabled:opacity-40 cursor-pointer"
+                          >
+                            Agregar
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Estilo predeterminado y geometría de las insignias */}
+                    <div className="p-2.5 rounded-lg border border-gray-200 bg-slate-50/70 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-semibold text-gray-700">
+                          Estilo predeterminado y posición (se guarda con el diseño)
+                        </span>
+                        <label className="flex items-center gap-1 text-[11px] text-gray-600 cursor-pointer select-none">
+                          <input
+                            type="checkbox"
+                            checked={espUppercase}
+                            onChange={e => setEspUppercase(e.target.checked)}
+                            className="rounded border-gray-300 text-primary focus:ring-primary"
+                          />
+                          Mayúsculas
+                        </label>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <label className="block text-[11px] text-gray-500">Estilo base</label>
+                          <select
+                            value={espDefaultVariant}
+                            onChange={e => setEspDefaultVariant(e.target.value as 'filled' | 'outline')}
+                            className="mt-1 block w-full border border-gray-300 rounded-md py-1 px-2 text-xs bg-white"
+                          >
+                            <option value="filled">Con relleno</option>
+                            <option value="outline">Solo contorno</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-[11px] text-gray-500">Tamaño texto</label>
+                          <input type="number" value={fontSizeEsp} onChange={e => setFontSizeEsp(Number(e.target.value))} className="mt-1 block w-full border border-gray-300 rounded-md py-1 px-2 text-xs bg-white" />
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-4 gap-2">
+                        <div>
+                          <label className="block text-[10px] text-gray-500 truncate">Fondo</label>
+                          <input type="color" value={espBgColor} onChange={e => setEspBgColor(e.target.value)} className="mt-1 block w-full h-7 border border-gray-300 rounded-md" />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] text-gray-500 truncate">Txt Relleno</label>
+                          <input type="color" value={espTextColor} onChange={e => setEspTextColor(e.target.value)} className="mt-1 block w-full h-7 border border-gray-300 rounded-md" />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] text-gray-500 truncate">Contorno</label>
+                          <input type="color" value={espBorderColor} onChange={e => setEspBorderColor(e.target.value)} className="mt-1 block w-full h-7 border border-gray-300 rounded-md" />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] text-gray-500 truncate">Txt Contorno</label>
+                          <input type="color" value={espOutlineTextColor} onChange={e => setEspOutlineTextColor(e.target.value)} className="mt-1 block w-full h-7 border border-gray-300 rounded-md" />
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <label className="block text-[11px] text-gray-500">Posición X (%)</label>
+                          <input type="number" value={posEspX} onChange={e => setPosEspX(Number(e.target.value))} className="mt-1 block w-full border border-gray-300 rounded-md py-1 px-2 text-xs bg-white" />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] text-gray-500">Posición Y (%)</label>
+                          <input type="number" value={posEspY} onChange={e => setPosEspY(Number(e.target.value))} className="mt-1 block w-full border border-gray-300 rounded-md py-1 px-2 text-xs bg-white" />
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-5 gap-1.5">
+                        <div>
+                          <label className="block text-[10px] text-gray-500">Pad X</label>
+                          <input type="number" value={espPaddingX} onChange={e => setEspPaddingX(Number(e.target.value))} className="mt-1 block w-full border border-gray-300 rounded-md py-1 px-1.5 text-xs bg-white" />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] text-gray-500">Pad Y</label>
+                          <input type="number" value={espPaddingY} onChange={e => setEspPaddingY(Number(e.target.value))} className="mt-1 block w-full border border-gray-300 rounded-md py-1 px-1.5 text-xs bg-white" />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] text-gray-500">Espacio</label>
+                          <input type="number" value={espGap} onChange={e => setEspGap(Number(e.target.value))} className="mt-1 block w-full border border-gray-300 rounded-md py-1 px-1.5 text-xs bg-white" />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] text-gray-500">Radio</label>
+                          <input type="number" value={espBorderRadius} onChange={e => setEspBorderRadius(Number(e.target.value))} className="mt-1 block w-full border border-gray-300 rounded-md py-1 px-1.5 text-xs bg-white" />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] text-gray-500">Borde</label>
+                          <input type="number" step="0.5" value={espBorderWidth} onChange={e => setEspBorderWidth(Number(e.target.value))} className="mt-1 block w-full border border-gray-300 rounded-md py-1 px-1.5 text-xs bg-white" />
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+
               <div className="border-t border-gray-200 pt-4">
                 <h3 className="text-sm font-medium text-gray-900 mb-2">Foto del Socorrista</h3>
                 <div className="grid grid-cols-3 gap-2">
@@ -2196,159 +3253,6 @@ export default function GenerarCarnet() {
                   </div>
                 </div>
               </div>
-
-              <div className="border-t border-gray-200 pt-4">
-                <div className="flex items-center justify-between mb-2">
-                  <h3 className="text-sm font-medium text-gray-900">Cargo Institucional</h3>
-                  <label className="flex items-center cursor-pointer">
-                    <span className="mr-2 text-xs text-gray-500">Fondo</span>
-                    <div className="relative">
-                      <input type="checkbox" className="sr-only" checked={showBgCargo} onChange={e => setShowBgCargo(e.target.checked)} />
-                      <div className={`block w-8 h-5 rounded-full ${showBgCargo ? 'bg-primary' : 'bg-gray-300'}`}></div>
-                      <div className={`dot absolute left-1 top-1 bg-white w-3 h-3 rounded-full transition ${showBgCargo ? 'transform translate-x-3' : ''}`}></div>
-                    </div>
-                  </label>
-                </div>
-                <div className="grid grid-cols-3 gap-2 mb-2">
-                  <div>
-                    <label className="block text-xs text-gray-500">Tamaño</label>
-                    <input type="number" value={fontSizeCargo} onChange={e => setFontSizeCargo(Number(e.target.value))} className="mt-1 block w-full border-gray-300 rounded-md shadow-sm focus:ring-primary focus:border-primary sm:text-sm" />
-                  </div>
-                  <div>
-                    <label className="block text-xs text-gray-500">Ancho Fondo (%)</label>
-                    <input type="number" value={bgCargoWidth} onChange={e => setBgCargoWidth(Number(e.target.value))} className="mt-1 block w-full border-gray-300 rounded-md shadow-sm focus:ring-primary focus:border-primary sm:text-sm" />
-                  </div>
-                  <div>
-                    <label className="block text-xs text-gray-500">Alto Fondo (px)</label>
-                    <input type="number" value={bgCargoHeight} onChange={e => setBgCargoHeight(Number(e.target.value))} className="mt-1 block w-full border-gray-300 rounded-md shadow-sm focus:ring-primary focus:border-primary sm:text-sm" />
-                  </div>
-                </div>
-                <div className="grid grid-cols-3 gap-2 mb-2">
-                  <div>
-                    <label className="block text-xs text-gray-500">Color Texto</label>
-                    <input type="color" value={fontColorCargo} onChange={e => setFontColorCargo(e.target.value)} className="mt-1 block w-full h-8 border-gray-300 rounded-md shadow-sm" />
-                  </div>
-                  <div>
-                    <label className="block text-xs text-gray-500">Color Fondo</label>
-                    <input type="color" value={bgColorCargo} onChange={e => setBgColorCargo(e.target.value)} disabled={!showBgCargo} className="mt-1 block w-full h-8 border-gray-300 rounded-md shadow-sm disabled:opacity-50" />
-                  </div>
-                  <div>
-                    <label className="block text-xs text-gray-500">Redondez</label>
-                    <input type="number" value={borderRadiusCargo} onChange={e => setBorderRadiusCargo(Number(e.target.value))} disabled={!showBgCargo} className="mt-1 block w-full border-gray-300 rounded-md shadow-sm focus:ring-primary focus:border-primary sm:text-sm disabled:opacity-50" />
-                  </div>
-                </div>
-                <div className="grid grid-cols-2 gap-4">
-                  <div>
-                    <label className="block text-xs text-gray-500">Posición X (%)</label>
-                    <input type="number" value={posCargoX} onChange={e => setPosCargoX(Number(e.target.value))} className="mt-1 block w-full border-gray-300 rounded-md shadow-sm focus:ring-primary focus:border-primary sm:text-sm" />
-                  </div>
-                  <div>
-                    <label className="block text-xs text-gray-500">Posición Y (%)</label>
-                    <input type="number" value={posCargoY} onChange={e => setPosCargoY(Number(e.target.value))} className="mt-1 block w-full border-gray-300 rounded-md shadow-sm focus:ring-primary focus:border-primary sm:text-sm" />
-                  </div>
-                </div>
-
-                {/* Cargos Secundarios / Especialidades debajo del Cargo Principal */}
-                <div className="mt-3 pt-3 border-t border-dashed border-gray-200 space-y-2.5">
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <h4 className="text-xs font-semibold text-gray-800">Cargos Secundarios / Especialidades</h4>
-                      <p className="text-[11px] text-gray-500">
-                        {selectedSocorrista && parseCargosSecundarios(selectedSocorrista.cargos_secundarios).length > 0
-                          ? `Asignados: ${parseCargosSecundarios(selectedSocorrista.cargos_secundarios).join(cargoSecundarioSeparator)}`
-                          : 'Se muestran en línea secundaria debajo del cargo principal'}
-                      </p>
-                    </div>
-                    <label className="flex items-center cursor-pointer">
-                      <span className="mr-2 text-xs text-gray-500">Mostrar</span>
-                      <div className="relative">
-                        <input type="checkbox" className="sr-only" checked={showCargoSecundario} onChange={e => setShowCargoSecundario(e.target.checked)} />
-                        <div className={`block w-8 h-5 rounded-full ${showCargoSecundario ? 'bg-primary' : 'bg-gray-300'}`}></div>
-                        <div className={`dot absolute left-1 top-1 bg-white w-3 h-3 rounded-full transition ${showCargoSecundario ? 'transform translate-x-3' : ''}`}></div>
-                      </div>
-                    </label>
-                  </div>
-                  {showCargoSecundario && (
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                      <div>
-                        <label className="block text-[11px] text-gray-500">Tamaño Sec.</label>
-                        <input type="number" value={fontSizeCargoSecundario} onChange={e => setFontSizeCargoSecundario(Number(e.target.value))} className="mt-1 block w-full border-gray-300 rounded-md shadow-sm focus:ring-primary focus:border-primary text-xs" />
-                      </div>
-                      <div>
-                        <label className="block text-[11px] text-gray-500">Color Sec.</label>
-                        <input type="color" value={fontColorCargoSecundario} onChange={e => setFontColorCargoSecundario(e.target.value)} className="mt-1 block w-full h-7 border-gray-300 rounded-md shadow-sm" />
-                      </div>
-                      <div>
-                        <label className="block text-[11px] text-gray-500">Separador</label>
-                        <select value={cargoSecundarioSeparator} onChange={e => setCargoSecundarioSeparator(e.target.value)} className="mt-1 block w-full border-gray-300 rounded-md shadow-sm focus:ring-primary focus:border-primary text-xs">
-                          <option value=" | ">Barra ( | )</option>
-                          <option value=" • ">Punto ( • )</option>
-                          <option value=" - ">Guion ( - )</option>
-                          <option value=" / ">Diagonal ( / )</option>
-                        </select>
-                      </div>
-                      <div>
-                        <label className="block text-[11px] text-gray-500">Espacio Y (px)</label>
-                        <input type="number" value={cargoSecundarioGap} onChange={e => setCargoSecundarioGap(Number(e.target.value))} className="mt-1 block w-full border-gray-300 rounded-md shadow-sm focus:ring-primary focus:border-primary text-xs" />
-                      </div>
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              {selectedSocorrista?.cargo_administrativo && (
-                <div className="border-t border-gray-200 pt-4">
-                  <div className="flex items-center justify-between mb-2">
-                    <h3 className="text-sm font-medium text-gray-900">Cargo Administrativo</h3>
-                    <label className="flex items-center cursor-pointer">
-                      <span className="mr-2 text-xs text-gray-500">Fondo</span>
-                      <div className="relative">
-                        <input type="checkbox" className="sr-only" checked={showBgCargoAdmin} onChange={e => setShowBgCargoAdmin(e.target.checked)} />
-                        <div className={`block w-8 h-5 rounded-full ${showBgCargoAdmin ? 'bg-primary' : 'bg-gray-300'}`}></div>
-                        <div className={`dot absolute left-1 top-1 bg-white w-3 h-3 rounded-full transition ${showBgCargoAdmin ? 'transform translate-x-3' : ''}`}></div>
-                      </div>
-                    </label>
-                  </div>
-                  <div className="grid grid-cols-3 gap-2 mb-2">
-                    <div>
-                      <label className="block text-xs text-gray-500">Tamaño</label>
-                      <input type="number" value={fontSizeCargoAdmin} onChange={e => setFontSizeCargoAdmin(Number(e.target.value))} className="mt-1 block w-full border-gray-300 rounded-md shadow-sm focus:ring-primary focus:border-primary sm:text-sm" />
-                    </div>
-                    <div>
-                      <label className="block text-xs text-gray-500">Ancho Fondo (%)</label>
-                      <input type="number" value={bgCargoAdminWidth} onChange={e => setBgCargoAdminWidth(Number(e.target.value))} className="mt-1 block w-full border-gray-300 rounded-md shadow-sm focus:ring-primary focus:border-primary sm:text-sm" />
-                    </div>
-                    <div>
-                      <label className="block text-xs text-gray-500">Alto Fondo (px)</label>
-                      <input type="number" value={bgCargoAdminHeight} onChange={e => setBgCargoAdminHeight(Number(e.target.value))} className="mt-1 block w-full border-gray-300 rounded-md shadow-sm focus:ring-primary focus:border-primary sm:text-sm" />
-                    </div>
-                  </div>
-                  <div className="grid grid-cols-3 gap-2 mb-2">
-                    <div>
-                      <label className="block text-xs text-gray-500">Color Texto</label>
-                      <input type="color" value={fontColorCargoAdmin} onChange={e => setFontColorCargoAdmin(e.target.value)} className="mt-1 block w-full h-8 border-gray-300 rounded-md shadow-sm" />
-                    </div>
-                    <div>
-                      <label className="block text-xs text-gray-500">Color Fondo</label>
-                      <input type="color" value={bgColorCargoAdmin} onChange={e => setBgColorCargoAdmin(e.target.value)} disabled={!showBgCargoAdmin} className="mt-1 block w-full h-8 border-gray-300 rounded-md shadow-sm disabled:opacity-50" />
-                    </div>
-                    <div>
-                      <label className="block text-xs text-gray-500">Redondez</label>
-                      <input type="number" value={borderRadiusCargoAdmin} onChange={e => setBorderRadiusCargoAdmin(Number(e.target.value))} disabled={!showBgCargoAdmin} className="mt-1 block w-full border-gray-300 rounded-md shadow-sm focus:ring-primary focus:border-primary sm:text-sm disabled:opacity-50" />
-                    </div>
-                  </div>
-                  <div className="grid grid-cols-2 gap-4">
-                    <div>
-                      <label className="block text-xs text-gray-500">Posición X (%)</label>
-                      <input type="number" value={posCargoAdminX} onChange={e => setPosCargoAdminX(Number(e.target.value))} className="mt-1 block w-full border-gray-300 rounded-md shadow-sm focus:ring-primary focus:border-primary sm:text-sm" />
-                    </div>
-                    <div>
-                      <label className="block text-xs text-gray-500">Posición Y (%)</label>
-                      <input type="number" value={posCargoAdminY} onChange={e => setPosCargoAdminY(Number(e.target.value))} className="mt-1 block w-full border-gray-300 rounded-md shadow-sm focus:ring-primary focus:border-primary sm:text-sm" />
-                    </div>
-                  </div>
-                </div>
-              )}
 
               <div className="border-t border-gray-200 pt-4">
                 <h3 className="text-sm font-medium text-gray-900 mb-2">Seccional</h3>
@@ -2421,6 +3325,162 @@ export default function GenerarCarnet() {
                   </div>
                 </div>
               </div>
+
+              {/* Fecha de Vencimiento opcional */}
+              <div className="border-t border-gray-200 pt-4">
+                <div className="flex items-center justify-between mb-2">
+                  <div>
+                    <h3 className="text-sm font-medium text-gray-900">Fecha de Vencimiento</h3>
+                    <p className="text-[11px] text-gray-500">Actívalo solo si tu plantilla no la trae fija</p>
+                  </div>
+                  <label className="flex items-center cursor-pointer">
+                    <span className="mr-2 text-xs text-gray-500">Mostrar</span>
+                    <div className="relative">
+                      <input type="checkbox" className="sr-only" checked={showVencimiento} onChange={e => setShowVencimiento(e.target.checked)} />
+                      <div className={`block w-8 h-5 rounded-full ${showVencimiento ? 'bg-primary' : 'bg-gray-300'}`}></div>
+                      <div className={`dot absolute left-1 top-1 bg-white w-3 h-3 rounded-full transition ${showVencimiento ? 'transform translate-x-3' : ''}`}></div>
+                    </div>
+                  </label>
+                </div>
+                {showVencimiento && (
+                  <div className="space-y-2">
+                    <div>
+                      <label className="block text-xs text-gray-500">Texto (ej. 31/12/2028)</label>
+                      <input type="text" value={vencimientoText} onChange={e => setVencimientoText(e.target.value)} className="mt-1 block w-full border border-gray-300 rounded-md py-1 px-2.5 text-xs" />
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="block text-xs text-gray-500">Tamaño</label>
+                        <input type="number" value={fontSizeVencimiento} onChange={e => setFontSizeVencimiento(Number(e.target.value))} className="mt-1 block w-full border border-gray-300 rounded-md py-1 px-2 text-xs" />
+                      </div>
+                      <div>
+                        <label className="block text-xs text-gray-500">Color</label>
+                        <input type="color" value={fontColorVencimiento} onChange={e => setFontColorVencimiento(e.target.value)} className="mt-1 block w-full h-7 border border-gray-300 rounded-md" />
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="block text-xs text-gray-500">Posición X (%)</label>
+                        <input type="number" value={posVencimientoX} onChange={e => setPosVencimientoX(Number(e.target.value))} className="mt-1 block w-full border border-gray-300 rounded-md py-1 px-2 text-xs" />
+                      </div>
+                      <div>
+                        <label className="block text-xs text-gray-500">Posición Y (%)</label>
+                        <input type="number" value={posVencimientoY} onChange={e => setPosVencimientoY(Number(e.target.value))} className="mt-1 block w-full border border-gray-300 rounded-md py-1 px-2 text-xs" />
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Opciones heredadas para plantillas anteriores */}
+              <div className="border-t border-gray-200 pt-4 space-y-3">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h4 className="text-xs font-semibold text-gray-700">Línea de texto de especialidades (modo clásico)</h4>
+                    <p className="text-[11px] text-gray-500">Opcional para plantillas anteriores sin insignias</p>
+                  </div>
+                  <label className="flex items-center cursor-pointer">
+                    <div className="relative">
+                      <input type="checkbox" className="sr-only" checked={showCargoSecundario} onChange={e => setShowCargoSecundario(e.target.checked)} />
+                      <div className={`block w-8 h-5 rounded-full ${showCargoSecundario ? 'bg-primary' : 'bg-gray-300'}`}></div>
+                      <div className={`dot absolute left-1 top-1 bg-white w-3 h-3 rounded-full transition ${showCargoSecundario ? 'transform translate-x-3' : ''}`}></div>
+                    </div>
+                  </label>
+                </div>
+                {showCargoSecundario && (
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    <div>
+                      <label className="block text-[11px] text-gray-500">Tamaño</label>
+                      <input type="number" value={fontSizeCargoSecundario} onChange={e => setFontSizeCargoSecundario(Number(e.target.value))} className="mt-1 block w-full border border-gray-300 rounded-md py-1 px-2 text-xs" />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-gray-500">Color</label>
+                      <input type="color" value={fontColorCargoSecundario} onChange={e => setFontColorCargoSecundario(e.target.value)} className="mt-1 block w-full h-7 border border-gray-300 rounded-md" />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-gray-500">Separador</label>
+                      <select value={cargoSecundarioSeparator} onChange={e => setCargoSecundarioSeparator(e.target.value)} className="mt-1 block w-full border border-gray-300 rounded-md py-1 px-2 text-xs bg-white">
+                        <option value=" | ">Barra ( | )</option>
+                        <option value=" • ">Punto ( • )</option>
+                        <option value=" - ">Guion ( - )</option>
+                        <option value=" / ">Diagonal ( / )</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-gray-500">Espacio Y (px)</label>
+                      <input type="number" value={cargoSecundarioGap} onChange={e => setCargoSecundarioGap(Number(e.target.value))} className="mt-1 block w-full border border-gray-300 rounded-md py-1 px-2 text-xs" />
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex items-center justify-between pt-2 border-t border-dashed border-gray-200">
+                  <div>
+                    <h4 className="text-xs font-semibold text-gray-700">Caja adicional de Cargo Administrativo</h4>
+                    <p className="text-[11px] text-gray-500">Solo para plantillas que requieren doble caja</p>
+                  </div>
+                  <label className="flex items-center cursor-pointer">
+                    <div className="relative">
+                      <input type="checkbox" className="sr-only" checked={showCargoAdminLegacy} onChange={e => setShowCargoAdminLegacy(e.target.checked)} />
+                      <div className={`block w-8 h-5 rounded-full ${showCargoAdminLegacy ? 'bg-primary' : 'bg-gray-300'}`}></div>
+                      <div className={`dot absolute left-1 top-1 bg-white w-3 h-3 rounded-full transition ${showCargoAdminLegacy ? 'transform translate-x-3' : ''}`}></div>
+                    </div>
+                  </label>
+                </div>
+
+                {showCargoAdminLegacy && (
+                  <div className="space-y-2 pt-1">
+                    <div className="flex items-center justify-end">
+                      <label className="flex items-center cursor-pointer">
+                        <span className="mr-2 text-xs text-gray-500">Fondo</span>
+                        <div className="relative">
+                          <input type="checkbox" className="sr-only" checked={showBgCargoAdmin} onChange={e => setShowBgCargoAdmin(e.target.checked)} />
+                          <div className={`block w-8 h-5 rounded-full ${showBgCargoAdmin ? 'bg-primary' : 'bg-gray-300'}`}></div>
+                          <div className={`dot absolute left-1 top-1 bg-white w-3 h-3 rounded-full transition ${showBgCargoAdmin ? 'transform translate-x-3' : ''}`}></div>
+                        </div>
+                      </label>
+                    </div>
+                    <div className="grid grid-cols-3 gap-2">
+                      <div>
+                        <label className="block text-xs text-gray-500">Tamaño</label>
+                        <input type="number" value={fontSizeCargoAdmin} onChange={e => setFontSizeCargoAdmin(Number(e.target.value))} className="mt-1 block w-full border border-gray-300 rounded-md py-1 px-2 text-xs" />
+                      </div>
+                      <div>
+                        <label className="block text-xs text-gray-500">Ancho Fondo (%)</label>
+                        <input type="number" value={bgCargoAdminWidth} onChange={e => setBgCargoAdminWidth(Number(e.target.value))} className="mt-1 block w-full border border-gray-300 rounded-md py-1 px-2 text-xs" />
+                      </div>
+                      <div>
+                        <label className="block text-xs text-gray-500">Alto Fondo (px)</label>
+                        <input type="number" value={bgCargoAdminHeight} onChange={e => setBgCargoAdminHeight(Number(e.target.value))} className="mt-1 block w-full border border-gray-300 rounded-md py-1 px-2 text-xs" />
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-3 gap-2">
+                      <div>
+                        <label className="block text-xs text-gray-500">Color Texto</label>
+                        <input type="color" value={fontColorCargoAdmin} onChange={e => setFontColorCargoAdmin(e.target.value)} className="mt-1 block w-full h-7 border border-gray-300 rounded-md" />
+                      </div>
+                      <div>
+                        <label className="block text-xs text-gray-500">Color Fondo</label>
+                        <input type="color" value={bgColorCargoAdmin} onChange={e => setBgColorCargoAdmin(e.target.value)} disabled={!showBgCargoAdmin} className="mt-1 block w-full h-7 border border-gray-300 rounded-md disabled:opacity-50" />
+                      </div>
+                      <div>
+                        <label className="block text-xs text-gray-500">Redondez</label>
+                        <input type="number" value={borderRadiusCargoAdmin} onChange={e => setBorderRadiusCargoAdmin(Number(e.target.value))} disabled={!showBgCargoAdmin} className="mt-1 block w-full border border-gray-300 rounded-md py-1 px-2 text-xs disabled:opacity-50" />
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="block text-xs text-gray-500">Posición X (%)</label>
+                        <input type="number" value={posCargoAdminX} onChange={e => setPosCargoAdminX(Number(e.target.value))} className="mt-1 block w-full border border-gray-300 rounded-md py-1 px-2 text-xs" />
+                      </div>
+                      <div>
+                        <label className="block text-xs text-gray-500">Posición Y (%)</label>
+                        <input type="number" value={posCargoAdminY} onChange={e => setPosCargoAdminY(Number(e.target.value))} className="mt-1 block w-full border border-gray-300 rounded-md py-1 px-2 text-xs" />
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+
 
               <div className="border-t border-gray-200 pt-4">
                 <div className="flex items-center justify-between mb-2">

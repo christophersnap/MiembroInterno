@@ -26,6 +26,7 @@ import {
   CargoAssignmentRulesMap,
   DEFAULT_CARGOS_ADMINISTRATIVOS,
   DEFAULT_CARGOS_INSTITUCIONALES,
+  DEFAULT_ESPECIALIDADES,
   DEFAULT_CARGOS_JDN,
   JDN_PERIODO_ACTUAL,
   JdnSlotView,
@@ -69,6 +70,7 @@ export default function ConfiguracionCargos({ onSuccess }: ConfiguracionCargosPr
   const canAssignJdn = isAdmin || Boolean(permissions?.assign_jdn_cargos);
 
   const [institucionales, setInstitucionales] = useState<string[]>(DEFAULT_CARGOS_INSTITUCIONALES);
+  const [especialidades, setEspecialidades] = useState<string[]>(DEFAULT_ESPECIALIDADES);
   const [administrativos, setAdministrativos] = useState<string[]>(DEFAULT_CARGOS_ADMINISTRATIVOS);
   const [asignacionReglas, setAsignacionReglas] = useState<CargoAssignmentRulesMap>({});
   const [loading, setLoading] = useState(true);
@@ -76,6 +78,8 @@ export default function ConfiguracionCargos({ onSuccess }: ConfiguracionCargosPr
 
   const [newInst, setNewInst] = useState('');
   const [newInstScope, setNewInstScope] = useState<CargoAssignScope>('todos');
+  const [newEsp, setNewEsp] = useState('');
+  const [newEspScope, setNewEspScope] = useState<CargoAssignScope>('todos');
   const [newAdmin, setNewAdmin] = useState('');
   const [newAdminScope, setNewAdminScope] = useState<CargoAssignScope>('seccional');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -83,6 +87,8 @@ export default function ConfiguracionCargos({ onSuccess }: ConfiguracionCargosPr
 
   const [editingInstIdx, setEditingInstIdx] = useState<number | null>(null);
   const [editingInstVal, setEditingInstVal] = useState('');
+  const [editingEspIdx, setEditingEspIdx] = useState<number | null>(null);
+  const [editingEspVal, setEditingEspVal] = useState('');
   const [editingAdminIdx, setEditingAdminIdx] = useState<number | null>(null);
   const [editingAdminVal, setEditingAdminVal] = useState('');
 
@@ -124,6 +130,7 @@ export default function ConfiguracionCargos({ onSuccess }: ConfiguracionCargosPr
     loadCargosCatalog().then((res) => {
       if (!active) return;
       setInstitucionales(res.institucionales);
+      setEspecialidades(res.especialidades || DEFAULT_ESPECIALIDADES);
       setAdministrativos(res.administrativos);
       setAsignacionReglas(res.asignacionReglas || {});
       setLoading(false);
@@ -152,7 +159,7 @@ export default function ConfiguracionCargos({ onSuccess }: ConfiguracionCargosPr
       const { data, error } = await supabase
         .from('socorristas')
         .select(
-          'id, primer_nombre, segundo_nombre, primer_apellido, segundo_apellido, carnet, foto_url, seccional_id, cargo_institucional, estado, seccionales(nombre)'
+          'id, primer_nombre, segundo_nombre, primer_apellido, segundo_apellido, carnet, foto_url, seccional_id, cargo_institucional, estado, seccionales!socorristas_seccional_id_fkey(nombre)'
         )
         .order('primer_nombre', { ascending: true });
 
@@ -290,14 +297,14 @@ export default function ConfiguracionCargos({ onSuccess }: ConfiguracionCargosPr
     setAsignacionReglas((prev) => ({ ...prev, [key]: scope }));
   };
 
-  const addItem = (type: 'inst' | 'admin') => {
+  const addItem = (type: 'inst' | 'esp' | 'admin') => {
     setErrorMsg(null);
-    const raw = (type === 'inst' ? newInst : newAdmin).trim();
+    const raw = (type === 'inst' ? newInst : type === 'esp' ? newEsp : newAdmin).trim();
     if (!raw) return;
 
-    const targetList = type === 'inst' ? institucionales : administrativos;
+    const targetList = type === 'inst' ? institucionales : type === 'esp' ? especialidades : administrativos;
     if (targetList.some((item) => item.toLowerCase() === raw.toLowerCase())) {
-      setErrorMsg(`El cargo "${raw}" ya existe en la lista.`);
+      setErrorMsg(`"${raw}" ya existe en esta lista.`);
       return;
     }
 
@@ -305,6 +312,10 @@ export default function ConfiguracionCargos({ onSuccess }: ConfiguracionCargosPr
       setInstitucionales([...institucionales, raw]);
       setCargoRule(raw, newInstScope);
       setNewInst('');
+    } else if (type === 'esp') {
+      setEspecialidades([...especialidades, raw]);
+      setCargoRule(raw, newEspScope);
+      setNewEsp('');
     } else {
       setAdministrativos([...administrativos, raw]);
       setCargoRule(raw, newAdminScope);
@@ -312,33 +323,39 @@ export default function ConfiguracionCargos({ onSuccess }: ConfiguracionCargosPr
     }
   };
 
-  const moveItem = (type: 'inst' | 'admin', idx: number, dir: -1 | 1) => {
-    const list = type === 'inst' ? [...institucionales] : [...administrativos];
+  const moveItem = (type: 'inst' | 'esp' | 'admin', idx: number, dir: -1 | 1) => {
+    const list =
+      type === 'inst' ? [...institucionales] : type === 'esp' ? [...especialidades] : [...administrativos];
     const target = idx + dir;
     if (target < 0 || target >= list.length) return;
     [list[idx], list[target]] = [list[target], list[idx]];
     if (type === 'inst') setInstitucionales(list);
+    else if (type === 'esp') setEspecialidades(list);
     else setAdministrativos(list);
   };
 
-  const removeItem = (type: 'inst' | 'admin', idx: number) => {
+  const removeItem = (type: 'inst' | 'esp' | 'admin', idx: number) => {
     if (type === 'inst') {
       setInstitucionales(institucionales.filter((_, i) => i !== idx));
       if (editingInstIdx === idx) setEditingInstIdx(null);
+    } else if (type === 'esp') {
+      setEspecialidades(especialidades.filter((_, i) => i !== idx));
+      if (editingEspIdx === idx) setEditingEspIdx(null);
     } else {
       setAdministrativos(administrativos.filter((_, i) => i !== idx));
       if (editingAdminIdx === idx) setEditingAdminIdx(null);
     }
   };
 
-  const commitEdit = (type: 'inst' | 'admin', idx: number) => {
+  const commitEdit = (type: 'inst' | 'esp' | 'admin', idx: number) => {
     setErrorMsg(null);
-    const val = (type === 'inst' ? editingInstVal : editingAdminVal).trim();
+    const val = (type === 'inst' ? editingInstVal : type === 'esp' ? editingEspVal : editingAdminVal).trim();
     if (!val) return;
-    const list = type === 'inst' ? [...institucionales] : [...administrativos];
+    const list =
+      type === 'inst' ? [...institucionales] : type === 'esp' ? [...especialidades] : [...administrativos];
     const duplicate = list.some((item, i) => i !== idx && item.toLowerCase() === val.toLowerCase());
     if (duplicate) {
-      setErrorMsg(`El cargo "${val}" ya existe en la lista.`);
+      setErrorMsg(`"${val}" ya existe en esta lista.`);
       return;
     }
     const oldKey = normalizeCargoRuleKey(list[idx]);
@@ -355,6 +372,9 @@ export default function ConfiguracionCargos({ onSuccess }: ConfiguracionCargosPr
     if (type === 'inst') {
       setInstitucionales(list);
       setEditingInstIdx(null);
+    } else if (type === 'esp') {
+      setEspecialidades(list);
+      setEditingEspIdx(null);
     } else {
       setAdministrativos(list);
       setEditingAdminIdx(null);
@@ -371,18 +391,19 @@ export default function ConfiguracionCargos({ onSuccess }: ConfiguracionCargosPr
 
     setSaving(true);
     try {
-      await saveCargosCatalog(institucionales, administrativos, asignacionReglas);
+      await saveCargosCatalog(institucionales, administrativos, asignacionReglas, especialidades);
       await logActivity(
-        'Actualizó catálogo de cargos y reglas de asignación por nivel',
+        'Actualizó catálogo de cargos, especialidades y reglas de asignación por nivel',
         'Configuracion',
         'cargos_catalog',
         {
           total_institucionales: institucionales.length,
+          total_especialidades: especialidades.length,
           total_administrativos: administrativos.length,
           reglas_personalizadas: Object.keys(asignacionReglas).length,
         }
       );
-      const msg = 'Catálogo de Cargos y permisos de asignación individual guardados correctamente.';
+      const msg = 'Catálogo de Cargos, Especialidades y permisos de asignación guardados correctamente.';
       setSavedMsg(msg);
       onSuccess?.(msg);
       setTimeout(() => setSavedMsg(null), 4000);
@@ -806,6 +827,175 @@ export default function ConfiguracionCargos({ onSuccess }: ConfiguracionCargosPr
               </div>
             )}
           </div>
+        </div>
+      </div>
+
+      {/* TARJETA 3: ESPECIALIDADES OPERATIVAS Y TÉCNICAS (SEPARADAS DEL CARGO INSTITUCIONAL) */}
+      <div className="bg-white border border-teal-200/80 rounded-2xl shadow-xs overflow-hidden flex flex-col">
+        <div className="p-4 border-b border-teal-100 flex items-center justify-between gap-2 bg-teal-50/50">
+          <div className="flex items-center gap-2.5">
+            <div className="w-8 h-8 rounded-lg bg-teal-100 text-teal-700 flex items-center justify-center">
+              <Award className="w-4 h-4" />
+            </div>
+            <div>
+              <h3 className="text-xs font-bold text-slate-900">
+                Especialidades Operativas y Técnicas ({especialidades.length})
+              </h3>
+              <p className="text-[11px] text-slate-500">
+                Separadas del Cargo Institucional (ej. APAA, Vertical, Vehicular, BREC, Acuático). Se asignan al socorrista y hasta 4 se muestran como insignias en el Carnet Oficial.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setEspecialidades([...DEFAULT_ESPECIALIDADES])}
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-[11px] font-semibold text-slate-600 cursor-pointer shrink-0"
+            title="Restaurar especialidades predeterminadas"
+          >
+            <RotateCcw className="w-3 h-3" />
+            Predeterminadas
+          </button>
+        </div>
+
+        <div className="p-3.5 border-b border-slate-100 flex flex-col sm:flex-row gap-2">
+          <input
+            type="text"
+            value={newEsp}
+            onChange={(e) => setNewEsp(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                addItem('esp');
+              }
+            }}
+            placeholder="Ej. APAA, Vertical, Vehicular, BREC, Acuático, K9..."
+            className="flex-1 px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:border-teal-500 focus:ring-2 focus:ring-teal-500/15 outline-none"
+          />
+          <select
+            value={newEspScope}
+            onChange={(e) => setNewEspScope(e.target.value as CargoAssignScope)}
+            className="px-2.5 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl text-slate-700 font-medium outline-none"
+            title="Quién puede asignar esta especialidad"
+          >
+            {CARGO_ASSIGN_SCOPE_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.shortLabel}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            onClick={() => addItem('esp')}
+            className="inline-flex items-center justify-center gap-1 px-3.5 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold cursor-pointer shrink-0"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            Agregar
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:gap-px bg-slate-100 max-h-[360px] overflow-y-auto">
+          {especialidades.map((esp, idx) => {
+            const scope = getCargoAssignScope(esp, asignacionReglas);
+            return (
+              <div
+                key={`${esp}-${idx}`}
+                className="px-4 py-2.5 bg-white flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 hover:bg-slate-50/70"
+              >
+                <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                  <span className="w-5 h-5 rounded-md bg-teal-50 text-teal-700 text-[10px] font-bold flex items-center justify-center shrink-0 tabular-nums">
+                    {idx + 1}
+                  </span>
+                  {editingEspIdx === idx ? (
+                    <div className="flex items-center gap-1.5 flex-1">
+                      <input
+                        type="text"
+                        value={editingEspVal}
+                        onChange={(e) => setEditingEspVal(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            commitEdit('esp', idx);
+                          }
+                        }}
+                        autoFocus
+                        className="flex-1 px-2.5 py-1 text-xs border border-teal-400 rounded-lg outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => commitEdit('esp', idx)}
+                        className="p-1 text-emerald-600 hover:bg-emerald-50 rounded-md cursor-pointer"
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditingEspIdx(null)}
+                        className="p-1 text-slate-400 hover:bg-slate-100 rounded-md cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ) : (
+                    <span className="text-xs font-semibold text-slate-800 truncate">{esp}</span>
+                  )}
+                </div>
+
+                {editingEspIdx !== idx && (
+                  <div className="flex items-center gap-1 shrink-0">
+                    <select
+                      value={scope}
+                      onChange={(e) => setCargoRule(esp, e.target.value as CargoAssignScope)}
+                      aria-label={`Nivel de asignación para ${esp}`}
+                      className={`px-2 py-1 rounded-lg border text-[11px] font-semibold outline-none cursor-pointer ${SCOPE_BADGE_CLASSES[scope]}`}
+                    >
+                      {CARGO_ASSIGN_SCOPE_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value} className="bg-white text-slate-800">
+                          {opt.shortLabel}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      disabled={idx === 0}
+                      onClick={() => moveItem('esp', idx, -1)}
+                      className="p-1 rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-100 disabled:opacity-30 cursor-pointer"
+                      title="Subir"
+                    >
+                      <ArrowUp className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={idx === especialidades.length - 1}
+                      onClick={() => moveItem('esp', idx, 1)}
+                      className="p-1 rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-100 disabled:opacity-30 cursor-pointer"
+                      title="Bajar"
+                    >
+                      <ArrowDown className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingEspIdx(idx);
+                        setEditingEspVal(esp);
+                      }}
+                      className="p-1 rounded-md text-slate-400 hover:text-blue-600 hover:bg-blue-50 cursor-pointer"
+                      title="Editar nombre"
+                    >
+                      <Edit3 className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => removeItem('esp', idx)}
+                      className="p-1 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                      title="Eliminar"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
+              </div>
+            );
+          })}
         </div>
       </div>
 

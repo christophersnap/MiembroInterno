@@ -373,14 +373,14 @@ export default function CompraPdfPreviewModal({
               </div>
             )}
 
-            {visible.vehiculo && solicitud.es_para_vehiculo && (solicitud.vehiculo_placa || solicitud.vehiculo_descripcion) && (
+            {visible.vehiculo && (solicitud.vehiculo_placa || solicitud.vehiculo_descripcion || solicitud.equipo_nombre) && (
               <div className="md:col-span-2 bg-[#f3f4f6] rounded-xl p-3 border border-gray-200 grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <span className="text-[11px] font-bold text-gray-600 uppercase tracking-wider block mb-0.5">
-                    {config.pdfLabelVehiculo || 'Vehículo / Unidad'}:
+                    {config.pdfLabelVehiculo || 'Equipo / Vehículo'}:
                   </span>
                   <span className="font-semibold text-gray-900">
-                    {solicitud.vehiculo_descripcion || 'Unidad Institucional'}
+                    {solicitud.vehiculo_descripcion || solicitud.equipo_nombre || 'Unidad Institucional'}
                   </span>
                 </div>
                 {solicitud.vehiculo_placa && (

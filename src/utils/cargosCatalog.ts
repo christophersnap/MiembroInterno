@@ -4,14 +4,28 @@ import { getElSalvadorIsoTimestamp } from './dateUtils';
 
 export const DEFAULT_CARGOS_INSTITUCIONALES: string[] = [
   'Socorrista',
-  'APAA',
-  'Rescatista Vertical',
-  'TEM',
-  'Búsqueda y Rescate (BREC)',
-  'Rescatista Acuático',
+  'Rescatista',
+  'Téc. en Enfermería',
+  'Lic. en Enfermería',
+  'Médico',
+  'Paramédico / TEM',
   'Instructor',
   'Jefe de Brigada',
+  'Motorista',
   'Aspirante a Socorrista',
+];
+
+export const DEFAULT_ESPECIALIDADES: string[] = [
+  'APAA',
+  'Vertical',
+  'Vehicular',
+  'Acuático',
+  'BREC',
+  'TEM',
+  'Primera Respuesta',
+  'Comunicaciones',
+  'K9',
+  'Rescate en Montaña',
 ];
 
 export const DEFAULT_CARGOS_ADMINISTRATIVOS: string[] = [
@@ -99,10 +113,12 @@ export interface JdnSlotView {
 }
 
 const LS_INST_KEY = 'cv_cargos_institucionales_catalog';
+const LS_ESP_KEY = 'cv_especialidades_catalog';
 const LS_ADMIN_KEY = 'cv_cargos_administrativos_catalog';
 const LS_RULES_KEY = 'cv_cargos_asignacion_reglas';
 const LS_JDN_KEY = 'cv_jdn_asignaciones_2026_2028';
 
+const CONFIG_KEY_ESP = 'especialidades_catalog';
 const CONFIG_KEY_RULES = 'cargos_asignacion_reglas';
 const CONFIG_KEY_JDN = 'jdn_asignaciones_2026_2028';
 
@@ -220,30 +236,36 @@ export const normalizeCargoList = (raw: unknown, fallback: string[]): string[] =
 
 export const getCachedCargosCatalog = (): {
   institucionales: string[];
+  especialidades: string[];
   administrativos: string[];
   asignacionReglas: CargoAssignmentRulesMap;
 } => {
   let inst = [...DEFAULT_CARGOS_INSTITUCIONALES];
+  let esp = [...DEFAULT_ESPECIALIDADES];
   let admin = [...DEFAULT_CARGOS_ADMINISTRATIVOS];
   let asignacionReglas: CargoAssignmentRulesMap = {};
   try {
     const rawInst = localStorage.getItem(LS_INST_KEY);
     if (rawInst) inst = normalizeCargoList(rawInst, DEFAULT_CARGOS_INSTITUCIONALES);
+    const rawEsp = localStorage.getItem(LS_ESP_KEY);
+    if (rawEsp) esp = normalizeCargoList(rawEsp, DEFAULT_ESPECIALIDADES);
     const rawAdmin = localStorage.getItem(LS_ADMIN_KEY);
     if (rawAdmin) admin = normalizeCargoList(rawAdmin, DEFAULT_CARGOS_ADMINISTRATIVOS);
     const rawRules = localStorage.getItem(LS_RULES_KEY);
     if (rawRules) asignacionReglas = normalizeAssignmentRules(rawRules);
   } catch {}
-  return { institucionales: inst, administrativos: admin, asignacionReglas };
+  return { institucionales: inst, especialidades: esp, administrativos: admin, asignacionReglas };
 };
 
 export const loadCargosCatalog = async (): Promise<{
   institucionales: string[];
+  especialidades: string[];
   administrativos: string[];
   asignacionReglas: CargoAssignmentRulesMap;
 }> => {
   const cached = getCachedCargosCatalog();
   let institucionales = cached.institucionales;
+  let especialidades = cached.especialidades;
   let administrativos = cached.administrativos;
   let asignacionReglas = cached.asignacionReglas;
 
@@ -253,6 +275,7 @@ export const loadCargosCatalog = async (): Promise<{
       .select('clave, valor')
       .in('clave', [
         'cargos_institucionales_catalog',
+        CONFIG_KEY_ESP,
         'cargos_administrativos_catalog',
         CONFIG_KEY_RULES,
       ]);
@@ -261,6 +284,9 @@ export const loadCargosCatalog = async (): Promise<{
       data.forEach((row) => {
         if (row.clave === 'cargos_institucionales_catalog' && row.valor) {
           institucionales = normalizeCargoList(row.valor, DEFAULT_CARGOS_INSTITUCIONALES);
+        }
+        if (row.clave === CONFIG_KEY_ESP && row.valor) {
+          especialidades = normalizeCargoList(row.valor, DEFAULT_ESPECIALIDADES);
         }
         if (row.clave === 'cargos_administrativos_catalog' && row.valor) {
           administrativos = normalizeCargoList(row.valor, DEFAULT_CARGOS_ADMINISTRATIVOS);
@@ -280,6 +306,9 @@ export const loadCargosCatalog = async (): Promise<{
               DEFAULT_CARGOS_INSTITUCIONALES
             );
           }
+          if (json[CONFIG_KEY_ESP]) {
+            especialidades = normalizeCargoList(json[CONFIG_KEY_ESP], DEFAULT_ESPECIALIDADES);
+          }
           if (json.cargos_administrativos_catalog) {
             administrativos = normalizeCargoList(
               json.cargos_administrativos_catalog,
@@ -298,34 +327,43 @@ export const loadCargosCatalog = async (): Promise<{
 
   try {
     localStorage.setItem(LS_INST_KEY, JSON.stringify(institucionales));
+    localStorage.setItem(LS_ESP_KEY, JSON.stringify(especialidades));
     localStorage.setItem(LS_ADMIN_KEY, JSON.stringify(administrativos));
     localStorage.setItem(LS_RULES_KEY, JSON.stringify(asignacionReglas));
   } catch {}
 
-  return { institucionales, administrativos, asignacionReglas };
+  return { institucionales, especialidades, administrativos, asignacionReglas };
 };
 
 export const saveCargosCatalog = async (
   institucionales: string[],
   administrativos: string[],
-  asignacionReglas?: CargoAssignmentRulesMap
+  asignacionReglas?: CargoAssignmentRulesMap,
+  especialidades?: string[]
 ): Promise<void> => {
   const cleanInst = normalizeCargoList(institucionales, DEFAULT_CARGOS_INSTITUCIONALES);
+  const cleanEsp = normalizeCargoList(
+    especialidades ?? getCachedCargosCatalog().especialidades,
+    DEFAULT_ESPECIALIDADES
+  );
   const cleanAdmin = normalizeCargoList(administrativos, DEFAULT_CARGOS_ADMINISTRATIVOS);
   const cleanRules = normalizeAssignmentRules(asignacionReglas ?? getCachedCargosCatalog().asignacionReglas);
 
   const instJson = JSON.stringify(cleanInst);
+  const espJson = JSON.stringify(cleanEsp);
   const adminJson = JSON.stringify(cleanAdmin);
   const rulesJson = JSON.stringify(cleanRules);
 
   try {
     localStorage.setItem(LS_INST_KEY, instJson);
+    localStorage.setItem(LS_ESP_KEY, espJson);
     localStorage.setItem(LS_ADMIN_KEY, adminJson);
     localStorage.setItem(LS_RULES_KEY, rulesJson);
   } catch {}
 
   const pairs = [
     { clave: 'cargos_institucionales_catalog', valor: instJson },
+    { clave: CONFIG_KEY_ESP, valor: espJson },
     { clave: 'cargos_administrativos_catalog', valor: adminJson },
     { clave: CONFIG_KEY_RULES, valor: rulesJson },
   ];
@@ -350,6 +388,7 @@ export const saveCargosCatalog = async (
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         cargos_institucionales_catalog: instJson,
+        [CONFIG_KEY_ESP]: espJson,
         cargos_administrativos_catalog: adminJson,
         [CONFIG_KEY_RULES]: rulesJson,
       }),
@@ -706,26 +745,36 @@ export const parseCargosSecundarios = (raw: unknown): string[] => {
   });
 };
 
+export const parseEspecialidades = (
+  rawEspecialidades: unknown,
+  rawFallbackSecundarios?: unknown
+): string[] => {
+  const primary = parseCargosSecundarios(rawEspecialidades);
+  if (primary.length > 0) return primary;
+  return parseCargosSecundarios(rawFallbackSecundarios);
+};
+
 export const saveSocorristaCargosSecundariosFallback = async (
   socorristaId: number | string,
   cargosSecundarios: string[]
 ) => {
   try {
-    const clave = `socorrista_cargos_${socorristaId}`;
     const valor = JSON.stringify(cargosSecundarios);
-    const { data: existing } = await supabase
-      .from('configuracion')
-      .select('id')
-      .eq('clave', clave)
-      .maybeSingle();
+    for (const clave of [`socorrista_especialidades_${socorristaId}`, `socorrista_cargos_${socorristaId}`]) {
+      const { data: existing } = await supabase
+        .from('configuracion')
+        .select('id')
+        .eq('clave', clave)
+        .maybeSingle();
 
-    if (existing) {
-      await supabase.from('configuracion').update({ valor }).eq('id', existing.id);
-    } else {
-      await supabase.from('configuracion').insert({ clave, valor });
+      if (existing) {
+        await supabase.from('configuracion').update({ valor }).eq('id', existing.id);
+      } else {
+        await supabase.from('configuracion').insert({ clave, valor });
+      }
     }
   } catch (err) {
-    console.warn('Error guardando respaldo de cargos secundarios:', err);
+    console.warn('Error guardando respaldo de especialidades/cargos:', err);
   }
 };
 

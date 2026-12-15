@@ -35,6 +35,7 @@ import {
 } from '../../lib/perfilSocialConfig';
 import VerificationBadgesList from './VerificationBadgesList';
 import GeneratedCarnetModal from './GeneratedCarnetModal';
+import { parseEspecialidades } from '../../utils/cargosCatalog';
 
 interface SocialPeerProfileViewProps {
   targetSocorristaId: number;
@@ -140,7 +141,7 @@ export default function SocialPeerProfileView({
 
       const { data: targetRow, error: targetErr } = await supabase
         .from('socorristas')
-        .select('*, seccionales(id, nombre)')
+        .select('*, seccionales!socorristas_seccional_id_fkey(id, nombre)')
         .eq('id', targetSocorristaId)
         .single();
 
@@ -203,6 +204,9 @@ export default function SocialPeerProfileView({
           ? targetRow.segundo_cargo_administrativo
           : null,
         cargo_jdn: effectiveVis.cargo_administrativo ? targetRow.cargo_jdn : null,
+        especialidades: effectiveVis.especialidades
+          ? parseEspecialidades(targetRow.especialidades, targetRow.cargos_secundarios)
+          : [],
         estado: effectiveVis.estado ? targetRow.estado : null,
         fecha_ingreso: effectiveVis.fecha_ingreso ? targetRow.fecha_ingreso : null,
         dui: effectiveVis.dui ? targetRow.dui : null,
@@ -371,6 +375,9 @@ export default function SocialPeerProfileView({
   ]
     .filter(Boolean)
     .join(' · ');
+  const peerEspecialidades = visibility.especialidades
+    ? parseEspecialidades(peer.especialidades, peer.cargos_secundarios)
+    : [];
 
   const bioParts = [
     visibility.cargo_institucional ? peer.cargo_institucional || 'Socorrista Voluntario' : null,
@@ -412,6 +419,11 @@ export default function SocialPeerProfileView({
     visibility.sexo ||
     visibility.estado_civil ||
     visibility.fecha_nacimiento;
+  const hasCargosSection =
+    visibility.cargo_institucional ||
+    (visibility.cargo_administrativo &&
+      Boolean(peer.cargo_administrativo || peer.segundo_cargo_administrativo || peer.cargo_jdn)) ||
+    (visibility.especialidades && peerEspecialidades.length > 0);
   const hasInstitucionalSection =
     visibility.carnet_numero ||
     visibility.seccional ||
@@ -524,6 +536,19 @@ export default function SocialPeerProfileView({
               </p>
             )}
 
+            {visibility.especialidades && peerEspecialidades.length > 0 && (
+              <div className="mt-2.5 flex flex-wrap items-center justify-center gap-1.5 max-w-md">
+                {peerEspecialidades.map((esp) => (
+                  <span
+                    key={esp}
+                    className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-700 text-white shadow-2xs"
+                  >
+                    {esp}
+                  </span>
+                ))}
+              </div>
+            )}
+
             {/* Franja de métricas estilo TikTok */}
             {metricItems.length > 0 && (
               <div
@@ -615,6 +640,72 @@ export default function SocialPeerProfileView({
       <div className="px-4 sm:px-0 mt-5 space-y-5">
         {activeTab === 'perfil' && (
           <>
+            {hasCargosSection && (
+              <section className="space-y-2">
+                <h2 className="px-1 text-xs font-semibold uppercase tracking-wider text-slate-400">
+                  Cargos y Especialidades
+                </h2>
+                <div className="bg-white rounded-2xl border border-slate-200/80 divide-y divide-slate-100 overflow-hidden">
+                  {visibility.cargo_institucional && (
+                    <PeerRow
+                      icon={<ShieldCheck className="w-4 h-4 text-emerald-600" />}
+                      label="Cargo institucional / profesional"
+                      value={peer.cargo_institucional || 'Socorrista Voluntario'}
+                    />
+                  )}
+                  {visibility.cargo_administrativo && peer.cargo_administrativo && (
+                    <PeerRow
+                      icon={<Briefcase className="w-4 h-4 text-emerald-700" />}
+                      label="Cargo administrativo"
+                      value={peer.cargo_administrativo}
+                    />
+                  )}
+                  {visibility.cargo_administrativo && peer.segundo_cargo_administrativo && (
+                    <PeerRow
+                      icon={<Briefcase className="w-4 h-4 text-teal-600" />}
+                      label="Segundo cargo administrativo"
+                      value={peer.segundo_cargo_administrativo}
+                    />
+                  )}
+                  {visibility.cargo_administrativo && peer.cargo_jdn && (
+                    <PeerRow
+                      icon={<Award className="w-4 h-4 text-amber-600" />}
+                      label="Cargo Junta Directiva Nacional (JDN)"
+                      value={peer.cargo_jdn}
+                    />
+                  )}
+                  {visibility.especialidades && (
+                    <div className="px-4 py-3.5 flex items-start gap-3.5">
+                      <div className="w-9 h-9 rounded-xl bg-slate-50 border border-slate-100 flex items-center justify-center shrink-0">
+                        <Sparkles className="w-4 h-4 text-emerald-600" />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <p className="text-[11px] font-medium text-slate-400">
+                          Especialidades operativas y técnicas
+                        </p>
+                        {peerEspecialidades.length > 0 ? (
+                          <div className="mt-1.5 flex flex-wrap gap-1.5">
+                            {peerEspecialidades.map((esp) => (
+                              <span
+                                key={esp}
+                                className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200"
+                              >
+                                {esp}
+                              </span>
+                            ))}
+                          </div>
+                        ) : (
+                          <p className="text-sm font-semibold text-slate-400 mt-0.5">
+                            Sin especialidades registradas
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </section>
+            )}
+
             {hasContactoSection && (
               <section className="space-y-2">
                 <h2 className="px-1 text-xs font-semibold uppercase tracking-wider text-slate-400">
@@ -889,7 +980,8 @@ export default function SocialPeerProfileView({
               </section>
             )}
 
-            {!hasContactoSection &&
+            {!hasCargosSection &&
+              !hasContactoSection &&
               !hasInstitucionalSection &&
               !hasLicenciasSection &&
               !visibility.contactos_emergencia &&

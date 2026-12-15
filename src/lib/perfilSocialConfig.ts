@@ -1,5 +1,7 @@
 import { supabase } from './supabase';
 
+import { parseEspecialidades } from '../utils/cargosCatalog';
+
 export type BadgeStyleVariant = 'solid' | 'soft' | 'outline' | 'gradient' | 'glow';
 export type BadgeIconKey = 'badge_check' | 'shield_check' | 'award' | 'star' | 'crown';
 export type BadgeId = 'badge_1' | 'badge_2' | 'badge_3' | 'badge_4' | 'badge_5';
@@ -11,6 +13,7 @@ export interface PeerProfileVisibilityConfig {
   seccional: boolean;
   cargo_institucional: boolean;
   cargo_administrativo: boolean;
+  especialidades: boolean;
   estado: boolean;
   fecha_ingreso: boolean;
   // Documentos e información personal
@@ -113,6 +116,11 @@ export const PEER_VISIBILITY_GROUPS: {
         key: 'cargo_administrativo',
         label: 'Cargo administrativo / JDN',
         hint: 'Muestra jefaturas, dirección de seccional o cargos en Junta Directiva.',
+      },
+      {
+        key: 'especialidades',
+        label: 'Especialidades operativas y técnicas',
+        hint: 'Muestra las especialidades asignadas al elemento (ej. APAA, Vertical, Vehicular, BREC).',
       },
       {
         key: 'estado',
@@ -258,6 +266,7 @@ export const DEFAULT_PEER_VISIBILITY: PeerProfileVisibilityConfig = {
   seccional: true,
   cargo_institucional: true,
   cargo_administrativo: true,
+  especialidades: true,
   estado: true,
   fecha_ingreso: true,
   dui: false,
@@ -291,6 +300,7 @@ export const DEFAULT_BADGE_CAMPOS_VISIBLES: BadgeFieldVisibilityConfig = {
   seccional: true,
   cargo_institucional: true,
   cargo_administrativo: true,
+  especialidades: true,
   estado: true,
   fecha_ingreso: true,
   dui: false,
@@ -517,6 +527,7 @@ export function computeBadgeOnlyVisibility(
     seccional: false,
     cargo_institucional: false,
     cargo_administrativo: false,
+    especialidades: false,
     estado: false,
     fecha_ingreso: false,
     dui: false,
@@ -801,6 +812,7 @@ export interface VisibleBadgedElement {
   cargo_administrativo?: string | null;
   segundo_cargo_administrativo?: string | null;
   cargo_jdn?: string | null;
+  especialidades?: string[] | null;
   estado?: string | null;
   fecha_ingreso?: string | null;
   antiguedad_orden?: number | null;
@@ -854,7 +866,7 @@ export async function fetchVisibleBadgedElements(
       supabase
         .from('socorristas')
         .select(
-          'id, primer_nombre, segundo_nombre, primer_apellido, segundo_apellido, foto_url, carnet, seccional_id, cargo_institucional, cargo_administrativo, segundo_cargo_administrativo, estado, fecha_ingreso, telefono, tipo_sangre, motorista_autorizado, seccionales(nombre)'
+          'id, primer_nombre, segundo_nombre, primer_apellido, segundo_apellido, foto_url, carnet, seccional_id, cargo_institucional, cargo_administrativo, segundo_cargo_administrativo, cargo_jdn, especialidades, cargos_secundarios, estado, fecha_ingreso, telefono, tipo_sangre, motorista_autorizado, seccionales!socorristas_seccional_id_fkey(nombre)'
         )
         .in('id', socIds)
         .ilike('estado', 'activo')
@@ -903,6 +915,10 @@ export async function fetchVisibleBadgedElements(
         segundo_cargo_administrativo: eff.cargo_administrativo
           ? row.segundo_cargo_administrativo
           : null,
+        cargo_jdn: eff.cargo_administrativo ? row.cargo_jdn : null,
+        especialidades: eff.especialidades
+          ? parseEspecialidades(row.especialidades, row.cargos_secundarios)
+          : [],
         estado: eff.estado ? row.estado : null,
         fecha_ingreso: eff.fecha_ingreso ? row.fecha_ingreso : null,
         antiguedad_orden: antiguedadRank.get(sid) ?? 999999,
