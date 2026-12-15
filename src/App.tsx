@@ -8,6 +8,7 @@ import { BrowserRouter as Router, Routes, Route, Navigate, useLocation } from 'r
 import Layout from './components/Layout';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { SettingsProvider } from './contexts/SettingsContext';
+import AppErrorBoundary from './components/common/AppErrorBoundary';
 import Login from './pages/Login';
 
 import SolicitudCarnet from './pages/SolicitudCarnet';
@@ -103,57 +104,59 @@ const getRouterBasename = () => {
 
 export default function App() {
   return (
-    <SettingsProvider>
-      <AuthProvider>
-        <Router basename={getRouterBasename()}>
-          <Suspense fallback={<div className="flex items-center justify-center h-screen"><div className="text-xl text-gray-500">Cargando aplicación...</div></div>}>
-          <Routes>
-            {/* Public Routes */}
-            <Route path="/login" element={<Login />} />
-            <Route path="/registro" element={<Registro />} />
-            <Route path="/register" element={<Registro />} />
-            <Route path="/verificar" element={<VerificarCodigo />} />
-            <Route path="/verificar/:carnetId" element={<VerificacionCarnet />} />
-            <Route path="/v/:carnetId" element={<VerificacionCarnet />} />
-            <Route path="/solicitud-carnet" element={<SolicitudCarnet />} />
-            <Route path="/solicitud-carnet/lote" element={<ProtectedRoute><SolicitudCarnetLote /></ProtectedRoute>} />
-            <Route path="/solicitar-carnet" element={<Navigate to="/solicitud-carnet" replace />} />
-            <Route path="/f/:slug" element={<PublicFormulario />} />
-            <Route path="/formularios/:slug/responder" element={<PublicFormulario />} />
-            <Route path="/v/solicitud/:tipo/:folio" element={<PublicSolicitudPdf />} />
-            <Route path="/documento/:tipo/:folio" element={<PublicSolicitudPdf />} />
+    <AppErrorBoundary>
+      <SettingsProvider>
+        <AuthProvider>
+          <Router basename={getRouterBasename()}>
+            <Suspense fallback={<div className="flex items-center justify-center h-screen"><div className="text-xl text-gray-500">Cargando aplicación...</div></div>}>
+            <Routes>
+              {/* Public Routes */}
+              <Route path="/login" element={<Login />} />
+              <Route path="/registro" element={<Registro />} />
+              <Route path="/register" element={<Registro />} />
+              <Route path="/verificar" element={<VerificarCodigo />} />
+              <Route path="/verificar/:carnetId" element={<VerificacionCarnet />} />
+              <Route path="/v/:carnetId" element={<VerificacionCarnet />} />
+              <Route path="/solicitud-carnet" element={<SolicitudCarnet />} />
+              <Route path="/solicitud-carnet/lote" element={<ProtectedRoute><SolicitudCarnetLote /></ProtectedRoute>} />
+              <Route path="/solicitar-carnet" element={<Navigate to="/solicitud-carnet" replace />} />
+              <Route path="/f/:slug" element={<PublicFormulario />} />
+              <Route path="/formularios/:slug/responder" element={<PublicFormulario />} />
+              <Route path="/v/solicitud/:tipo/:folio" element={<PublicSolicitudPdf />} />
+              <Route path="/documento/:tipo/:folio" element={<PublicSolicitudPdf />} />
 
-            {/* Authenticated/App Routes */}
-            <Route path="/" element={<ProtectedRoute><Layout /></ProtectedRoute>}>
-              <Route index element={<HomeIndexRoute />} />
-              <Route path="mi-perfil" element={<MiPerfilSocorrista />} />
-              <Route path="socorristas" element={<ProtectedRoute requiredPermission="view_socorristas"><Socorristas /></ProtectedRoute>} />
-              <Route path="socorristas/nuevo" element={<ProtectedRoute anyPermission={['add_socorristas', 'edit_socorristas']}><NewSocorrista /></ProtectedRoute>} />
-              <Route path="socorristas/:id" element={<SocorristaProfile />} />
-              <Route path="vehiculos" element={<ProtectedRoute requiredPermission="view_vehiculos"><Vehiculos /></ProtectedRoute>} />
-              <Route path="solicitudes" element={<ProtectedRoute anyPermission={['view_solicitudes_compra', 'view_solicitudes_combustible', 'view_solicitudes_carnet', 'aprobar_cambios_perfil_socorrista', 'view_accesos']}><Solicitudes /></ProtectedRoute>} />
-              <Route path="solicitudes-compra" element={<ProtectedRoute requiredPermission="view_solicitudes_compra"><SolicitudesCompra /></ProtectedRoute>} />
-              <Route path="solicitudes-combustible" element={<ProtectedRoute requiredPermission="view_solicitudes_combustible"><SolicitudesCombustible /></ProtectedRoute>} />
-              <Route path="carnet" element={<ProtectedRoute requiredPermission="view_carnet"><GenerarCarnet /></ProtectedRoute>} />
-              <Route path="cursos" element={<ProtectedRoute requiredPermission="view_cursos"><Cursos /></ProtectedRoute>} />
-              <Route path="cursos/:id" element={<ProtectedRoute requiredPermission="view_cursos"><CursoDetails /></ProtectedRoute>} />
-              <Route path="formularios" element={<ProtectedRoute requiredPermission="view_formularios"><Formularios /></ProtectedRoute>} />
-              <Route path="meritos" element={<ProtectedRoute requiredPermission="view_meritos"><Meritos /></ProtectedRoute>} />
-              <Route path="seccionales" element={<ProtectedRoute requiredPermission="view_seccionales"><Seccionales /></ProtectedRoute>} />
-              <Route path="directorio" element={<ProtectedRoute requiredPermission="view_directorio"><Directorio /></ProtectedRoute>} />
-              <Route path="configuracion" element={<ProtectedRoute anyPermission={['view_config', 'personalizar_colores', 'edit_dashboard_builder']}><Configuracion /></ProtectedRoute>} />
-              <Route path="actividad" element={<ProtectedRoute requiredPermission="view_activity"><ActivityLogs /></ProtectedRoute>} />
-              <Route path="archivos" element={<ProtectedRoute requiredPermission="view_archivos"><Archivos /></ProtectedRoute>} />
-              <Route path="anuncios" element={<ProtectedRoute requiredPermission="view_anuncios"><Anuncios /></ProtectedRoute>} />
-              <Route path="noticias" element={<ProtectedRoute anyPermission={['view_noticias_ajustes', 'edit_noticias_banner']}><Noticias /></ProtectedRoute>} />
-              <Route path="noticias/ver/:id" element={<NoticiaLanding />} />
-              <Route path="soporte" element={<ProtectedRoute requiredPermission="view_soporte"><Soporte /></ProtectedRoute>} />
-              <Route path="accesos" element={<ProtectedRoute requiredPermission="view_accesos"><Accesos /></ProtectedRoute>} />
-            </Route>
-          </Routes>
-        </Suspense>
-        </Router>
-      </AuthProvider>
-    </SettingsProvider>
+              {/* Authenticated/App Routes */}
+              <Route path="/" element={<ProtectedRoute><Layout /></ProtectedRoute>}>
+                <Route index element={<HomeIndexRoute />} />
+                <Route path="mi-perfil" element={<MiPerfilSocorrista />} />
+                <Route path="socorristas" element={<ProtectedRoute requiredPermission="view_socorristas"><Socorristas /></ProtectedRoute>} />
+                <Route path="socorristas/nuevo" element={<ProtectedRoute anyPermission={['add_socorristas', 'edit_socorristas']}><NewSocorrista /></ProtectedRoute>} />
+                <Route path="socorristas/:id" element={<SocorristaProfile />} />
+                <Route path="vehiculos" element={<ProtectedRoute requiredPermission="view_vehiculos"><Vehiculos /></ProtectedRoute>} />
+                <Route path="solicitudes" element={<ProtectedRoute anyPermission={['view_solicitudes_compra', 'view_solicitudes_combustible', 'view_solicitudes_carnet', 'aprobar_cambios_perfil_socorrista', 'view_accesos']}><Solicitudes /></ProtectedRoute>} />
+                <Route path="solicitudes-compra" element={<ProtectedRoute requiredPermission="view_solicitudes_compra"><SolicitudesCompra /></ProtectedRoute>} />
+                <Route path="solicitudes-combustible" element={<ProtectedRoute requiredPermission="view_solicitudes_combustible"><SolicitudesCombustible /></ProtectedRoute>} />
+                <Route path="carnet" element={<ProtectedRoute requiredPermission="view_carnet"><GenerarCarnet /></ProtectedRoute>} />
+                <Route path="cursos" element={<ProtectedRoute requiredPermission="view_cursos"><Cursos /></ProtectedRoute>} />
+                <Route path="cursos/:id" element={<ProtectedRoute requiredPermission="view_cursos"><CursoDetails /></ProtectedRoute>} />
+                <Route path="formularios" element={<ProtectedRoute requiredPermission="view_formularios"><Formularios /></ProtectedRoute>} />
+                <Route path="meritos" element={<ProtectedRoute requiredPermission="view_meritos"><Meritos /></ProtectedRoute>} />
+                <Route path="seccionales" element={<ProtectedRoute requiredPermission="view_seccionales"><Seccionales /></ProtectedRoute>} />
+                <Route path="directorio" element={<ProtectedRoute requiredPermission="view_directorio"><Directorio /></ProtectedRoute>} />
+                <Route path="configuracion" element={<ProtectedRoute anyPermission={['view_config', 'personalizar_colores', 'edit_dashboard_builder']}><Configuracion /></ProtectedRoute>} />
+                <Route path="actividad" element={<ProtectedRoute requiredPermission="view_activity"><ActivityLogs /></ProtectedRoute>} />
+                <Route path="archivos" element={<ProtectedRoute requiredPermission="view_archivos"><Archivos /></ProtectedRoute>} />
+                <Route path="anuncios" element={<ProtectedRoute requiredPermission="view_anuncios"><Anuncios /></ProtectedRoute>} />
+                <Route path="noticias" element={<ProtectedRoute anyPermission={['view_noticias_ajustes', 'edit_noticias_banner']}><Noticias /></ProtectedRoute>} />
+                <Route path="noticias/ver/:id" element={<NoticiaLanding />} />
+                <Route path="soporte" element={<ProtectedRoute requiredPermission="view_soporte"><Soporte /></ProtectedRoute>} />
+                <Route path="accesos" element={<ProtectedRoute requiredPermission="view_accesos"><Accesos /></ProtectedRoute>} />
+              </Route>
+            </Routes>
+          </Suspense>
+          </Router>
+        </AuthProvider>
+      </SettingsProvider>
+    </AppErrorBoundary>
   );
 }

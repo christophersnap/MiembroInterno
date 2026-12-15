@@ -296,7 +296,8 @@ export default function SocorristaProfile() {
 
   const fetchProfile = async () => {
     try {
-      const { data: socData, error: socError } = await supabase
+      let socData: any = null;
+      const { data: joinedSocData, error: socError } = await supabase
         .from('socorristas')
         .select(`
           *,
@@ -307,7 +308,27 @@ export default function SocorristaProfile() {
         .eq('id', id)
         .single();
 
-      if (socError) throw socError;
+      if (socError) {
+        const { data: plainSocData, error: plainSocError } = await supabase
+          .from('socorristas')
+          .select('*')
+          .eq('id', id)
+          .single();
+        if (plainSocError) throw plainSocError;
+        socData = plainSocData;
+        if (plainSocData?.seccional_id) {
+          const { data: secRow } = await supabase
+            .from('seccionales')
+            .select('nombre')
+            .eq('id', plainSocData.seccional_id)
+            .maybeSingle();
+          if (secRow) {
+            socData = { ...plainSocData, seccionales: { nombre: secRow.nombre } };
+          }
+        }
+      } else {
+        socData = joinedSocData;
+      }
 
       const { data: cursosData, error: cursosError } = await supabase
         .from('socorrista_cursos')
@@ -645,7 +666,23 @@ export default function SocorristaProfile() {
           duiQuery = duiQuery.ilike('dui', `%${rawDui}%`);
         }
 
-        const { data: existingDuiRows, error: duiError } = await duiQuery;
+        let { data: existingDuiRows, error: duiError } = await duiQuery;
+
+        if (duiError) {
+          let fallbackDuiQuery = supabase
+            .from('socorristas')
+            .select('id, primer_nombre, primer_apellido, carnet, dui')
+            .neq('id', id)
+            .limit(50);
+          if (digitsOnly.length >= 5) {
+            fallbackDuiQuery = fallbackDuiQuery.ilike('dui', `%${digitsOnly.slice(0, 6)}%`);
+          } else {
+            fallbackDuiQuery = fallbackDuiQuery.ilike('dui', `%${rawDui}%`);
+          }
+          const fallbackRes = await fallbackDuiQuery;
+          existingDuiRows = fallbackRes.data as any;
+          duiError = fallbackRes.error;
+        }
 
         if (duiError) {
           console.error('Error checking DUI:', duiError);
@@ -767,13 +804,13 @@ export default function SocorristaProfile() {
         segundo_nombre: cleanSegundoNombre,
         primer_apellido: cleanPrimerApellido,
         segundo_apellido: cleanSegundoApellido,
-        fecha_nacimiento: editForm.fecha_nacimiento,
+        fecha_nacimiento: editForm.fecha_nacimiento || null,
         sexo: editForm.sexo,
         telefono: editForm.telefono,
         dui: editForm.dui,
         direccion: editForm.direccion,
         seccional_id: targetSeccionalId,
-        fecha_ingreso: editForm.fecha_ingreso,
+        fecha_ingreso: editForm.fecha_ingreso || null,
         cargo_institucional: editForm.cargo_institucional,
         cargos_secundarios: cleanCargosSecundarios,
         especialidades: cleanCargosSecundarios,
@@ -1253,7 +1290,7 @@ export default function SocorristaProfile() {
               </button>
             </div>
           )}
-          <form className="space-y-8 divide-y divide-gray-200">
+          <form onSubmit={handleEditSubmit} className="space-y-8 divide-y divide-gray-200">
             <div className="space-y-8 divide-y divide-gray-200">
               <div>
                 <div className="flex flex-col items-center mb-8">
@@ -2470,11 +2507,11 @@ export default function SocorristaProfile() {
                       setNewCurso({...newCurso, fecha_certificacion: '', fecha_vencimiento: ''});
                       return;
                     }
-                    const certDate = new Date(val + 'T00:00:00');
+                    const certDate = parseSafeDateSV(val);
                     const curso = availableCursos.find(c => c.id.toString() === newCurso.curso_id);
-                    if (curso) {
+                    if (curso && certDate) {
                       certDate.setMonth(certDate.getMonth() + curso.vigencia_meses);
-                      const y = certDate.getFullYear();
+                      const y = String(certDate.getFullYear()).padStart(4, '0');
                       const m = String(certDate.getMonth() + 1).padStart(2, '0');
                       const d = String(certDate.getDate()).padStart(2, '0');
                       setNewCurso({...newCurso, fecha_certificacion: val, fecha_vencimiento: `${y}-${m}-${d}`});

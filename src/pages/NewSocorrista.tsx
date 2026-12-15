@@ -197,7 +197,20 @@ export default function NewSocorrista() {
           query = query.ilike('dui', `%${rawDui}%`);
         }
 
-        const { data } = await query;
+        let { data, error: qErr } = await query;
+        if (qErr) {
+          let fb = supabase
+            .from('socorristas')
+            .select('id, primer_nombre, segundo_nombre, primer_apellido, segundo_apellido, carnet, dui, estado, seccional_id')
+            .limit(30);
+          if (digitsOnly.length >= 5) {
+            fb = fb.ilike('dui', `%${digitsOnly.slice(0, 6)}%`);
+          } else {
+            fb = fb.ilike('dui', `%${rawDui}%`);
+          }
+          const fbRes = await fb;
+          data = fbRes.data as any;
+        }
         if (cancelled) return;
         const matches = (data || []).filter(
           (row: any) => normalizeDocumentForCompare(row.dui) === normDui
@@ -235,12 +248,22 @@ export default function NewSocorrista() {
     setCheckingNames(true);
     const timer = setTimeout(async () => {
       try {
-        const { data } = await supabase
+        let { data, error: nameErr } = await supabase
           .from('socorristas')
           .select('id, primer_nombre, segundo_nombre, primer_apellido, segundo_apellido, carnet, dui, estado, fecha_nacimiento, seccional_id, seccionales(nombre)')
           .ilike('primer_nombre', `%${pn}%`)
           .ilike('primer_apellido', `%${pa}%`)
           .limit(25);
+
+        if (nameErr) {
+          const fbName = await supabase
+            .from('socorristas')
+            .select('id, primer_nombre, segundo_nombre, primer_apellido, segundo_apellido, carnet, dui, estado, fecha_nacimiento, seccional_id')
+            .ilike('primer_nombre', `%${pn}%`)
+            .ilike('primer_apellido', `%${pa}%`)
+            .limit(25);
+          data = fbName.data as any;
+        }
 
         if (cancelled) return;
         const matches = (data || []).filter((row: any) => {
@@ -553,7 +576,22 @@ export default function NewSocorrista() {
           duiQuery = duiQuery.ilike('dui', `%${rawDui}%`);
         }
 
-        const { data: existingDuiRows, error: duiError } = await duiQuery;
+        let { data: existingDuiRows, error: duiError } = await duiQuery;
+
+        if (duiError) {
+          let fbDui = supabase
+            .from('socorristas')
+            .select('id, primer_nombre, primer_apellido, carnet, dui')
+            .limit(50);
+          if (digitsOnly.length >= 5) {
+            fbDui = fbDui.ilike('dui', `%${digitsOnly.slice(0, 6)}%`);
+          } else {
+            fbDui = fbDui.ilike('dui', `%${rawDui}%`);
+          }
+          const fbRes = await fbDui;
+          existingDuiRows = fbRes.data as any;
+          duiError = fbRes.error;
+        }
 
         if (duiError) {
           console.error('Error checking DUI:', duiError);
