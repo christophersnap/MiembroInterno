@@ -34,10 +34,57 @@ export interface NoticiaBannerSlide {
   enlace_texto?: string | null;
   activo: boolean;
   orden: number;
+  duracion_horas?: number | null;
+  expira_en?: string | null;
   autor_id?: string | null;
   autor_nombre?: string | null;
   created_at?: string;
   updated_at?: string;
+}
+
+export const NOTICIA_DURACION_PRESETS: Array<{ value: string; label: string; horas: number | null }> = [
+  { value: '24', label: '24 horas', horas: 24 },
+  { value: '48', label: '48 horas (2 días)', horas: 48 },
+  { value: '72', label: '72 horas (3 días)', horas: 72 },
+  { value: '168', label: '7 días', horas: 168 },
+  { value: '360', label: '15 días', horas: 360 },
+  { value: '720', label: '30 días', horas: 720 },
+  { value: 'permanente', label: 'Permanente (sin límite)', horas: null },
+  { value: 'personalizado', label: 'Personalizado (fecha/hora o horas)', horas: null },
+];
+
+export function isNoticiaExpired(slide: Pick<NoticiaBannerSlide, 'expira_en'>, nowMs = Date.now()): boolean {
+  if (!slide?.expira_en) return false;
+  const ts = new Date(slide.expira_en).getTime();
+  if (Number.isNaN(ts)) return false;
+  return ts <= nowMs;
+}
+
+export function isNoticiaVisible(
+  slide: Pick<NoticiaBannerSlide, 'activo' | 'expira_en'>,
+  nowMs = Date.now()
+): boolean {
+  if (!slide?.activo) return false;
+  return !isNoticiaExpired(slide, nowMs);
+}
+
+export function formatNoticiaTiempoRestante(expiraEn?: string | null, nowMs = Date.now()): string | null {
+  if (!expiraEn) return null;
+  const ts = new Date(expiraEn).getTime();
+  if (Number.isNaN(ts)) return null;
+  const diffMs = ts - nowMs;
+  if (diffMs <= 0) return 'Expirada';
+  const totalMins = Math.floor(diffMs / 60000);
+  const days = Math.floor(totalMins / (60 * 24));
+  const hours = Math.floor((totalMins % (60 * 24)) / 60);
+  const mins = totalMins % 60;
+  if (days >= 1) {
+    return hours > 0 ? `${days}d ${hours}h restantes` : `${days}d restantes`;
+  }
+  if (hours >= 1) {
+    return mins > 0 ? `${hours}h ${mins}m restantes` : `${hours}h restantes`;
+  }
+  return `${Math.max(1, mins)}m restantes`;
 }
 
 export interface NoticiasBannerConfig {
@@ -221,6 +268,11 @@ function normalizeSlide(row: any): NoticiaBannerSlide {
     enlace_texto: row.enlace_texto || null,
     activo: row.activo === undefined ? true : Boolean(row.activo),
     orden: Number(row.orden ?? 0),
+    duracion_horas:
+      row.duracion_horas !== undefined && row.duracion_horas !== null && !Number.isNaN(Number(row.duracion_horas))
+        ? Number(row.duracion_horas)
+        : null,
+    expira_en: row.expira_en ? String(row.expira_en) : null,
     autor_id: row.autor_id || null,
     autor_nombre: row.autor_nombre || 'Cruz Verde Salvadoreña',
     created_at: row.created_at,
@@ -283,8 +335,14 @@ export async function fetchNoticiasBannerData(includeInactive = false): Promise<
     } catch {}
   }
 
-  // 2. Load slides from Supabase noticias_banner
+  // 2. Load slides from Supabase noticias_banner (primero desactivar expiradas silenciosamente si RPC existe)
   try {
+    try {
+      await supabase.rpc('desactivar_noticias_expiradas');
+    } catch {
+      // Silencioso si Migración 75 aún no ha sido aplicada
+    }
+
     let query = supabase
       .from('noticias_banner')
       .select('*')
@@ -297,7 +355,11 @@ export async function fetchNoticiasBannerData(includeInactive = false): Promise<
 
     const { data, error } = await query;
     if (!error && Array.isArray(data)) {
-      const slides = data.map(normalizeSlide);
+      const nowMs = Date.now();
+      const normalized = data.map(normalizeSlide).map((s) =>
+        s.activo && isNoticiaExpired(s, nowMs) ? { ...s, activo: false } : s
+      );
+      const slides = includeInactive ? normalized : normalized.filter((s) => isNoticiaVisible(s, nowMs));
       if (includeInactive) {
         try {
           localStorage.setItem(LS_SLIDES_KEY, JSON.stringify(slides));
@@ -313,7 +375,11 @@ export async function fetchNoticiasBannerData(includeInactive = false): Promise<
     if (res.ok) {
       const apiRows = await res.json();
       if (Array.isArray(apiRows)) {
-        const slides = apiRows.map(normalizeSlide);
+        const nowMs = Date.now();
+        const normalized = apiRows.map(normalizeSlide).map((s) =>
+          s.activo && isNoticiaExpired(s, nowMs) ? { ...s, activo: false } : s
+        );
+        const slides = includeInactive ? normalized : normalized.filter((s) => isNoticiaVisible(s, nowMs));
         return { slides, config, source: 'api' };
       }
     }
@@ -323,8 +389,11 @@ export async function fetchNoticiasBannerData(includeInactive = false): Promise<
   try {
     const raw = localStorage.getItem(LS_SLIDES_KEY);
     if (raw) {
-      const all = (JSON.parse(raw) as any[]).map(normalizeSlide);
-      const slides = includeInactive ? all : all.filter((s) => s.activo);
+      const nowMs = Date.now();
+      const all = (JSON.parse(raw) as any[]).map(normalizeSlide).map((s) =>
+        s.activo && isNoticiaExpired(s, nowMs) ? { ...s, activo: false } : s
+      );
+      const slides = includeInactive ? all : all.filter((s) => isNoticiaVisible(s, nowMs));
       return { slides, config, source: 'local' };
     }
   } catch {}

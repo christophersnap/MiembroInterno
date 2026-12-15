@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import Cropper from 'react-easy-crop';
-import { getElSalvadorIsoTimestamp } from '../utils/dateUtils';
+import { formatFechaHoraSV, getElSalvadorIsoTimestamp } from '../utils/dateUtils';
 import {
   Newspaper,
   Plus,
@@ -41,6 +41,10 @@ import getCroppedImg from '../utils/cropImage';
 import {
   DEFAULT_BANNER_CONFIG,
   fetchNoticiasBannerData,
+  formatNoticiaTiempoRestante,
+  isNoticiaExpired,
+  isNoticiaVisible,
+  NOTICIA_DURACION_PRESETS,
   NoticiaArchivoAdjunto,
   NoticiaBannerSlide,
   NoticiasBannerConfig,
@@ -88,23 +92,30 @@ CREATE TABLE IF NOT EXISTS public.noticias_banner (
 
 ALTER TABLE public.noticias_banner
   ADD COLUMN IF NOT EXISTS imagen_banner_url TEXT,
-  ADD COLUMN IF NOT EXISTS archivos_adjuntos JSONB DEFAULT '[]'::jsonb;
+  ADD COLUMN IF NOT EXISTS archivos_adjuntos JSONB DEFAULT '[]'::jsonb,
+  ADD COLUMN IF NOT EXISTS duracion_horas INTEGER NULL,
+  ADD COLUMN IF NOT EXISTS expira_en TIMESTAMPTZ NULL;
 
 CREATE INDEX IF NOT EXISTS idx_noticias_banner_activo ON public.noticias_banner(activo);
 CREATE INDEX IF NOT EXISTS idx_noticias_banner_orden ON public.noticias_banner(orden ASC, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_noticias_banner_expira_en ON public.noticias_banner(expira_en) WHERE expira_en IS NOT NULL;
 ALTER TABLE public.noticias_banner ENABLE ROW LEVEL SECURITY;
 
 DROP POLICY IF EXISTS "Usuarios autenticados pueden ver noticias activas" ON public.noticias_banner;
 CREATE POLICY "Usuarios autenticados pueden ver noticias activas"
   ON public.noticias_banner FOR SELECT TO authenticated
-  USING (activo = true OR (auth.jwt() ->> 'email') = 'christopher.snap@gmail.com' OR EXISTS (
-    SELECT 1 FROM public.user_roles ur LEFT JOIN public.role_permissions rp ON rp.role = ur.role
-    WHERE ur.id = auth.uid() AND (
-      ur.role = 'admin' OR COALESCE((ur.custom_permissions->>'view_noticias_ajustes')::boolean, false) = true
-      OR COALESCE((ur.custom_permissions->>'edit_noticias_banner')::boolean, false) = true
-      OR COALESCE((rp.permissions->>'view_noticias_ajustes')::boolean, false) = true
+  USING (
+    (activo = true AND (expira_en IS NULL OR expira_en > timezone('utc'::text, now())))
+    OR (auth.jwt() ->> 'email') = 'christopher.snap@gmail.com'
+    OR EXISTS (
+      SELECT 1 FROM public.user_roles ur LEFT JOIN public.role_permissions rp ON rp.role = ur.role
+      WHERE ur.id = auth.uid() AND (
+        ur.role = 'admin' OR COALESCE((ur.custom_permissions->>'view_noticias_ajustes')::boolean, false) = true
+        OR COALESCE((ur.custom_permissions->>'edit_noticias_banner')::boolean, false) = true
+        OR COALESCE((rp.permissions->>'view_noticias_ajustes')::boolean, false) = true
+      )
     )
-  ));
+  );
 
 DROP POLICY IF EXISTS "Autorizados pueden administrar noticias_banner" ON public.noticias_banner;
 CREATE POLICY "Autorizados pueden administrar noticias_banner"
@@ -176,6 +187,12 @@ export default function Noticias() {
   const [formEnlaceRedireccion, setFormEnlaceRedireccion] = useState('');
   const [formEnlaceTexto, setFormEnlaceTexto] = useState('Más información');
   const [formActivo, setFormActivo] = useState(true);
+  // Tiempo de visibilidad y auto-desactivación
+  const [formDuracionPreset, setFormDuracionPreset] = useState<string>('permanente');
+  const [formCustomMode, setFormCustomMode] = useState<'horas' | 'fecha'>('horas');
+  const [formCustomHoras, setFormCustomHoras] = useState<string>('24');
+  const [formCustomExpiraEn, setFormCustomExpiraEn] = useState<string>('');
+  const [formKeepExistingExpira, setFormKeepExistingExpira] = useState<boolean>(false);
 
   // Banner Drag-Crop State
   const [showBannerCropper, setShowBannerCropper] = useState(false);
@@ -341,6 +358,48 @@ export default function Noticias() {
     }
   };
 
+  const toLocalDateTimeInput = (iso?: string | null): string => {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '';
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  };
+
+  const resolveFormExpiration = (): { duracion_horas: number | null; expira_en: string | null } => {
+    if (formKeepExistingExpira && editingSlide?.expira_en) {
+      return {
+        duracion_horas: editingSlide.duracion_horas ?? null,
+        expira_en: editingSlide.expira_en,
+      };
+    }
+    if (formDuracionPreset === 'permanente') {
+      return { duracion_horas: null, expira_en: null };
+    }
+    if (formDuracionPreset === 'personalizado') {
+      if (formCustomMode === 'fecha') {
+        if (!formCustomExpiraEn) return { duracion_horas: null, expira_en: null };
+        const parsed = new Date(formCustomExpiraEn);
+        if (Number.isNaN(parsed.getTime())) return { duracion_horas: null, expira_en: null };
+        const diffHoras = Math.max(1, Math.round((parsed.getTime() - Date.now()) / 3600000));
+        return { duracion_horas: diffHoras, expira_en: parsed.toISOString() };
+      }
+      const horas = Math.max(1, Number(formCustomHoras) || 24);
+      return {
+        duracion_horas: horas,
+        expira_en: new Date(Date.now() + horas * 3600000).toISOString(),
+      };
+    }
+    const presetHours = Number(formDuracionPreset);
+    if (!Number.isNaN(presetHours) && presetHours > 0) {
+      return {
+        duracion_horas: presetHours,
+        expira_en: new Date(Date.now() + presetHours * 3600000).toISOString(),
+      };
+    }
+    return { duracion_horas: null, expira_en: null };
+  };
+
   const openCreateModal = () => {
     setEditingSlide(null);
     setFormTitulo('');
@@ -358,6 +417,11 @@ export default function Noticias() {
     setFormEnlaceRedireccion('');
     setFormEnlaceTexto('Más información');
     setFormActivo(true);
+    setFormDuracionPreset('24');
+    setFormCustomMode('horas');
+    setFormCustomHoras('24');
+    setFormCustomExpiraEn('');
+    setFormKeepExistingExpira(false);
     setSlideError(null);
     setShowSlideModal(true);
     loadAvailableArchivos();
@@ -380,6 +444,26 @@ export default function Noticias() {
     setFormEnlaceRedireccion(slide.enlace_redireccion || '');
     setFormEnlaceTexto(slide.enlace_texto || 'Más información');
     setFormActivo(Boolean(slide.activo));
+    if (slide.expira_en) {
+      const presetMatch = NOTICIA_DURACION_PRESETS.find(
+        (p) => p.horas !== null && p.horas === slide.duracion_horas
+      );
+      if (presetMatch) {
+        setFormDuracionPreset(presetMatch.value);
+      } else {
+        setFormDuracionPreset('personalizado');
+        setFormCustomMode('fecha');
+        setFormCustomExpiraEn(toLocalDateTimeInput(slide.expira_en));
+      }
+      setFormCustomHoras(String(slide.duracion_horas || 24));
+      setFormKeepExistingExpira(!isNoticiaExpired(slide));
+    } else {
+      setFormDuracionPreset('permanente');
+      setFormCustomMode('horas');
+      setFormCustomHoras('24');
+      setFormCustomExpiraEn('');
+      setFormKeepExistingExpira(false);
+    }
     setSlideError(null);
     setShowSlideModal(true);
     loadAvailableArchivos();
@@ -493,10 +577,22 @@ export default function Noticias() {
       return;
     }
 
+    if (formDuracionPreset === 'personalizado' && formCustomMode === 'fecha' && !formKeepExistingExpira) {
+      if (!formCustomExpiraEn) {
+        setSlideError('Selecciona la fecha y hora exacta de desactivación automática.');
+        return;
+      }
+      if (new Date(formCustomExpiraEn).getTime() <= Date.now()) {
+        setSlideError('La fecha y hora de desactivación automática debe ser posterior al momento actual.');
+        return;
+      }
+    }
+
     setSavingSlide(true);
     setSlideError(null);
 
     try {
+      const { duracion_horas, expira_en } = resolveFormExpiration();
       const payload = {
         titulo: formTitulo.trim(),
         subtitulo: formSubtitulo.trim() || null,
@@ -511,18 +607,43 @@ export default function Noticias() {
         enlace_texto: formEnlaceTexto.trim() || 'Más información',
         activo: formActivo,
         orden: editingSlide ? editingSlide.orden : slides.length,
+        duracion_horas,
+        expira_en,
         autor_id: user?.id || null,
         autor_nombre: userName || 'Cruz Verde Salvadoreña',
         updated_at: getElSalvadorIsoTimestamp(),
       };
 
-      const { imagen_banner_url: _ib, archivos_adjuntos: _aa, ...legacyPayload } = payload;
+      const {
+        duracion_horas: _dh,
+        expira_en: _ee,
+        ...withoutExpirationPayload
+      } = payload;
+      const {
+        imagen_banner_url: _ib,
+        archivos_adjuntos: _aa,
+        ...legacyPayload
+      } = withoutExpirationPayload;
 
       if (editingSlide) {
         let { error: sbErr } = await supabase
           .from('noticias_banner')
           .update(payload)
           .eq('id', editingSlide.id);
+
+        if (
+          sbErr &&
+          (sbErr.code === '42703' ||
+            sbErr.code === 'PGRST204' ||
+            sbErr.message?.includes('duracion_horas') ||
+            sbErr.message?.includes('expira_en'))
+        ) {
+          const retryExp = await supabase
+            .from('noticias_banner')
+            .update(withoutExpirationPayload)
+            .eq('id', editingSlide.id);
+          sbErr = retryExp.error;
+        }
 
         if (
           sbErr &&
@@ -554,6 +675,7 @@ export default function Noticias() {
 
         logActivity('update', 'Noticias Banner', editingSlide.id, {
           titulo: payload.titulo,
+          expira_en: payload.expira_en,
           detalles: `Actualizó slide de banner "${payload.titulo}"`,
         });
       } else {
@@ -568,9 +690,21 @@ export default function Noticias() {
           created_at: getElSalvadorIsoTimestamp(),
         };
 
-        const { imagen_banner_url: _ib2, archivos_adjuntos: _aa2, ...legacyRecord } = newRecord;
+        const { duracion_horas: _dh2, expira_en: _ee2, ...withoutExpRecord } = newRecord;
+        const { imagen_banner_url: _ib2, archivos_adjuntos: _aa2, ...legacyRecord } = withoutExpRecord;
 
         let { error: sbErr } = await supabase.from('noticias_banner').insert([newRecord]);
+
+        if (
+          sbErr &&
+          (sbErr.code === '42703' ||
+            sbErr.code === 'PGRST204' ||
+            sbErr.message?.includes('duracion_horas') ||
+            sbErr.message?.includes('expira_en'))
+        ) {
+          const retryExp = await supabase.from('noticias_banner').insert([withoutExpRecord]);
+          sbErr = retryExp.error;
+        }
 
         if (
           sbErr &&
@@ -597,6 +731,7 @@ export default function Noticias() {
 
         logActivity('create', 'Noticias Banner', newId, {
           titulo: payload.titulo,
+          expira_en: payload.expira_en,
           detalles: `Creó nuevo slide en el banner de noticias "${payload.titulo}"`,
         });
       }
@@ -611,21 +746,50 @@ export default function Noticias() {
   };
 
   const handleToggleSlideActivo = async (slide: NoticiaBannerSlide) => {
-    const nextVal = !slide.activo;
-    const { error: sbErr } = await supabase
+    const currentlyVisible = isNoticiaVisible(slide);
+    const nextVal = !currentlyVisible;
+    // Si se reactiva una noticia que ya había vencido, renovar su duración o dejarla activa sin vencimiento
+    let nextExpiraEn: string | null | undefined = slide.expira_en;
+    if (nextVal && isNoticiaExpired(slide)) {
+      if (slide.duracion_horas && slide.duracion_horas > 0) {
+        nextExpiraEn = new Date(Date.now() + slide.duracion_horas * 3600000).toISOString();
+      } else {
+        nextExpiraEn = null;
+      }
+    }
+
+    const updatePayload: Record<string, any> = {
+      activo: nextVal,
+      updated_at: getElSalvadorIsoTimestamp(),
+    };
+    if (nextExpiraEn !== slide.expira_en) {
+      updatePayload.expira_en = nextExpiraEn;
+    }
+
+    let { error: sbErr } = await supabase
       .from('noticias_banner')
-      .update({ activo: nextVal, updated_at: getElSalvadorIsoTimestamp() })
+      .update(updatePayload)
       .eq('id', slide.id);
+
+    if (sbErr && (sbErr.code === '42703' || sbErr.code === 'PGRST204')) {
+      const retry = await supabase
+        .from('noticias_banner')
+        .update({ activo: nextVal, updated_at: getElSalvadorIsoTimestamp() })
+        .eq('id', slide.id);
+      sbErr = retry.error;
+    }
 
     if (sbErr) {
       await fetch(getApiUrl(`/api/noticias-banner/${encodeURIComponent(slide.id)}`), {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ activo: nextVal }),
+        body: JSON.stringify(updatePayload),
       }).catch(() => {});
     }
 
-    const updated = slides.map((s) => (s.id === slide.id ? { ...s, activo: nextVal } : s));
+    const updated = slides.map((s) =>
+      s.id === slide.id ? { ...s, activo: nextVal, expira_en: nextExpiraEn ?? null } : s
+    );
     setSlides(updated);
     persistSlidesLocal(updated);
   };
@@ -960,11 +1124,15 @@ export default function Noticias() {
           </div>
         ) : (
           <div className="space-y-3">
-            {slides.map((slide, idx) => (
+            {slides.map((slide, idx) => {
+              const expired = isNoticiaExpired(slide);
+              const visibleNow = isNoticiaVisible(slide);
+              const tiempoRestante = formatNoticiaTiempoRestante(slide.expira_en);
+              return (
               <div
                 key={slide.id}
                 className={`bg-white rounded-2xl border p-4 flex flex-col md:flex-row md:items-center gap-4 transition-all ${
-                  slide.activo
+                  visibleNow
                     ? 'border-slate-200 shadow-2xs'
                     : 'border-slate-200/70 bg-slate-50/70 opacity-75'
                 }`}
@@ -990,8 +1158,40 @@ export default function Noticias() {
                       {slide.categoria || 'Noticia'}
                     </span>
                     <span aria-hidden="true">·</span>
-                    <span className={slide.activo ? 'text-emerald-700 font-semibold' : 'text-slate-500'}>
-                      {slide.activo ? 'Activo en carrusel' : 'Desactivado'}
+                    <span
+                      className={
+                        visibleNow
+                          ? 'text-emerald-700 font-semibold'
+                          : expired
+                          ? 'text-amber-700 font-semibold'
+                          : 'text-slate-500'
+                      }
+                    >
+                      {visibleNow
+                        ? 'Activo en carrusel'
+                        : expired
+                        ? 'Auto-desactivada (vencida)'
+                        : 'Desactivado'}
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span className="inline-flex items-center gap-1">
+                      <Clock className="w-3 h-3 text-slate-400" />
+                      {slide.expira_en ? (
+                        expired ? (
+                          <span className="text-amber-700">
+                            Venció el {formatFechaHoraSV(slide.expira_en)}
+                          </span>
+                        ) : (
+                          <span
+                            className="text-slate-600 font-medium"
+                            title={`Se desactivará automáticamente el ${formatFechaHoraSV(slide.expira_en)}`}
+                          >
+                            {tiempoRestante} (hasta {formatFechaHoraSV(slide.expira_en)})
+                          </span>
+                        )
+                      ) : (
+                        <span>Permanente</span>
+                      )}
                     </span>
                     <span aria-hidden="true">·</span>
                     <span>
@@ -1046,13 +1246,19 @@ export default function Noticias() {
                         type="button"
                         onClick={() => handleToggleSlideActivo(slide)}
                         className={`p-2 rounded-lg border cursor-pointer transition-colors ${
-                          slide.activo
+                          visibleNow
                             ? 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
                             : 'border-slate-200 bg-white text-slate-500 hover:bg-slate-100'
                         }`}
-                        title={slide.activo ? 'Desactivar slide' : 'Activar slide'}
+                        title={
+                          visibleNow
+                            ? 'Desactivar slide'
+                            : expired
+                            ? 'Reactivar slide (renueva vigencia)'
+                            : 'Activar slide'
+                        }
                       >
-                        {slide.activo ? <Eye className="w-4 h-4" /> : <EyeOff className="w-4 h-4" />}
+                        {visibleNow ? <Eye className="w-4 h-4" /> : <EyeOff className="w-4 h-4" />}
                       </button>
 
                       <button
@@ -1076,7 +1282,8 @@ export default function Noticias() {
                   )}
                 </div>
               </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </section>
@@ -1563,6 +1770,136 @@ export default function Noticias() {
                   </div>
                 </>
               )}
+
+              {/* Tiempo de visibilidad y desactivación automática */}
+              <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/70 space-y-3">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+                      <Clock className="w-3.5 h-3.5 text-emerald-700" />
+                      Tiempo visible en el Dashboard (Auto-desactivación)
+                    </p>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      Define cuánto tiempo permanecerá publicada esta noticia antes de desactivarse automáticamente (ej. 24 horas o más).
+                    </p>
+                  </div>
+                </div>
+
+                {editingSlide?.expira_en && formKeepExistingExpira && (
+                  <div className="p-2.5 rounded-lg bg-emerald-50 border border-emerald-200 flex flex-wrap items-center justify-between gap-2 text-[11px] text-emerald-900">
+                    <span>
+                      Programada para desactivarse el{' '}
+                      <strong>{formatFechaHoraSV(editingSlide.expira_en)}</strong>.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setFormKeepExistingExpira(false)}
+                      className="font-bold text-emerald-800 hover:underline cursor-pointer"
+                    >
+                      Cambiar tiempo
+                    </button>
+                  </div>
+                )}
+
+                {!formKeepExistingExpira && (
+                  <>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                      {NOTICIA_DURACION_PRESETS.map((opt) => {
+                        const selected = formDuracionPreset === opt.value;
+                        return (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            onClick={() => setFormDuracionPreset(opt.value)}
+                            className={`px-2.5 py-2 rounded-xl border text-[11px] font-semibold transition-all cursor-pointer text-left ${
+                              selected
+                                ? 'bg-emerald-700 text-white border-emerald-700 shadow-2xs'
+                                : 'bg-white text-slate-700 border-slate-200 hover:border-slate-300'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {formDuracionPreset === 'personalizado' && (
+                      <div className="p-3 rounded-xl bg-white border border-slate-200 space-y-2.5">
+                        <div className="inline-flex bg-slate-100 p-0.5 rounded-lg text-[11px] font-semibold">
+                          <button
+                            type="button"
+                            onClick={() => setFormCustomMode('horas')}
+                            className={`px-2.5 py-1 rounded-md cursor-pointer ${
+                              formCustomMode === 'horas'
+                                ? 'bg-white text-slate-900 shadow-2xs'
+                                : 'text-slate-600'
+                            }`}
+                          >
+                            Por cantidad de horas
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setFormCustomMode('fecha')}
+                            className={`px-2.5 py-1 rounded-md cursor-pointer ${
+                              formCustomMode === 'fecha'
+                                ? 'bg-white text-slate-900 shadow-2xs'
+                                : 'text-slate-600'
+                            }`}
+                          >
+                            Fecha y hora exacta
+                          </button>
+                        </div>
+
+                        {formCustomMode === 'horas' ? (
+                          <div className="flex items-center gap-2">
+                            <input
+                              type="number"
+                              min={1}
+                              max={8760}
+                              value={formCustomHoras}
+                              onChange={(e) => setFormCustomHoras(e.target.value)}
+                              className="w-28 px-3 py-1.5 text-xs font-mono bg-slate-50 border border-slate-200 rounded-lg focus:bg-white focus:border-emerald-600 outline-none"
+                            />
+                            <span className="text-xs text-slate-600 font-medium">
+                              horas a partir de ahora
+                            </span>
+                          </div>
+                        ) : (
+                          <div>
+                            <input
+                              type="datetime-local"
+                              value={formCustomExpiraEn}
+                              onChange={(e) => setFormCustomExpiraEn(e.target.value)}
+                              className="w-full sm:w-72 px-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:bg-white focus:border-emerald-600 outline-none"
+                            />
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {(() => {
+                      const preview = resolveFormExpiration();
+                      return (
+                        <p className="text-[11px] font-medium text-slate-600">
+                          {preview.expira_en ? (
+                            <>
+                              Se desactivará automáticamente el{' '}
+                              <strong className="text-emerald-800">
+                                {formatFechaHoraSV(preview.expira_en)}
+                              </strong>{' '}
+                              (hora El Salvador).
+                            </>
+                          ) : (
+                            <span>
+                              Permanecerá visible de forma <strong>permanente</strong> hasta que se desactive manualmente.
+                            </span>
+                          )}
+                        </p>
+                      );
+                    })()}
+                  </>
+                )}
+              </div>
 
               {/* Estado Activo */}
               <div className="flex items-center justify-between p-3.5 rounded-xl border border-slate-200 bg-white">

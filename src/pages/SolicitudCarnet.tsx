@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import { supabase } from '../lib/supabase';
 import { Link } from 'react-router-dom';
@@ -28,10 +28,13 @@ import {
   formatCarnetRequestDate,
   isBlockingCarnetState,
   resubmitCarnetSolicitudSafe,
+  updateSocorristaCargoForCarnetSafe,
   uploadCarnetPhotoWithFallback,
+  validateSocorristaCargoForCarnet,
   validateSocorristaNameForCarnet,
 } from '../utils/solicitudesCarnet';
 import { getElSalvadorDateTime } from '../utils/dateUtils';
+import { getCachedCargosCatalog, loadCargosCatalog } from '../utils/cargosCatalog';
 
 export default function SolicitudCarnet() {
   const { user, userName } = useAuth();
@@ -67,10 +70,44 @@ export default function SolicitudCarnet() {
   const [submitError, setSubmitError] = useState('');
   const [submitSuccess, setSubmitSuccess] = useState(false);
 
+  const [officialCargos, setOfficialCargos] = useState<string[]>(
+    () => getCachedCargosCatalog().institucionales
+  );
+  const [selectedCargo, setSelectedCargo] = useState('');
+
+  useEffect(() => {
+    loadCargosCatalog()
+      .then((cat) => {
+        if (cat.institucionales.length > 0) {
+          setOfficialCargos(cat.institucionales);
+        }
+      })
+      .catch(() => {});
+  }, []);
+
   const nameValidation = useMemo(
     () => (socorrista ? validateSocorristaNameForCarnet(socorrista) : null),
     [socorrista]
   );
+
+  const cargoValidation = useMemo(
+    () => (socorrista ? validateSocorristaCargoForCarnet(socorrista, officialCargos) : null),
+    [socorrista, officialCargos]
+  );
+
+  useEffect(() => {
+    if (!cargoValidation || cargoValidation.isValid) {
+      setSelectedCargo('');
+      return;
+    }
+    if (cargoValidation.isMinor) {
+      setSelectedCargo(cargoValidation.requiredCargoForMinor);
+    } else {
+      setSelectedCargo((prev) =>
+        cargoValidation.allowedOptions.includes(prev) ? prev : ''
+      );
+    }
+  }, [cargoValidation?.isValid, cargoValidation?.isMinor, cargoValidation?.requiredCargoForMinor, socorrista?.id]);
 
   // Auto-format carnet: CVS-1234-AB
   const handleCarnetChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -105,6 +142,7 @@ export default function SolicitudCarnet() {
         id,
         carnet,
         dui,
+        fecha_nacimiento,
         primer_nombre,
         segundo_nombre,
         primer_apellido,
@@ -209,6 +247,12 @@ export default function SolicitudCarnet() {
       setSubmitError(currentNameCheck.message);
       return;
     }
+    if (cargoValidation && !cargoValidation.isValid && !selectedCargo) {
+      setSubmitError(
+        'Debes seleccionar un cargo institucional válido del listado oficial de rangos antes de enviar la solicitud.'
+      );
+      return;
+    }
     if (['Cambio', 'Reposición'].includes(tipoSolicitud) && !motivo) {
       setSubmitError("Por favor seleccione el motivo de la reposición/cambio.");
       return;
@@ -254,6 +298,19 @@ export default function SolicitudCarnet() {
         setSocorrista(null);
         setLoadingSubmit(false);
         return;
+      }
+
+      // Si el cargo institucional actual no pertenecía al catálogo oficial (o menor de edad sin Aspirante), actualizarlo primero
+      if (cargoValidation && !cargoValidation.isValid && selectedCargo) {
+        const cargoUpd = await updateSocorristaCargoForCarnetSafe(
+          socorrista.id,
+          socorrista.carnet || carnet,
+          selectedCargo
+        );
+        if (!cargoUpd.ok) {
+          throw new Error(cargoUpd.error || 'No se pudo actualizar el cargo institucional oficial.');
+        }
+        socorrista.cargo_institucional = selectedCargo;
       }
 
       let fotoUrl: string | null = null;
@@ -605,16 +662,68 @@ export default function SolicitudCarnet() {
                       <strong>Seccional:</strong> {socorrista.seccionales?.nombre || 'N/A'}
                     </p>
                     <p className="text-sm text-blue-800">
-                      <strong>Cargo:</strong> {socorrista.cargo_institucional || 'Socorrista'}
+                      <strong>Cargo:</strong>{' '}
+                      {selectedCargo || socorrista.cargo_institucional || 'Sin cargo asignado'}
+                      {cargoValidation?.isMinor && (
+                        <span className="ml-1.5 inline-flex px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-200">
+                          Menor de edad
+                        </span>
+                      )}
                     </p>
                   </div>
-                  {nameValidation && !nameValidation.isValid ? (
+                  {(nameValidation && !nameValidation.isValid) ||
+                  (cargoValidation && !cargoValidation.isValid && !selectedCargo) ? (
                     <AlertTriangle className="h-8 w-8 text-rose-500 shrink-0" />
                   ) : (
                     <CheckCircle className="h-8 w-8 text-green-500 shrink-0" />
                   )}
                 </div>
               </div>
+
+              {/* Validación de Cargo Institucional contra el listado oficial de Rangos */}
+              {cargoValidation && !cargoValidation.isValid && (
+                <div className="rounded-xl bg-amber-50 border border-amber-300 p-4 space-y-3">
+                  <div className="flex items-start gap-3">
+                    <AlertTriangle className="h-5 w-5 text-amber-600 shrink-0 mt-0.5" />
+                    <div className="space-y-1.5 flex-1 min-w-0">
+                      <h4 className="text-sm font-bold text-amber-950">
+                        {cargoValidation.isMinor
+                          ? 'Ajuste obligatorio de cargo por minoría de edad'
+                          : 'Cargo institucional no coincide con los rangos oficiales'}
+                      </h4>
+                      <p className="text-xs text-amber-900 leading-relaxed">
+                        {cargoValidation.message}
+                      </p>
+                      <div className="pt-1">
+                        <label className="block text-xs font-bold text-amber-950 mb-1">
+                          Selecciona el cargo institucional oficial para el carnet *
+                        </label>
+                        <select
+                          value={selectedCargo}
+                          onChange={(e) => setSelectedCargo(e.target.value)}
+                          disabled={cargoValidation.isMinor}
+                          required
+                          className="w-full px-3 py-2 text-sm bg-white border border-amber-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-500/30 focus:border-amber-600 disabled:bg-amber-100/60"
+                        >
+                          {!cargoValidation.isMinor && (
+                            <option value="">Seleccionar rango oficial del listado...</option>
+                          )}
+                          {cargoValidation.allowedOptions.map((opt) => (
+                            <option key={opt} value={opt}>
+                              {opt}
+                            </option>
+                          ))}
+                        </select>
+                        <p className="mt-1 text-[11px] text-amber-800">
+                          {cargoValidation.isMinor
+                            ? `Al enviar la solicitud se actualizará automáticamente tu cargo a "${cargoValidation.requiredCargoForMinor}".`
+                            : 'El rango seleccionado se guardará en tu perfil para la emisión del Carnet Oficial.'}
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
 
               {nameValidation && !nameValidation.isValid && (
                 <div className="rounded-xl bg-rose-50 border border-rose-300 p-4 space-y-2.5">
@@ -880,7 +989,8 @@ export default function SolicitudCarnet() {
                     !confirmInformation ||
                     !confirmValidation ||
                     !confirmTime ||
-                    Boolean(nameValidation && !nameValidation.isValid)
+                    Boolean(nameValidation && !nameValidation.isValid) ||
+                    Boolean(cargoValidation && !cargoValidation.isValid && !selectedCargo)
                   }
                   className="flex-[2] flex justify-center items-center py-2 px-4 border border-transparent rounded-md shadow-sm text-sm font-medium text-white bg-primary hover:bg-primary-hover focus:outline-none disabled:opacity-50"
                 >

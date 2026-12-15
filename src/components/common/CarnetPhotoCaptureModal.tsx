@@ -51,6 +51,8 @@ interface CarnetPhotoCaptureModalProps {
   /** Opcional: URL o dataURL existente para abrir directamente el recorte, análisis y reemplazo de fondo */
   initialImageSrc?: string | null;
   initialFallbackSrc?: string | null;
+  /** Aviso destacado opcional (ej. uso para carnet oficial y análisis antes de aprobación) */
+  purposeNotice?: string | null;
 }
 
 const GUIDE_IMAGE_CANDIDATES = Array.from(
@@ -111,6 +113,7 @@ export default function CarnetPhotoCaptureModal({
   initialStep = 'guidelines',
   initialImageSrc = null,
   initialFallbackSrc = null,
+  purposeNotice = null,
 }: CarnetPhotoCaptureModalProps) {
   const { role } = useAuth();
   const isAdminUser = role === 'admin' || role === 'superadmin';
@@ -581,7 +584,7 @@ export default function CarnetPhotoCaptureModal({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5">
+    <div className="fixed inset-0 z-[60] overflow-y-auto bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5">
       <div
         className={`bg-white rounded-3xl shadow-2xl ${
           step === 'crop' ? 'max-w-5xl' : 'max-w-4xl'
@@ -637,6 +640,20 @@ export default function CarnetPhotoCaptureModal({
           {/* STEP 1: LINEAMIENTOS Y MÉTODO */}
           {step === 'guidelines' && (
             <div className="space-y-5">
+              {purposeNotice && (
+                <div className="p-3.5 sm:p-4 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-start gap-3">
+                  <div className="w-8 h-8 rounded-xl bg-emerald-700 text-white flex items-center justify-center shrink-0 mt-0.5">
+                    <ScanFace className="w-4 h-4" />
+                  </div>
+                  <div className="text-xs text-emerald-950 leading-relaxed">
+                    <p className="font-bold text-emerald-900">
+                      Fotografía oficial para perfil, carnet institucional y análisis automático
+                    </p>
+                    <p className="mt-0.5 text-emerald-900/90">{purposeNotice}</p>
+                  </div>
+                </div>
+              )}
+
               {/* Official Guidelines Image + Recreated Visual Guide */}
               <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
                 <div className="px-4 py-3 bg-emerald-900 text-white flex flex-wrap items-center justify-between gap-2">
@@ -1407,7 +1424,7 @@ export default function CarnetPhotoCaptureModal({
       {/* Lightbox zoom for guidelines image */}
       {zoomGuideModal && (
         <div
-          className="fixed inset-0 z-[60] bg-black/85 flex items-center justify-center p-4"
+          className="fixed inset-0 z-[70] bg-black/85 flex items-center justify-center p-4"
           onClick={() => setZoomGuideModal(false)}
         >
           <div className="relative max-w-5xl w-full" onClick={(e) => e.stopPropagation()}>

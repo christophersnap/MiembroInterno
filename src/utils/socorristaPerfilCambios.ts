@@ -1,3 +1,11 @@
+export interface CampoDecisionPerfil {
+  estado: 'aprobado' | 'rechazado';
+  motivo?: string | null;
+  revisado_por?: string | null;
+  revisado_por_nombre?: string | null;
+  fecha?: string | null;
+}
+
 export interface SolicitudCambioPerfil {
   id: string;
   socorrista_id: number;
@@ -9,10 +17,13 @@ export interface SolicitudCambioPerfil {
   datos_anteriores: Record<string, any>;
   datos_propuestos: Record<string, any>;
   campos_modificados: string[];
+  campos_aprobados?: string[] | null;
+  campos_rechazados?: string[] | null;
+  decisiones_campos?: Record<string, CampoDecisionPerfil> | null;
   foto_anterior_url?: string | null;
   foto_propuesta_url?: string | null;
   comentario_socorrista?: string | null;
-  estado: 'pendiente' | 'aprobado' | 'rechazado' | 'cancelado';
+  estado: 'pendiente' | 'aprobado' | 'parcial' | 'rechazado' | 'cancelado';
   motivo_rechazo?: string | null;
   revisado_por?: string | null;
   revisado_por_nombre?: string | null;
@@ -23,11 +34,13 @@ export interface SolicitudCambioPerfil {
 export interface EditablePerfilFieldMeta {
   key: string;
   label: string;
-  section: 'contacto' | 'licencias' | 'emergencia' | 'adicional';
+  section: 'contacto' | 'institucional' | 'licencias' | 'emergencia' | 'adicional';
 }
 
 export const EDITABLE_PERFIL_FIELDS: EditablePerfilFieldMeta[] = [
   { key: 'foto_url', label: 'Fotografía de perfil', section: 'contacto' },
+  { key: 'cargo_institucional', label: 'Cargo institucional / Rango', section: 'institucional' },
+  { key: 'especialidades', label: 'Especialidades', section: 'institucional' },
   { key: 'telefono', label: 'Teléfono', section: 'contacto' },
   { key: 'email', label: 'Correo electrónico', section: 'contacto' },
   { key: 'direccion', label: 'Dirección de residencia', section: 'contacto' },
@@ -71,11 +84,9 @@ export const IMMUTABLE_SOCORRISTA_FIELDS = [
   'sexo',
   'seccional_id',
   'fecha_ingreso',
-  'cargo_institucional',
   'cargo_administrativo',
   'segundo_cargo_administrativo',
   'cargo_jdn',
-  'cargos_secundarios',
   'estado',
   'activo',
 ] as const;
@@ -109,5 +120,49 @@ export function isSocorristaAccountUser(userRow: any): boolean {
 
 export function normalizeFieldValue(val: any): string {
   if (val === null || val === undefined) return '';
+  if (Array.isArray(val)) {
+    return val
+      .map((item) => String(item || '').trim())
+      .filter(Boolean)
+      .join(', ');
+  }
   return String(val).trim();
 }
+
+export function formatPerfilFieldDisplay(fieldKey: string, val: any): string {
+  if (val === null || val === undefined) return '';
+  if (fieldKey === 'especialidades') {
+    if (Array.isArray(val)) {
+      return val.map((x) => String(x || '').trim()).filter(Boolean).join(', ');
+    }
+    if (typeof val === 'string' && val.trim().startsWith('[')) {
+      try {
+        const parsed = JSON.parse(val);
+        if (Array.isArray(parsed)) {
+          return parsed.map((x) => String(x || '').trim()).filter(Boolean).join(', ');
+        }
+      } catch {}
+    }
+  }
+  return normalizeFieldValue(val);
+}
+
+export function getCampoDecisionEstado(
+  item: SolicitudCambioPerfil,
+  fieldKey: string
+): 'pendiente' | 'aprobado' | 'rechazado' {
+  const dec = item.decisiones_campos?.[fieldKey];
+  if (dec?.estado === 'aprobado' || dec?.estado === 'rechazado') {
+    return dec.estado;
+  }
+  if (Array.isArray(item.campos_aprobados) && item.campos_aprobados.includes(fieldKey)) {
+    return 'aprobado';
+  }
+  if (Array.isArray(item.campos_rechazados) && item.campos_rechazados.includes(fieldKey)) {
+    return 'rechazado';
+  }
+  if (item.estado === 'aprobado') return 'aprobado';
+  if (item.estado === 'rechazado') return 'rechazado';
+  return 'pendiente';
+}
+

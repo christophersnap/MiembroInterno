@@ -30,6 +30,8 @@ import {
   Users,
   Search,
   ChevronRight,
+  ScanFace,
+  Plus,
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../contexts/AuthContext';
@@ -41,6 +43,8 @@ import {
   EDITABLE_PERFIL_FIELD_LABELS,
   SolicitudCambioPerfil,
   normalizeFieldValue,
+  formatPerfilFieldDisplay,
+  getCampoDecisionEstado,
 } from '../utils/socorristaPerfilCambios';
 import {
   BadgeId,
@@ -57,8 +61,14 @@ import VerificationBadgesList from '../components/socorristas/VerificationBadges
 import GeneratedCarnetModal from '../components/socorristas/GeneratedCarnetModal';
 import SocialPeerProfileView from '../components/socorristas/SocialPeerProfileView';
 import MiSeccionalDirectory from '../components/socorristas/MiSeccionalDirectory';
+import CarnetPhotoCaptureModal, { CarnetPhotoReadyMeta } from '../components/common/CarnetPhotoCaptureModal';
 import { fetchHistorialEmisionesCarnet } from '../lib/carnetHistorial';
-import { parseEspecialidades } from '../utils/cargosCatalog';
+import {
+  parseEspecialidades,
+  loadCargosCatalog,
+  getCachedCargosCatalog,
+  normalizeCargoRuleKey,
+} from '../utils/cargosCatalog';
 
 const TIPOS_SANGRE = ['O+', 'O-', 'A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'Desconocido'];
 const CLASES_LICENCIA_VEHICULO = ['Particular', 'Liviana', 'Pesada', 'Pesada T', 'Juvenil'];
@@ -98,6 +108,20 @@ function computeYearsOfService(fechaIngreso?: string | null): string {
     return months <= 0 ? '<1m' : `${months}m`;
   }
   return String(years);
+}
+
+function checkIsMinorSocorrista(fechaNacimiento?: string | null, dui?: string | null): boolean {
+  if (String(dui || '').trim().toLowerCase() === 'menor de edad') return true;
+  if (!fechaNacimiento) return false;
+  const parts = String(fechaNacimiento).split('T')[0].split('-');
+  if (parts.length !== 3) return false;
+  const birth = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
+  if (Number.isNaN(birth.getTime())) return false;
+  const now = new Date();
+  let age = now.getFullYear() - birth.getFullYear();
+  const m = now.getMonth() - birth.getMonth();
+  if (m < 0 || (m === 0 && now.getDate() < birth.getDate())) age -= 1;
+  return age >= 0 && age < 18;
 }
 
 export default function MiPerfilSocorrista() {
@@ -143,12 +167,17 @@ export default function MiPerfilSocorrista() {
   const [showCarnetModal, setShowCarnetModal] = useState(false);
 
   const [editForm, setEditForm] = useState<Record<string, any>>({});
+  const [editEspecialidades, setEditEspecialidades] = useState<string[]>([]);
+  const [customEspInput, setCustomEspInput] = useState('');
+  const [cargosCatalog, setCargosCatalog] = useState(() => getCachedCargosCatalog());
   const [tieneLicVehiculo, setTieneLicVehiculo] = useState(false);
   const [tieneLicMoto, setTieneLicMoto] = useState(false);
   const [comentario, setComentario] = useState('');
 
   const [newPhotoFile, setNewPhotoFile] = useState<File | null>(null);
   const [newPhotoPreview, setNewPhotoPreview] = useState<string | null>(null);
+  const [newPhotoMeta, setNewPhotoMeta] = useState<CarnetPhotoReadyMeta | null>(null);
+  const [showPhotoCaptureModal, setShowPhotoCaptureModal] = useState(false);
 
   const [submitting, setSubmitting] = useState(false);
   const [cancelingId, setCancelingId] = useState<string | null>(null);
@@ -164,13 +193,17 @@ export default function MiPerfilSocorrista() {
   const populateEditForm = useCallback((row: any) => {
     const initial: Record<string, any> = {};
     EDITABLE_PERFIL_FIELDS.forEach((f) => {
+      if (f.key === 'especialidades') return;
       initial[f.key] = row?.[f.key] ?? '';
     });
     setEditForm(initial);
+    setEditEspecialidades(parseEspecialidades(row?.especialidades, row?.cargos_secundarios));
+    setCustomEspInput('');
     setTieneLicVehiculo(Boolean(row?.licencia_vehiculo_numero));
     setTieneLicMoto(Boolean(row?.licencia_moto_numero));
     setNewPhotoFile(null);
     setNewPhotoPreview(null);
+    setNewPhotoMeta(null);
     setComentario('');
   }, []);
 
@@ -404,17 +437,27 @@ export default function MiPerfilSocorrista() {
 
   useEffect(() => {
     loadProfileData();
+    loadCargosCatalog()
+      .then((cat) => setCargosCatalog(cat))
+      .catch(() => {});
   }, [loadProfileData]);
 
   useEffect(() => {
     const refreshBadgesAndSettings = () => {
       loadProfileData();
     };
+    const refreshCatalog = () => {
+      loadCargosCatalog()
+        .then((cat) => setCargosCatalog(cat))
+        .catch(() => {});
+    };
     window.addEventListener('perfil_social_settings_updated', refreshBadgesAndSettings);
     window.addEventListener('socorrista_insignias_updated', refreshBadgesAndSettings);
+    window.addEventListener('cargos_catalog_updated', refreshCatalog);
     return () => {
       window.removeEventListener('perfil_social_settings_updated', refreshBadgesAndSettings);
       window.removeEventListener('socorrista_insignias_updated', refreshBadgesAndSettings);
+      window.removeEventListener('cargos_catalog_updated', refreshCatalog);
     };
   }, [loadProfileData]);
 
@@ -445,20 +488,39 @@ export default function MiPerfilSocorrista() {
     setShowEditSheet(true);
   };
 
-  const handlePhotoSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    if (!file.type.startsWith('image/')) {
-      showNotice('Selecciona un archivo de imagen válido (JPG, PNG o WEBP).', 'error');
-      return;
-    }
-    if (file.size > 8 * 1024 * 1024) {
-      showNotice('La fotografía no debe superar los 8 MB.', 'error');
-      return;
-    }
+  const toggleEditEspecialidad = (esp: string) => {
+    const clean = esp.trim();
+    if (!clean) return;
+    setEditEspecialidades((prev) => {
+      const exists = prev.some((item) => normalizeCargoRuleKey(item) === normalizeCargoRuleKey(clean));
+      if (exists) {
+        return prev.filter((item) => normalizeCargoRuleKey(item) !== normalizeCargoRuleKey(clean));
+      }
+      return [...prev, clean];
+    });
+  };
+
+  const handleAddCustomEspecialidad = () => {
+    const clean = customEspInput.trim();
+    if (!clean) return;
+    setEditEspecialidades((prev) => {
+      if (prev.some((item) => normalizeCargoRuleKey(item) === normalizeCargoRuleKey(clean))) {
+        return prev;
+      }
+      return [...prev, clean];
+    });
+    setCustomEspInput('');
+  };
+
+  const handleCarnetPhotoReady = (
+    file: File,
+    previewUrl: string,
+    meta?: CarnetPhotoReadyMeta
+  ) => {
     setNewPhotoFile(file);
-    const previewUrl = URL.createObjectURL(file);
     setNewPhotoPreview(previewUrl);
+    setNewPhotoMeta(meta || null);
+    setShowPhotoCaptureModal(false);
   };
 
   const handleFieldChange = (key: string, value: string) => {
@@ -518,8 +580,18 @@ export default function MiPerfilSocorrista() {
         uploadedPendingPhotoUrl = publicUrl;
       }
 
+      const isMinorElem = checkIsMinorSocorrista(socorrista.fecha_nacimiento, socorrista.dui);
+      const aspiranteLabel =
+        cargosCatalog.institucionales.find((c) => normalizeCargoRuleKey(c).includes('aspirante')) ||
+        'Aspirante a Socorrista';
+
+      const proposedCargo = isMinorElem
+        ? aspiranteLabel
+        : String(editForm.cargo_institucional || '').trim();
+
       const candidateValues: Record<string, any> = {
         ...editForm,
+        cargo_institucional: proposedCargo,
         licencia_vehiculo_numero: tieneLicVehiculo ? editForm.licencia_vehiculo_numero : '',
         licencia_vehiculo_clase: tieneLicVehiculo ? editForm.licencia_vehiculo_clase : '',
         licencia_vehiculo_vencimiento: tieneLicVehiculo ? editForm.licencia_vehiculo_vencimiento : '',
@@ -537,6 +609,18 @@ export default function MiPerfilSocorrista() {
             datosAnteriores.foto_url = socorrista.foto_url || null;
             datosPropuestos.foto_url = uploadedPendingPhotoUrl;
             camposModificados.push('foto_url');
+          }
+          return;
+        }
+        if (key === 'especialidades') {
+          const prevEsp = parseEspecialidades(socorrista.especialidades, socorrista.cargos_secundarios);
+          const nextEsp = parseEspecialidades(editEspecialidades);
+          const prevSig = [...prevEsp].map((x) => normalizeCargoRuleKey(x)).sort().join('|');
+          const nextSig = [...nextEsp].map((x) => normalizeCargoRuleKey(x)).sort().join('|');
+          if (prevSig !== nextSig) {
+            datosAnteriores.especialidades = prevEsp;
+            datosPropuestos.especialidades = nextEsp;
+            camposModificados.push('especialidades');
           }
           return;
         }
@@ -591,6 +675,7 @@ export default function MiPerfilSocorrista() {
       setShowEditSheet(false);
       setNewPhotoFile(null);
       setNewPhotoPreview(null);
+      setNewPhotoMeta(null);
       setComentario('');
       showNotice(
         'Cambios enviados correctamente. Un administrador los revisará y aprobará desde el panel de Cambios de Perfil.',
@@ -1066,7 +1151,17 @@ export default function MiPerfilSocorrista() {
                     Cargos y Especialidades
                   </h2>
                 </div>
-                <span className="text-[11px] text-slate-400">Asignación institucional</span>
+                {!pendingRequest ? (
+                  <button
+                    type="button"
+                    onClick={openEditSheet}
+                    className="text-xs font-semibold text-emerald-700 hover:text-emerald-800 cursor-pointer"
+                  >
+                    Solicitar cambio
+                  </button>
+                ) : (
+                  <span className="text-[11px] text-slate-400">Asignación institucional</span>
+                )}
               </div>
 
               <div className="bg-white rounded-2xl border border-slate-200/80 divide-y divide-slate-100 overflow-hidden">
@@ -1447,67 +1542,130 @@ export default function MiPerfilSocorrista() {
               </div>
             ) : (
               <div className="space-y-3">
-                {solicitudesCambio.map((sol) => (
-                  <article
-                    key={sol.id}
-                    className="bg-white rounded-3xl border border-slate-200/80 p-5 space-y-3"
-                  >
-                    <div className="flex items-start justify-between gap-3">
-                      <div>
-                        <p className="text-xs font-mono text-slate-400 tabular-nums">
-                          {formatFechaHoraSV(sol.fecha_solicitud)}
-                        </p>
-                        <p className="mt-1 text-sm font-bold text-slate-900">
-                          {(sol.campos_modificados || [])
-                            .map((k) => EDITABLE_PERFIL_FIELD_LABELS[k] || k)
-                            .join(', ')}
-                        </p>
+                {solicitudesCambio.map((sol) => {
+                  const hasPerFieldDecisions =
+                    Boolean(sol.decisiones_campos && Object.keys(sol.decisiones_campos).length > 0) ||
+                    Boolean(sol.campos_aprobados && sol.campos_aprobados.length > 0) ||
+                    Boolean(sol.campos_rechazados && sol.campos_rechazados.length > 0);
+
+                  return (
+                    <article
+                      key={sol.id}
+                      className="bg-white rounded-3xl border border-slate-200/80 p-5 space-y-3"
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <p className="text-xs font-mono text-slate-400 tabular-nums">
+                            {formatFechaHoraSV(sol.fecha_solicitud)}
+                          </p>
+                          <p className="mt-1 text-sm font-bold text-slate-900">
+                            {(sol.campos_modificados || [])
+                              .map((k) => EDITABLE_PERFIL_FIELD_LABELS[k] || k)
+                              .join(', ')}
+                          </p>
+                        </div>
+
+                        <span
+                          className={`inline-flex items-center gap-1 text-xs font-semibold shrink-0 ${
+                            sol.estado === 'aprobado'
+                              ? 'text-emerald-700'
+                              : sol.estado === 'parcial'
+                              ? 'text-sky-700'
+                              : sol.estado === 'rechazado'
+                              ? 'text-rose-700'
+                              : sol.estado === 'pendiente'
+                              ? 'text-amber-700'
+                              : 'text-slate-500'
+                          }`}
+                        >
+                          {sol.estado === 'aprobado' ? (
+                            <CheckCircle2 className="w-4 h-4" />
+                          ) : sol.estado === 'parcial' ? (
+                            <CheckCircle2 className="w-4 h-4" />
+                          ) : sol.estado === 'rechazado' ? (
+                            <XCircle className="w-4 h-4" />
+                          ) : (
+                            <Clock className="w-4 h-4" />
+                          )}
+                          <span>
+                            {sol.estado === 'parcial'
+                              ? 'Parcial'
+                              : sol.estado.charAt(0).toUpperCase() + sol.estado.slice(1)}
+                          </span>
+                        </span>
                       </div>
 
-                      <span
-                        className={`inline-flex items-center gap-1 text-xs font-semibold capitalize shrink-0 ${
-                          sol.estado === 'aprobado'
-                            ? 'text-emerald-700'
-                            : sol.estado === 'rechazado'
-                            ? 'text-rose-700'
-                            : sol.estado === 'pendiente'
-                            ? 'text-amber-700'
-                            : 'text-slate-500'
-                        }`}
-                      >
-                        {sol.estado === 'aprobado' ? (
-                          <CheckCircle2 className="w-4 h-4" />
-                        ) : sol.estado === 'rechazado' ? (
-                          <XCircle className="w-4 h-4" />
-                        ) : (
-                          <Clock className="w-4 h-4" />
-                        )}
-                        <span>{sol.estado}</span>
-                      </span>
-                    </div>
+                      {/* Detalle por campo (incluyendo decisiones individuales) */}
+                      {(sol.campos_modificados || []).length > 0 && (
+                        <div className="rounded-2xl bg-slate-50/80 border border-slate-100 divide-y divide-slate-100 overflow-hidden">
+                          {(sol.campos_modificados || []).map((fieldKey) => {
+                            const decision = getCampoDecisionEstado(sol, fieldKey);
+                            const fieldMotivo = sol.decisiones_campos?.[fieldKey]?.motivo;
+                            const proposedDisplay =
+                              fieldKey === 'foto_url'
+                                ? 'Nueva fotografía propuesta'
+                                : formatPerfilFieldDisplay(fieldKey, sol.datos_propuestos?.[fieldKey]) || 'Sin valor';
+                            return (
+                              <div key={fieldKey} className="px-3 py-2 flex items-start justify-between gap-2 text-xs">
+                                <div className="min-w-0">
+                                  <p className="font-semibold text-slate-800">
+                                    {EDITABLE_PERFIL_FIELD_LABELS[fieldKey] || fieldKey}
+                                  </p>
+                                  <p className="text-[11px] text-slate-500 break-words">
+                                    Propuesto: <span className="text-slate-700 font-medium">{proposedDisplay}</span>
+                                  </p>
+                                  {fieldMotivo && decision === 'rechazado' && (
+                                    <p className="text-[11px] text-rose-700 mt-0.5">
+                                      Motivo: {fieldMotivo}
+                                    </p>
+                                  )}
+                                </div>
+                                {(hasPerFieldDecisions || sol.estado !== 'pendiente') && (
+                                  <span
+                                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${
+                                      decision === 'aprobado'
+                                        ? 'bg-emerald-100 text-emerald-800'
+                                        : decision === 'rechazado'
+                                        ? 'bg-rose-100 text-rose-800'
+                                        : 'bg-amber-100 text-amber-800'
+                                    }`}
+                                  >
+                                    {decision === 'aprobado'
+                                      ? 'Aprobado'
+                                      : decision === 'rechazado'
+                                      ? 'Rechazado'
+                                      : 'Pendiente'}
+                                  </span>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
 
-                    {sol.comentario_socorrista && (
-                      <p className="text-xs text-slate-600 bg-slate-50 rounded-xl px-3 py-2">
-                        <span className="font-semibold text-slate-700">Tu nota:</span>{' '}
-                        {sol.comentario_socorrista}
-                      </p>
-                    )}
+                      {sol.comentario_socorrista && (
+                        <p className="text-xs text-slate-600 bg-slate-50 rounded-xl px-3 py-2">
+                          <span className="font-semibold text-slate-700">Tu nota:</span>{' '}
+                          {sol.comentario_socorrista}
+                        </p>
+                      )}
 
-                    {sol.motivo_rechazo && sol.estado === 'rechazado' && (
-                      <p className="text-xs text-rose-800 bg-rose-50 border border-rose-200/70 rounded-xl px-3 py-2">
-                        <span className="font-semibold">Observación de administración:</span>{' '}
-                        {sol.motivo_rechazo}
-                      </p>
-                    )}
+                      {sol.motivo_rechazo && (sol.estado === 'rechazado' || sol.estado === 'parcial') && (
+                        <p className="text-xs text-rose-800 bg-rose-50 border border-rose-200/70 rounded-xl px-3 py-2">
+                          <span className="font-semibold">Observación de administración:</span>{' '}
+                          {sol.motivo_rechazo}
+                        </p>
+                      )}
 
-                    {sol.revisado_por_nombre && (
-                      <p className="text-[11px] text-slate-400">
-                        Revisado por {sol.revisado_por_nombre}
-                        {sol.fecha_revision ? ` · ${formatFechaHoraSV(sol.fecha_revision)}` : ''}
-                      </p>
-                    )}
-                  </article>
-                ))}
+                      {sol.revisado_por_nombre && (
+                        <p className="text-[11px] text-slate-400">
+                          Revisado por {sol.revisado_por_nombre}
+                          {sol.fecha_revision ? ` · ${formatFechaHoraSV(sol.fecha_revision)}` : ''}
+                        </p>
+                      )}
+                    </article>
+                  );
+                })}
               </div>
             )}
           </section>
@@ -1573,34 +1731,219 @@ export default function MiPerfilSocorrista() {
                     </div>
                   )}
                 </div>
-                <div className="mt-3 flex items-center gap-3">
-                  <label className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-black text-white text-xs font-semibold cursor-pointer transition-colors">
+
+                {/* Aviso obligatorio: uso para Carnet Oficial, lineamientos y análisis automático */}
+                <div className="mt-3.5 w-full text-left rounded-2xl bg-emerald-50/80 border border-emerald-200/80 p-3.5 space-y-2">
+                  <div className="flex items-start gap-2.5">
+                    <div className="w-7 h-7 rounded-xl bg-emerald-700 text-white flex items-center justify-center shrink-0 mt-0.5">
+                      <IdCard className="w-3.5 h-3.5" />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <p className="text-xs font-bold text-emerald-950">
+                        Fotografía oficial para Perfil y Carnet Institucional
+                      </p>
+                      <p className="text-[11px] text-emerald-900/90 leading-relaxed mt-0.5">
+                        La foto que subas también se utilizará para la emisión de tu{' '}
+                        <strong>Carnet Oficial de Cruz Verde Salvadoreña</strong> y pasará por un{' '}
+                        <strong>análisis automático de calidad y lineamientos</strong> antes de enviarse a aprobación del administrador.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pt-1 text-[11px] text-emerald-900">
+                    <div className="flex items-center gap-1.5">
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                      <span>De frente tipo pasaporte, rostro despejado</span>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                      <span>Camisa blanca formal y fondo liso uniforme</span>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                      <span>Buena iluminación, sin gorras ni filtros</span>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <ScanFace className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                      <span>Validación y análisis automático al cargar</span>
+                    </div>
+                  </div>
+                </div>
+
+                {newPhotoFile && newPhotoMeta?.analysis && (
+                  <div className="mt-3 w-full rounded-xl bg-slate-50 border border-slate-200 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-left">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold text-slate-900">
+                          Foto validada por análisis automático ({newPhotoMeta.analysis.score}%)
+                        </p>
+                        <p className="text-[11px] text-slate-500 truncate">
+                          {newPhotoMeta.backgroundReplaced
+                            ? 'Fondo ajustado y lista para aprobación y uso en carnet.'
+                            : 'Cumple lineamientos y está lista para enviarse a aprobación.'}
+                        </p>
+                      </div>
+                    </div>
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200 shrink-0">
+                      Lista para carnet
+                    </span>
+                  </div>
+                )}
+
+                <div className="mt-3.5 flex flex-wrap items-center justify-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => setShowPhotoCaptureModal(true)}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-900 hover:bg-black text-white text-xs font-semibold cursor-pointer transition-colors"
+                  >
                     <Camera className="w-3.5 h-3.5" />
-                    <span>{newPhotoFile ? 'Cambiar foto' : 'Cambiar fotografía'}</span>
-                    <input
-                      type="file"
-                      accept="image/jpeg,image/png,image/webp"
-                      onChange={handlePhotoSelect}
-                      className="hidden"
-                    />
-                  </label>
+                    <span>
+                      {newPhotoFile
+                        ? 'Ver lineamientos / Cambiar foto'
+                        : 'Cambiar fotografía (Ver lineamientos y análisis)'}
+                    </span>
+                  </button>
                   {newPhotoFile && (
                     <button
                       type="button"
                       onClick={() => {
                         setNewPhotoFile(null);
                         setNewPhotoPreview(null);
+                        setNewPhotoMeta(null);
                       }}
-                      className="text-xs font-semibold text-rose-600 hover:underline cursor-pointer"
+                      className="text-xs font-semibold text-rose-600 hover:underline cursor-pointer px-2 py-1"
                     >
-                      Quitar
+                      Quitar foto nueva
                     </button>
                   )}
                 </div>
-                <p className="mt-1.5 text-[11px] text-slate-400">
+                <p className="mt-2 text-[11px] text-slate-400">
                   Nombre, DUI, fecha de nacimiento y carnet son datos fijos institucionales.
                 </p>
               </div>
+
+              {/* Cargo institucional / Rango y Especialidades */}
+              {(() => {
+                const isMinorEdit = checkIsMinorSocorrista(socorrista.fecha_nacimiento, socorrista.dui);
+                const aspiranteOption =
+                  cargosCatalog.institucionales.find((c) => normalizeCargoRuleKey(c).includes('aspirante')) ||
+                  'Aspirante a Socorrista';
+                const cargoOptions = isMinorEdit
+                  ? [aspiranteOption]
+                  : cargosCatalog.institucionales;
+                const availableEspecialidades = Array.from(
+                  new Set([...cargosCatalog.especialidades, ...editEspecialidades])
+                );
+
+                return (
+                  <div className="bg-white rounded-2xl border border-slate-200/80 p-4 sm:p-5 space-y-4">
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
+                        Cargo institucional y especialidades
+                      </h3>
+                      <span className="text-[11px] text-emerald-700 font-semibold">
+                        Sujeto a aprobación
+                      </span>
+                    </div>
+
+                    <div className="space-y-3 text-xs">
+                      <div>
+                        <label className="block text-slate-600 font-semibold mb-1">
+                          Cargo institucional / Rango
+                        </label>
+                        <select
+                          value={isMinorEdit ? aspiranteOption : editForm.cargo_institucional || ''}
+                          disabled={isMinorEdit}
+                          onChange={(e) => handleFieldChange('cargo_institucional', e.target.value)}
+                          className="w-full px-3 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:border-slate-900 outline-none disabled:opacity-75 disabled:cursor-not-allowed"
+                        >
+                          {!isMinorEdit && <option value="">Seleccionar rango oficial...</option>}
+                          {cargoOptions.map((cargo) => (
+                            <option key={cargo} value={cargo}>
+                              {cargo}
+                            </option>
+                          ))}
+                          {!isMinorEdit &&
+                            editForm.cargo_institucional &&
+                            !cargoOptions.some(
+                              (c) =>
+                                normalizeCargoRuleKey(c) ===
+                                normalizeCargoRuleKey(editForm.cargo_institucional)
+                            ) && (
+                              <option value={editForm.cargo_institucional}>
+                                {editForm.cargo_institucional} (Actual - seleccionar rango oficial)
+                              </option>
+                            )}
+                        </select>
+                        {isMinorEdit ? (
+                          <p className="mt-1 text-[11px] text-amber-700 font-medium">
+                            Por ser menor de edad, el cargo institucional asignable es {aspiranteOption}.
+                          </p>
+                        ) : (
+                          <p className="mt-1 text-[11px] text-slate-400">
+                            Selecciona tu rango oficial (ej. Socorrista, Rescatista, Téc. en Enfermería, Lic. en Enfermería).
+                          </p>
+                        )}
+                      </div>
+
+                      <div>
+                        <div className="flex items-center justify-between mb-1.5">
+                          <label className="block text-slate-600 font-semibold">
+                            Especialidades operativas y técnicas
+                          </label>
+                          <span className="text-[11px] text-slate-400">
+                            {editEspecialidades.length} seleccionadas
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {availableEspecialidades.map((esp) => {
+                            const selected = editEspecialidades.some(
+                              (item) => normalizeCargoRuleKey(item) === normalizeCargoRuleKey(esp)
+                            );
+                            return (
+                              <button
+                                key={esp}
+                                type="button"
+                                onClick={() => toggleEditEspecialidad(esp)}
+                                className={`px-2.5 py-1.5 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
+                                  selected
+                                    ? 'bg-emerald-700 text-white border-emerald-700 shadow-2xs'
+                                    : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                                }`}
+                              >
+                                {selected ? `✓ ${esp}` : esp}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <div className="mt-2.5 flex items-center gap-2">
+                          <input
+                            type="text"
+                            value={customEspInput}
+                            onChange={(e) => setCustomEspInput(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                handleAddCustomEspecialidad();
+                              }
+                            }}
+                            placeholder="Agregar otra especialidad (ej. APAA, BREC)..."
+                            className="flex-1 px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:border-slate-900 outline-none"
+                          />
+                          <button
+                            type="button"
+                            onClick={handleAddCustomEspecialidad}
+                            className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold cursor-pointer shrink-0"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            <span>Agregar</span>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
 
               <div className="bg-white rounded-2xl border border-slate-200/80 p-4 sm:p-5 space-y-4">
                 <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
@@ -1947,6 +2290,16 @@ export default function MiPerfilSocorrista() {
           </div>
         </div>
       )}
+
+      {/* Modal oficial de lineamientos, captura, recorte y análisis automático de foto para perfil y carnet */}
+      <CarnetPhotoCaptureModal
+        isOpen={showPhotoCaptureModal}
+        onClose={() => setShowPhotoCaptureModal(false)}
+        onPhotoReady={handleCarnetPhotoReady}
+        title="Fotografía Oficial de Perfil y Carnet"
+        initialStep="guidelines"
+        purposeNotice="Esta fotografía será utilizada también para la emisión de tu Carnet Oficial de Cruz Verde Salvadoreña. Debe cumplir todos los lineamientos institucionales y superar el análisis automático de calidad (enfoque, rostro centrado, iluminación y fondo uniforme) antes de enviarse a aprobación del administrador."
+      />
     </div>
   );
 }

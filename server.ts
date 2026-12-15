@@ -321,6 +321,8 @@ db.exec(`
 
 try { db.exec(`ALTER TABLE noticias_banner ADD COLUMN imagen_banner_url TEXT;`); } catch {}
 try { db.exec(`ALTER TABLE noticias_banner ADD COLUMN archivos_adjuntos TEXT DEFAULT '[]';`); } catch {}
+try { db.exec(`ALTER TABLE noticias_banner ADD COLUMN duracion_horas INTEGER;`); } catch {}
+try { db.exec(`ALTER TABLE noticias_banner ADD COLUMN expira_en TEXT;`); } catch {}
 
 try {
   const formCount = db.prepare('SELECT COUNT(*) as c FROM formularios').get() as any;
@@ -1044,6 +1046,21 @@ async function startServer() {
   // --- Endpoints de Banner Slide de Noticias ---
   app.get('/api/noticias-banner', (req, res) => {
     try {
+      // Auto-desactivar noticias vencidas
+      try {
+        const nowIso = new Date().toISOString();
+        const activeWithExp = db
+          .prepare('SELECT id, expira_en FROM noticias_banner WHERE activo = 1 AND expira_en IS NOT NULL')
+          .all() as Array<{ id: string; expira_en: string }>;
+        const nowMs = Date.now();
+        for (const item of activeWithExp) {
+          const ts = new Date(item.expira_en).getTime();
+          if (!Number.isNaN(ts) && ts <= nowMs) {
+            db.prepare('UPDATE noticias_banner SET activo = 0, updated_at = ? WHERE id = ?').run(nowIso, item.id);
+          }
+        }
+      } catch {}
+
       const includeInactive = req.query.all === 'true';
       const query = includeInactive
         ? 'SELECT * FROM noticias_banner ORDER BY orden ASC, created_at DESC'
@@ -1100,6 +1117,8 @@ async function startServer() {
         enlace_texto = 'Más información',
         activo = true,
         orden = 0,
+        duracion_horas = null,
+        expira_en = null,
         autor_id = null,
         autor_nombre = 'Cruz Verde Salvadoreña'
       } = req.body;
@@ -1111,8 +1130,9 @@ async function startServer() {
       db.prepare(`
         INSERT INTO noticias_banner (
           id, titulo, subtitulo, categoria, imagen_url, imagen_banner_url, contenido_html, videos,
-          archivos_adjuntos, accion_click, enlace_redireccion, enlace_texto, activo, orden, autor_id, autor_nombre
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          archivos_adjuntos, accion_click, enlace_redireccion, enlace_texto, activo, orden,
+          duracion_horas, expira_en, autor_id, autor_nombre
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         id,
         titulo,
@@ -1128,6 +1148,8 @@ async function startServer() {
         enlace_texto,
         activo ? 1 : 0,
         Number(orden || 0),
+        duracion_horas !== null && duracion_horas !== undefined ? Number(duracion_horas) : null,
+        expira_en || null,
         autor_id,
         autor_nombre
       );
@@ -1162,7 +1184,9 @@ async function startServer() {
         enlace_redireccion,
         enlace_texto,
         activo,
-        orden
+        orden,
+        duracion_horas,
+        expira_en
       } = req.body;
 
       db.prepare(`
@@ -1180,6 +1204,8 @@ async function startServer() {
           enlace_texto = COALESCE(?, enlace_texto),
           activo = COALESCE(?, activo),
           orden = COALESCE(?, orden),
+          duracion_horas = ?,
+          expira_en = ?,
           updated_at = CURRENT_TIMESTAMP
         WHERE id = ?
       `).run(
@@ -1196,6 +1222,12 @@ async function startServer() {
         enlace_texto !== undefined ? enlace_texto : null,
         activo !== undefined ? (activo ? 1 : 0) : null,
         orden !== undefined ? Number(orden) : null,
+        duracion_horas !== undefined
+          ? duracion_horas !== null
+            ? Number(duracion_horas)
+            : null
+          : current.duracion_horas,
+        expira_en !== undefined ? expira_en : current.expira_en,
         req.params.id
       );
 

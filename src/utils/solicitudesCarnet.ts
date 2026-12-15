@@ -2,6 +2,7 @@ import { supabase } from '../lib/supabase';
 import { fileToCompactDataUrl } from './cropImage';
 import { optimizeImageForUpload, getExtensionFromFile } from './imageOptimizer';
 import { formatFechaHoraSV, getElSalvadorIsoTimestamp } from './dateUtils';
+import { DEFAULT_CARGOS_INSTITUCIONALES, normalizeCargoRuleKey } from './cargosCatalog';
 
 export interface InvalidNameFieldDetail {
   field: 'primer_nombre' | 'segundo_nombre' | 'primer_apellido' | 'segundo_apellido' | 'nombre_completo';
@@ -147,6 +148,205 @@ export function validateSocorristaNameForCarnet(socorrista?: {
     fullName,
     message,
   };
+}
+
+export interface SocorristaCargoValidationResult {
+  isValid: boolean;
+  isMinor: boolean;
+  age: number | null;
+  currentCargo: string;
+  matchedCanonicalCargo: string | null;
+  requiredCargoForMinor: string;
+  allowedOptions: string[];
+  reason: 'ok' | 'missing' | 'not_in_catalog' | 'minor_must_be_aspirante';
+  message: string;
+}
+
+export function isSocorristaMinor(socorrista?: {
+  fecha_nacimiento?: string | null;
+  dui?: string | null;
+} | null): { isMinor: boolean; age: number | null } {
+  if (!socorrista) return { isMinor: false, age: null };
+  let age: number | null = null;
+  if (socorrista.fecha_nacimiento) {
+    const parts = String(socorrista.fecha_nacimiento).split('T')[0].split('-');
+    if (parts.length === 3) {
+      const birth = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
+      if (!Number.isNaN(birth.getTime())) {
+        const now = new Date();
+        let computed = now.getFullYear() - birth.getFullYear();
+        const m = now.getMonth() - birth.getMonth();
+        if (m < 0 || (m === 0 && now.getDate() < birth.getDate())) {
+          computed -= 1;
+        }
+        if (computed >= 0 && computed < 130) {
+          age = computed;
+        }
+      }
+    }
+  }
+  const duiMinor = String(socorrista.dui || '').trim().toLowerCase() === 'menor de edad';
+  const isMinor = (age !== null && age < 18) || duiMinor;
+  return { isMinor, age };
+}
+
+/**
+ * Valida que el cargo_institucional del socorrista pertenezca al catálogo oficial de rangos.
+ * Regla institucional: los menores de edad (< 18 años o DUI "Menor de edad") deben ser
+ * "Aspirante a Socorrista".
+ */
+export function validateSocorristaCargoForCarnet(
+  socorrista?: {
+    cargo_institucional?: string | null;
+    fecha_nacimiento?: string | null;
+    dui?: string | null;
+  } | null,
+  officialCargos?: string[]
+): SocorristaCargoValidationResult {
+  const catalog =
+    Array.isArray(officialCargos) && officialCargos.length > 0
+      ? officialCargos
+      : DEFAULT_CARGOS_INSTITUCIONALES;
+
+  const aspiranteCanonical =
+    catalog.find((c) => normalizeCargoRuleKey(c).includes('aspirante')) || 'Aspirante a Socorrista';
+
+  const currentCargo = String(socorrista?.cargo_institucional || '').trim();
+  const { isMinor, age } = isSocorristaMinor(socorrista);
+
+  if (isMinor) {
+    const isAspirante =
+      Boolean(currentCargo) &&
+      (normalizeCargoRuleKey(currentCargo) === normalizeCargoRuleKey(aspiranteCanonical) ||
+        normalizeCargoRuleKey(currentCargo).includes('aspirante'));
+
+    if (isAspirante) {
+      return {
+        isValid: true,
+        isMinor: true,
+        age,
+        currentCargo,
+        matchedCanonicalCargo: aspiranteCanonical,
+        requiredCargoForMinor: aspiranteCanonical,
+        allowedOptions: [aspiranteCanonical],
+        reason: 'ok',
+        message: '',
+      };
+    }
+
+    return {
+      isValid: false,
+      isMinor: true,
+      age,
+      currentCargo,
+      matchedCanonicalCargo: null,
+      requiredCargoForMinor: aspiranteCanonical,
+      allowedOptions: [aspiranteCanonical],
+      reason: 'minor_must_be_aspirante',
+      message: `Este elemento es menor de edad${
+        age !== null ? ` (${age} años)` : ''
+      }. Su cargo institucional para el carnet debe ser "${aspiranteCanonical}".`,
+    };
+  }
+
+  if (!currentCargo) {
+    return {
+      isValid: false,
+      isMinor: false,
+      age,
+      currentCargo: '',
+      matchedCanonicalCargo: null,
+      requiredCargoForMinor: aspiranteCanonical,
+      allowedOptions: catalog,
+      reason: 'missing',
+      message:
+        'El elemento no tiene un cargo institucional registrado. Selecciona un rango oficial del listado antes de enviar la solicitud.',
+    };
+  }
+
+  const normalizedCurrent = normalizeCargoRuleKey(currentCargo);
+  const matched = catalog.find((c) => normalizeCargoRuleKey(c) === normalizedCurrent) || null;
+
+  if (matched) {
+    return {
+      isValid: true,
+      isMinor: false,
+      age,
+      currentCargo,
+      matchedCanonicalCargo: matched,
+      requiredCargoForMinor: aspiranteCanonical,
+      allowedOptions: catalog,
+      reason: 'ok',
+      message: '',
+    };
+  }
+
+  return {
+    isValid: false,
+    isMinor: false,
+    age,
+    currentCargo,
+    matchedCanonicalCargo: null,
+    requiredCargoForMinor: aspiranteCanonical,
+    allowedOptions: catalog,
+    reason: 'not_in_catalog',
+    message: `El cargo actual ("${currentCargo}") no coincide con el listado oficial de rangos. Selecciona un rango válido del listado para continuar.`,
+  };
+}
+
+export async function updateSocorristaCargoForCarnetSafe(
+  socorristaId: number,
+  carnet: string,
+  newCargo: string
+): Promise<{ ok: boolean; error?: string }> {
+  const cleanCargo = String(newCargo || '').trim();
+  if (!cleanCargo) {
+    return { ok: false, error: 'Debes seleccionar un cargo institucional válido.' };
+  }
+
+  try {
+    const { data, error } = await supabase.rpc('actualizar_cargo_socorrista_carnet', {
+      p_socorrista_id: socorristaId,
+      p_carnet: String(carnet || '').trim().toUpperCase(),
+      p_cargo_institucional: cleanCargo,
+    });
+
+    if (!error) {
+      if (data && typeof data === 'object' && (data as any).ok === false) {
+        return { ok: false, error: (data as any).error || 'No se pudo actualizar el cargo institucional.' };
+      }
+      return { ok: true };
+    }
+
+    const msg = String(error.message || '').toLowerCase();
+    const isMissingRpc =
+      error.code === '42883' ||
+      error.code === 'PGRST202' ||
+      msg.includes('could not find the function') ||
+      msg.includes('does not exist');
+
+    if (!isMissingRpc) {
+      return { ok: false, error: error.message };
+    }
+  } catch {
+    // Continuar a fallback directo
+  }
+
+  try {
+    const { error: updErr } = await supabase
+      .from('socorristas')
+      .update({ cargo_institucional: cleanCargo })
+      .eq('id', socorristaId);
+
+    if (!updErr) return { ok: true };
+    return {
+      ok: false,
+      error:
+        'No se pudo guardar el cargo institucional en el perfil. Ejecuta la migración 76 en Supabase o actualiza el rango desde el perfil del elemento.',
+    };
+  } catch (e: any) {
+    return { ok: false, error: e?.message || 'Error al actualizar cargo institucional.' };
+  }
 }
 
 export async function uploadCarnetPhotoWithFallback(

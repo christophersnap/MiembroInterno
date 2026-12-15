@@ -33,11 +33,14 @@ import {
   fetchLatestCarnetRequestsMap,
   formatCarnetRequestDate,
   isBlockingCarnetState,
+  updateSocorristaCargoForCarnetSafe,
   uploadCarnetPhotoWithFallback,
+  validateSocorristaCargoForCarnet,
   validateSocorristaNameForCarnet,
 } from '../utils/solicitudesCarnet';
 import { getElSalvadorDateTime, getElSalvadorIsoTimestamp } from '../utils/dateUtils';
 import { fetchSeccionalesSafe } from '../utils/seccionales';
+import { getCachedCargosCatalog, loadCargosCatalog } from '../utils/cargosCatalog';
 
 interface StagedPhoto {
   file: File;
@@ -72,12 +75,13 @@ export default function SolicitudCarnetLote() {
   const [searchTerm, setSearchTerm] = useState('');
   const [filterSeccional, setFilterSeccional] = useState('Todas');
   const [filterEstado, setFilterEstado] = useState<
-    'Todos' | 'Disponibles' | 'SinFoto' | 'NombreInvalido' | 'Bloqueados' | 'Observados'
+    'Todos' | 'Disponibles' | 'SinFoto' | 'NombreInvalido' | 'CargoInvalido' | 'Bloqueados' | 'Observados'
   >('Todos');
 
-  // Selection & Staged Photos
+  // Selection, Staged Photos & Official Rank Overrides
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
   const [stagedPhotos, setStagedPhotos] = useState<Record<number, StagedPhoto>>({});
+  const [stagedCargos, setStagedCargos] = useState<Record<number, string>>({});
   const [photoModalTarget, setPhotoModalTarget] = useState<{
     socorrista: any;
     selectAfterCapture: boolean;
@@ -186,12 +190,16 @@ export default function SolicitudCarnetLote() {
         if (sec?.id != null) secById[Number(sec.id)] = sec;
       });
 
+      const catalogRes = await loadCargosCatalog().catch(() => getCachedCargosCatalog());
+      const officialCargosList = catalogRes.institucionales;
+
       let query = supabase
         .from('socorristas')
         .select(`
           id,
           carnet,
           dui,
+          fecha_nacimiento,
           primer_nombre,
           segundo_nombre,
           primer_apellido,
@@ -225,9 +233,14 @@ export default function SolicitudCarnetLote() {
       const { data: socData, error: socErr } = await query;
       if (socErr) throw socErr;
 
+      const autoMinorCargos: Record<number, string> = {};
       const mapped = (socData || []).map((s: any) => {
         const secObj = s.seccional_id != null ? secById[Number(s.seccional_id)] : null;
         const nameValidation = validateSocorristaNameForCarnet(s);
+        const cargoValidation = validateSocorristaCargoForCarnet(s, officialCargosList);
+        if (!cargoValidation.isValid && cargoValidation.isMinor) {
+          autoMinorCargos[Number(s.id)] = cargoValidation.requiredCargoForMinor;
+        }
         return {
           ...s,
           seccionales: secObj || null,
@@ -237,10 +250,12 @@ export default function SolicitudCarnetLote() {
             .trim()
             .toUpperCase(),
           nameValidation,
+          cargoValidation,
         };
       });
 
       setSocorristas(mapped);
+      setStagedCargos((prev) => ({ ...autoMinorCargos, ...prev }));
 
       const ids = mapped.map((m: any) => Number(m.id)).filter(Boolean);
       const reqMap = ids.length > 0 ? await fetchLatestCarnetRequestsMap(ids) : {};
@@ -277,11 +292,13 @@ export default function SolicitudCarnetLote() {
       const observed = req?.estado_solicitud === 'Observada';
       const hasPhoto = Boolean(stagedPhotos[s.id]?.previewUrl || s.foto_url);
       const hasValidName = s.nameValidation ? s.nameValidation.isValid : true;
+      const hasValidCargo = s.cargoValidation ? s.cargoValidation.isValid : true;
 
       let matchesStatus = true;
       if (filterEstado === 'Disponibles') matchesStatus = !blocked && hasValidName;
       else if (filterEstado === 'SinFoto') matchesStatus = !blocked && !hasPhoto;
       else if (filterEstado === 'NombreInvalido') matchesStatus = !hasValidName;
+      else if (filterEstado === 'CargoInvalido') matchesStatus = !hasValidCargo;
       else if (filterEstado === 'Bloqueados') matchesStatus = blocked;
       else if (filterEstado === 'Observados') matchesStatus = observed;
 
@@ -295,12 +312,15 @@ export default function SolicitudCarnetLote() {
     let sinFoto = 0;
     let observados = 0;
     let nombreInvalido = 0;
+    let cargoInvalido = 0;
     socorristas.forEach((s) => {
       const req = requestsMap[s.id];
       const blocked = Boolean(req && isBlockingCarnetState(req.estado_solicitud));
       const hasPhoto = Boolean(stagedPhotos[s.id]?.previewUrl || s.foto_url);
       const hasValidName = s.nameValidation ? s.nameValidation.isValid : true;
+      const hasValidCargo = s.cargoValidation ? s.cargoValidation.isValid : true;
       if (!hasValidName) nombreInvalido += 1;
+      if (!hasValidCargo && !blocked) cargoInvalido += 1;
       if (blocked) bloqueados += 1;
       else {
         if (hasValidName) disponibles += 1;
@@ -308,7 +328,7 @@ export default function SolicitudCarnetLote() {
       }
       if (req?.estado_solicitud === 'Observada') observados += 1;
     });
-    return { total: socorristas.length, disponibles, bloqueados, sinFoto, observados, nombreInvalido };
+    return { total: socorristas.length, disponibles, bloqueados, sinFoto, observados, nombreInvalido, cargoInvalido };
   }, [socorristas, requestsMap, stagedPhotos]);
 
   const handleToggleRow = (s: any) => {
@@ -402,6 +422,15 @@ export default function SolicitudCarnetLote() {
       setSubmitError(invalidNameTarget.nameValidation.message);
       return;
     }
+    const invalidCargoTarget = targets.find(
+      (s) => s.cargoValidation && !s.cargoValidation.isValid && !stagedCargos[s.id]
+    );
+    if (invalidCargoTarget) {
+      setSubmitError(
+        `El elemento ${invalidCargoTarget.nombre_completo} no tiene un rango oficial válido. Selecciona un cargo del listado en su fila antes de enviar el lote.`
+      );
+      return;
+    }
     const missingPhoto = targets.find((s) => !stagedPhotos[s.id]?.file && !s.foto_url);
     if (missingPhoto) {
       setSubmitError(`El elemento ${missingPhoto.nombre_completo} requiere fotografía antes de incluirse en el lote.`);
@@ -428,6 +457,19 @@ export default function SolicitudCarnetLote() {
       for (let i = 0; i < targets.length; i++) {
         const s = targets[i];
         setSubmitProgress({ current: i + 1, total });
+
+        // Persistir cargo institucional corregido/seleccionado si no cumplía con los rangos oficiales
+        if (s.cargoValidation && !s.cargoValidation.isValid && stagedCargos[s.id]) {
+          const cargoUpd = await updateSocorristaCargoForCarnetSafe(
+            s.id,
+            s.carnet || '',
+            stagedCargos[s.id]
+          );
+          if (!cargoUpd.ok) {
+            failedItems.push(`${s.nombre_completo} (${cargoUpd.error || 'Cargo no actualizado'})`);
+            continue;
+          }
+        }
 
         let fotoUrl: string | null = s.foto_url || null;
         const staged = stagedPhotos[s.id];
@@ -681,6 +723,7 @@ export default function SolicitudCarnetLote() {
               <option value="Disponibles">Disponibles para solicitar</option>
               <option value="SinFoto">Disponibles sin fotografía</option>
               <option value="NombreInvalido">Con símbolos inválidos en el nombre</option>
+              <option value="CargoInvalido">Con cargo fuera de rangos oficiales ({stats.cargoInvalido})</option>
               <option value="Bloqueados">Con solicitud activa (bloqueados)</option>
               <option value="Observados">Con observación (requieren corrección)</option>
             </select>
@@ -898,9 +941,45 @@ export default function SolicitudCarnetLote() {
                             <Building2 className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                             {s.seccional_nombre}
                           </div>
-                          <p className="text-[11px] text-slate-500 mt-0.5">
-                            {s.cargo_institucional || 'Socorrista'}
-                          </p>
+                          {s.cargoValidation && !s.cargoValidation.isValid && !blocked ? (
+                            <div className="mt-1.5 p-2 rounded-lg bg-amber-50 border border-amber-200 space-y-1 max-w-[230px]">
+                              <p className="text-[10px] font-bold text-amber-900 leading-tight flex items-center gap-1">
+                                <AlertTriangle className="w-3 h-3 text-amber-600 shrink-0" />
+                                <span>
+                                  {s.cargoValidation.isMinor
+                                    ? 'Menor de edad: debe ser Aspirante'
+                                    : s.cargo_institucional
+                                    ? `"${s.cargo_institucional}" no es rango oficial`
+                                    : 'Sin rango oficial'}
+                                </span>
+                              </p>
+                              <select
+                                value={stagedCargos[s.id] || ''}
+                                disabled={s.cargoValidation.isMinor}
+                                onChange={(e) =>
+                                  setStagedCargos((prev) => ({
+                                    ...prev,
+                                    [s.id]: e.target.value,
+                                  }))
+                                }
+                                className="w-full px-2 py-1 text-[11px] bg-white border border-amber-300 rounded-md focus:outline-none focus:border-amber-600 disabled:bg-amber-100/60"
+                              >
+                                {!s.cargoValidation.isMinor && (
+                                  <option value="">Seleccionar rango oficial...</option>
+                                )}
+                                {s.cargoValidation.allowedOptions.map((opt: string) => (
+                                  <option key={opt} value={opt}>
+                                    {opt}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          ) : (
+                            <p className="text-[11px] text-slate-500 mt-0.5">
+                              {s.cargo_institucional || 'Socorrista'}
+                              {s.cargoValidation?.isMinor ? ' (Menor)' : ''}
+                            </p>
+                          )}
                         </td>
 
                         {/* Status & Blocking Feedback */}

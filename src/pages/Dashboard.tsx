@@ -4,7 +4,7 @@ import {
   Users, UserCheck, UserX, Activity, MapPin, BookOpen, AlertTriangle, 
   Cake, Calendar, Download, FileText, Image as ImageIcon, Megaphone, X, 
   ExternalLink, ChevronLeft, ChevronRight, Volume2, Flame, Info, CheckCircle2, 
-  Bell, Sparkles, TrendingUp, ShieldCheck, Zap, RefreshCw, Award, Medal
+  Bell, Sparkles, TrendingUp, ShieldCheck, Zap, RefreshCw, Award, Medal, Clock, User
 } from 'lucide-react';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, PieChart, Pie, Cell } from 'recharts';
 import { toJpeg } from 'html-to-image';
@@ -32,7 +32,7 @@ import {
   NoticiaCountdown,
   NoticiasCountdownConfig,
 } from '../lib/noticiasCountdown';
-import { formatFechaSV } from '../utils/dateUtils';
+import { formatFechaHoraSV, formatFechaSV } from '../utils/dateUtils';
 import { filterVisibleSeccionales } from '../utils/seccionales';
 import {
   AudienceContext,
@@ -115,7 +115,6 @@ export default function Dashboard() {
   });
   const [boxIndex, setBoxIndex] = useState(0);
   const [isBoxPaused, setIsBoxPaused] = useState(false);
-  const [isBoxExpanded, setIsBoxExpanded] = useState(false);
   const boxTouchStartX = useRef<number | null>(null);
   const [tickerIndex, setTickerIndex] = useState(0);
   const [isTickerPaused, setIsTickerPaused] = useState(false);
@@ -489,7 +488,7 @@ export default function Dashboard() {
 
   // Slide automático para el cuadro de anuncios cuando hay 2 o más anuncios visibles para el usuario
   useEffect(() => {
-    if (isBoxPaused || isBoxExpanded || activeBoxAnuncios.length <= 1) return;
+    if (isBoxPaused || Boolean(selectedAnuncioModal) || activeBoxAnuncios.length <= 1) return;
 
     const prefersReducedMotion =
       typeof window !== 'undefined' &&
@@ -502,12 +501,17 @@ export default function Dashboard() {
     }, 7000);
 
     return () => clearInterval(timer);
-  }, [activeBoxAnuncios.length, isBoxPaused, isBoxExpanded]);
+  }, [activeBoxAnuncios.length, isBoxPaused, selectedAnuncioModal]);
 
-  // Al cambiar de slide, contraer para mantener el tamaño uniforme del cuadro
+  // Cerrar modal de anuncio con tecla Escape
   useEffect(() => {
-    setIsBoxExpanded(false);
-  }, [boxIndex]);
+    if (!selectedAnuncioModal) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSelectedAnuncioModal(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [selectedAnuncioModal]);
 
   // Ticker interval para cambiar titulares automáticamente según anuncios de la audiencia
   useEffect(() => {
@@ -929,9 +933,23 @@ export default function Dashboard() {
                   {currentBoxAnuncio.tipo === 'urgente' ? 'Aviso Urgente' : currentBoxAnuncio.tipo === 'alerta' ? 'Alerta Operativa' : currentBoxAnuncio.tipo === 'exito' ? 'Logro Institucional' : currentBoxAnuncio.tipo === 'evento' ? 'Convocatoria' : (sec.eyebrow || 'Aviso Oficial')}
                 </span>
 
-                <span className="text-2xs text-gray-500 font-medium flex items-center">
-                  <Calendar className="w-3 h-3 mr-1 text-gray-400" />
-                  {formatFechaSV(currentBoxAnuncio.created_at || new Date(), { day: '2-digit', month: 'short', year: 'numeric' })}
+                <span
+                  className="text-2xs text-gray-600 font-medium flex items-center"
+                  title={
+                    currentBoxAnuncio.created_at
+                      ? `Publicado el ${formatFechaHoraSV(currentBoxAnuncio.created_at)}`
+                      : undefined
+                  }
+                >
+                  <Calendar className="w-3 h-3 mr-1 text-gray-400 shrink-0" />
+                  <span>
+                    Publicado el{' '}
+                    {formatFechaSV(currentBoxAnuncio.created_at || new Date(), {
+                      day: '2-digit',
+                      month: 'short',
+                      year: 'numeric',
+                    })}
+                  </span>
                 </span>
 
                 {hasMultipleSlides && (
@@ -959,12 +977,54 @@ export default function Dashboard() {
                 )}
               </div>
 
+              {/* Contenido con altura general uniforme; expandir/ver más abre el modal detallado */}
               <ExpandableAnuncioContent
                 contentKey={currentBoxAnuncio.id}
-                collapsedHeightPx={152}
+                collapsedHeightPx={124}
                 uniformHeight
-                expanded={isBoxExpanded}
-                onToggleExpand={setIsBoxExpanded}
+                onOpenModal={() => setSelectedAnuncioModal(currentBoxAnuncio)}
+                alwaysShowModalButton
+                modalButtonLabel="Expandir / Ver más"
+                footerExtra={
+                  (safeFileUrl || safeLinkUrl || safeImageUrl) && (
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold">
+                      {safeImageUrl && (
+                        <button
+                          type="button"
+                          onClick={() => setSelectedAnuncioModal(currentBoxAnuncio)}
+                          className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-white/80 hover:bg-white text-slate-700 border border-slate-200/90 cursor-pointer transition-colors"
+                        >
+                          <ImageIcon className="w-3 h-3 text-slate-500" />
+                          <span>Imagen</span>
+                        </button>
+                      )}
+                      {safeFileUrl && (
+                        <a
+                          href={safeFileUrl}
+                          download={currentBoxAnuncio.archivo_nombre || 'documento'}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-100/90 hover:bg-emerald-200/90 text-emerald-900 border border-emerald-300/80 transition-colors"
+                          title={`Descargar ${currentBoxAnuncio.archivo_nombre || 'archivo adjunto'}`}
+                        >
+                          <Download className="w-3 h-3 text-emerald-700" />
+                          <span>Adjunto</span>
+                        </a>
+                      )}
+                      {safeLinkUrl && (
+                        <a
+                          href={safeLinkUrl}
+                          target={safeLinkUrl.startsWith('http') ? '_blank' : '_self'}
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-blue-100/90 hover:bg-blue-200/90 text-blue-900 border border-blue-300/80 transition-colors"
+                        >
+                          <span>{currentBoxAnuncio.enlace_texto || 'Enlace'}</span>
+                          <ExternalLink className="w-3 h-3 text-blue-700" />
+                        </a>
+                      )}
+                    </div>
+                  )
+                }
                 fadeGradientClass={
                   currentBoxAnuncio.tipo === 'urgente'
                     ? 'from-rose-50 via-rose-50/75 to-transparent'
@@ -977,60 +1037,41 @@ export default function Dashboard() {
                     : 'from-white via-white/80 to-transparent'
                 }
               >
-                <h3 className="text-base sm:text-lg font-black text-gray-900 leading-snug">
-                  {currentBoxAnuncio.titulo}
-                </h3>
-                <p className="mt-1.5 text-xs sm:text-sm text-gray-700 leading-relaxed whitespace-pre-line">
-                  {currentBoxAnuncio.contenido}
-                </p>
-
-                {safeImageUrl && (
-                  <div className="mt-3 rounded-2xl overflow-hidden border border-gray-200/80 shadow-xs bg-white/60">
-                    <img
-                      src={safeImageUrl}
-                      alt={currentBoxAnuncio.titulo}
-                      className="w-full h-auto max-h-64 object-cover object-center cursor-pointer hover:scale-[1.01] transition-transform duration-200"
+                <div className={safeImageUrl ? 'flex items-start gap-3.5' : ''}>
+                  <div className="flex-1 min-w-0">
+                    <h3
                       onClick={() => setSelectedAnuncioModal(currentBoxAnuncio)}
-                      onError={(e) => { (e.target as HTMLElement).style.display = 'none'; }}
-                    />
+                      className="text-base sm:text-lg font-black text-gray-900 leading-snug cursor-pointer hover:text-emerald-800 transition-colors"
+                    >
+                      {currentBoxAnuncio.titulo}
+                    </h3>
+                    <p className="mt-1.5 text-xs sm:text-sm text-gray-700 leading-relaxed whitespace-pre-line">
+                      {currentBoxAnuncio.contenido}
+                    </p>
                   </div>
-                )}
-              </ExpandableAnuncioContent>
 
-              {(safeFileUrl || safeLinkUrl) && (
-                <div className="mt-4 pt-3.5 border-t border-gray-200/60 flex flex-wrap items-center gap-2.5">
-                  {safeFileUrl && (
-                    <a
-                      href={safeFileUrl}
-                      download={currentBoxAnuncio.archivo_nombre || 'documento'}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center px-3.5 py-1.5 rounded-xl text-xs font-bold text-emerald-950 bg-emerald-100 hover:bg-emerald-200 border border-emerald-300 transition-colors shadow-2xs"
+                  {safeImageUrl && (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedAnuncioModal(currentBoxAnuncio)}
+                      className="hidden sm:block w-32 h-24 rounded-2xl overflow-hidden border border-gray-200/80 shadow-xs bg-white/80 shrink-0 cursor-pointer group"
+                      title="Ver imagen y detalles completos"
                     >
-                      <Download className="w-3.5 h-3.5 mr-1.5 text-emerald-700" />
-                      <span>Descargar: {currentBoxAnuncio.archivo_nombre || 'Archivo Adjunto'}</span>
-                      {currentBoxAnuncio.archivo_tamano && (
-                        <span className="ml-1 text-2xs text-emerald-700 font-normal">({currentBoxAnuncio.archivo_tamano})</span>
-                      )}
-                    </a>
-                  )}
-
-                  {safeLinkUrl && (
-                    <a
-                      href={safeLinkUrl}
-                      target={safeLinkUrl.startsWith('http') ? '_blank' : '_self'}
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center px-3.5 py-1.5 rounded-xl text-xs font-bold text-blue-950 bg-blue-100 hover:bg-blue-200 border border-blue-300 transition-colors shadow-2xs"
-                    >
-                      <span>{currentBoxAnuncio.enlace_texto || 'Más información'}</span>
-                      <ExternalLink className="w-3.5 h-3.5 ml-1.5 text-blue-700" />
-                    </a>
+                      <img
+                        src={safeImageUrl}
+                        alt={currentBoxAnuncio.titulo}
+                        className="w-full h-full object-cover object-center group-hover:scale-105 transition-transform duration-200"
+                        onError={(e) => {
+                          (e.target as HTMLElement).style.display = 'none';
+                        }}
+                      />
+                    </button>
                   )}
                 </div>
-              )}
+              </ExpandableAnuncioContent>
 
               {/* Vistas y reacciones positivas del anuncio */}
-              <div className="mt-4 pt-3.5 border-t border-gray-200/60">
+              <div className="mt-3.5 pt-3 border-t border-gray-200/60">
                 <ContenidoInteraccionesBar
                   itemType="anuncio"
                   itemId={String(currentBoxAnuncio.id)}
@@ -1040,7 +1081,7 @@ export default function Dashboard() {
               </div>
 
               {hasMultipleSlides && (
-                <div className="mt-4 pt-3 border-t border-gray-200/60 flex items-center justify-between gap-3">
+                <div className="mt-3.5 pt-3 border-t border-gray-200/60 flex items-center justify-between gap-3">
                   <div className="flex items-center gap-1.5 flex-wrap">
                     {activeBoxAnuncios.map((item, idx) => {
                       const isActive = idx === safeBoxIndex;
@@ -1061,7 +1102,7 @@ export default function Dashboard() {
                     })}
                   </div>
                   <span className="text-[11px] font-medium text-gray-500 hidden sm:inline">
-                    {isBoxPaused || isBoxExpanded ? 'Slide en pausa' : 'Slide automático'}
+                    {isBoxPaused || Boolean(selectedAnuncioModal) ? 'Slide en pausa' : 'Slide automático'}
                   </span>
                 </div>
               )}
@@ -1710,125 +1751,227 @@ export default function Dashboard() {
       {visibleSections.map((sec) => renderConfiguredSection(sec))}
 
       {/* ========================================================================= */}
-      {/* MODAL DETALLES DEL ANUNCIO (ESTILO APPLE)                                 */}
+      {/* MODAL DETALLADO DEL ANUNCIO                                               */}
       {/* ========================================================================= */}
-      {selectedAnuncioModal && (
-        <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-950/40 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in duration-150">
-          <div className="bg-white rounded-3xl shadow-2xl border border-gray-200 w-full max-w-xl overflow-hidden animate-in zoom-in-95 duration-150">
-            <div className="px-6 py-5 bg-gradient-to-r from-gray-50 to-white border-b border-gray-200 flex items-center justify-between">
-              <div className="flex items-center space-x-3">
-                <div className={`p-2 rounded-xl text-white shadow-xs ${
-                  selectedAnuncioModal.tipo === 'urgente' ? 'bg-red-600' :
-                  selectedAnuncioModal.tipo === 'alerta' ? 'bg-amber-600' :
-                  selectedAnuncioModal.tipo === 'exito' ? 'bg-emerald-600' : 'bg-primary'
-                }`}>
-                  <Megaphone className="w-5 h-5" />
-                </div>
-                <div>
-                  <span className="text-[10px] font-extrabold uppercase tracking-wider text-primary">
-                    Comunicado Oficial
-                  </span>
-                  <h3 className="text-base font-extrabold text-gray-900 leading-tight">
-                    {selectedAnuncioModal.titulo}
-                  </h3>
-                </div>
-              </div>
-              <button
-                onClick={() => setSelectedAnuncioModal(null)}
-                className="text-gray-400 hover:text-gray-600 p-1.5 rounded-xl hover:bg-gray-100 transition-colors cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
+      {selectedAnuncioModal && (() => {
+        const modalImgUrl = sanitizeAnuncioUrl(selectedAnuncioModal.imagen_url, { allowBlob: true });
+        const modalFileUrl = sanitizeAnuncioUrl(selectedAnuncioModal.archivo_url, { allowBlob: true });
+        const modalLinkUrl = sanitizeAnuncioUrl(selectedAnuncioModal.enlace_url);
+        const tipo = selectedAnuncioModal.tipo || 'info';
+        const tipoLabel =
+          tipo === 'urgente'
+            ? 'Aviso Urgente'
+            : tipo === 'alerta'
+            ? 'Alerta Operativa'
+            : tipo === 'exito'
+            ? 'Logro Institucional'
+            : tipo === 'evento'
+            ? 'Convocatoria'
+            : 'Comunicado Oficial';
+        const headerAccentClass =
+          tipo === 'urgente'
+            ? 'from-red-50 via-rose-50/70 to-white'
+            : tipo === 'alerta'
+            ? 'from-amber-50 via-yellow-50/70 to-white'
+            : tipo === 'exito'
+            ? 'from-emerald-50 via-teal-50/70 to-white'
+            : tipo === 'evento'
+            ? 'from-purple-50 via-fuchsia-50/70 to-white'
+            : 'from-emerald-50/80 via-gray-50 to-white';
+        const iconBgClass =
+          tipo === 'urgente'
+            ? 'bg-red-600'
+            : tipo === 'alerta'
+            ? 'bg-amber-600'
+            : tipo === 'exito'
+            ? 'bg-emerald-600'
+            : tipo === 'evento'
+            ? 'bg-purple-600'
+            : 'bg-emerald-700';
+        const badgeClass =
+          tipo === 'urgente'
+            ? 'bg-red-100 text-red-900 border-red-200'
+            : tipo === 'alerta'
+            ? 'bg-amber-100 text-amber-900 border-amber-200'
+            : tipo === 'exito'
+            ? 'bg-emerald-100 text-emerald-900 border-emerald-200'
+            : tipo === 'evento'
+            ? 'bg-purple-100 text-purple-900 border-purple-200'
+            : 'bg-emerald-100 text-emerald-900 border-emerald-200';
 
-            <div className="p-6 space-y-4">
-              {/* Imagen destacada en modal si existe */}
-              {sanitizeAnuncioUrl(selectedAnuncioModal.imagen_url, { allowBlob: true }) && (
-                <div className="rounded-2xl overflow-hidden border border-gray-200 bg-gray-50 shadow-xs max-h-80">
-                  <img 
-                    src={sanitizeAnuncioUrl(selectedAnuncioModal.imagen_url, { allowBlob: true }) || ''} 
-                    alt={selectedAnuncioModal.titulo}
-                    className="w-full h-auto max-h-72 object-cover object-center"
-                    onError={(e) => { (e.target as HTMLElement).style.display = 'none'; }}
-                  />
-                </div>
-              )}
-
-              <p className="text-sm text-gray-700 leading-relaxed whitespace-pre-line">
-                {selectedAnuncioModal.contenido}
-              </p>
-
-              {/* Archivo adjunto */}
-              {sanitizeAnuncioUrl(selectedAnuncioModal.archivo_url, { allowBlob: true }) && (
-                <div className="p-3.5 bg-emerald-50 rounded-2xl border border-emerald-200 flex items-center justify-between">
-                  <div className="flex items-center space-x-2.5 truncate">
-                    <FileText className="w-5 h-5 text-emerald-600 flex-shrink-0" />
-                    <div className="truncate">
-                      <p className="text-xs font-bold text-gray-900 truncate">
-                        {selectedAnuncioModal.archivo_nombre || 'Documento Adjunto'}
-                      </p>
-                      {selectedAnuncioModal.archivo_tamano && (
-                        <p className="text-2xs text-gray-500">{selectedAnuncioModal.archivo_tamano}</p>
+        return (
+          <div
+            onClick={() => setSelectedAnuncioModal(null)}
+            className="fixed inset-0 z-50 overflow-y-auto bg-slate-950/50 backdrop-blur-md flex items-center justify-center p-3 sm:p-5 animate-in fade-in duration-150"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="bg-white rounded-3xl shadow-2xl border border-gray-200 w-full max-w-2xl max-h-[88vh] flex flex-col overflow-hidden animate-in zoom-in-95 duration-150"
+            >
+              {/* Encabezado enriquecido */}
+              <div className={`px-6 py-5 bg-gradient-to-r ${headerAccentClass} border-b border-gray-200 shrink-0`}>
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-start gap-3.5 min-w-0">
+                    <div className={`p-2.5 rounded-2xl text-white shadow-xs shrink-0 mt-0.5 ${iconBgClass}`}>
+                      {tipo === 'urgente' ? (
+                        <Flame className="w-5 h-5" />
+                      ) : tipo === 'alerta' ? (
+                        <AlertTriangle className="w-5 h-5" />
+                      ) : tipo === 'exito' ? (
+                        <CheckCircle2 className="w-5 h-5" />
+                      ) : tipo === 'evento' ? (
+                        <Calendar className="w-5 h-5" />
+                      ) : (
+                        <Megaphone className="w-5 h-5" />
                       )}
                     </div>
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2 mb-1">
+                        <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider border ${badgeClass}`}>
+                          {tipoLabel}
+                        </span>
+                        {Number(selectedAnuncioModal.prioridad || 0) > 0 && (
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-900 text-white">
+                            Prioritario
+                          </span>
+                        )}
+                      </div>
+                      <h3 className="text-lg sm:text-xl font-black text-gray-900 leading-snug break-words">
+                        {selectedAnuncioModal.titulo}
+                      </h3>
+                    </div>
                   </div>
-                  <a
-                    href={sanitizeAnuncioUrl(selectedAnuncioModal.archivo_url, { allowBlob: true }) || '#'}
-                    download={selectedAnuncioModal.archivo_nombre || 'documento'}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center px-3.5 py-1.5 rounded-xl text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-800 shadow-2xs transition-colors flex-shrink-0"
-                  >
-                    <Download className="w-3.5 h-3.5 mr-1.5" />
-                    Descargar
-                  </a>
-                </div>
-              )}
 
-              {/* Enlace redirección */}
-              {sanitizeAnuncioUrl(selectedAnuncioModal.enlace_url) && (
-                <div className="pt-2">
-                  <a
-                    href={sanitizeAnuncioUrl(selectedAnuncioModal.enlace_url) || '#'}
-                    target={sanitizeAnuncioUrl(selectedAnuncioModal.enlace_url)?.startsWith('http') ? '_blank' : '_self'}
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center px-4 py-2 rounded-xl text-xs font-bold text-white bg-primary hover:bg-primary-hover shadow-xs transition-colors"
+                  <button
+                    type="button"
+                    onClick={() => setSelectedAnuncioModal(null)}
+                    aria-label="Cerrar anuncio"
+                    className="text-gray-400 hover:text-gray-700 p-2 rounded-full hover:bg-black/5 transition-colors cursor-pointer shrink-0"
                   >
-                    <span>{selectedAnuncioModal.enlace_texto || 'Ir al enlace relacionado'}</span>
-                    <ExternalLink className="w-3.5 h-3.5 ml-1.5" />
-                  </a>
+                    <X className="w-5 h-5" />
+                  </button>
                 </div>
-              )}
 
-              <div className="pt-3 border-t border-gray-100">
-                <ContenidoInteraccionesBar
-                  itemType="anuncio"
-                  itemId={String(selectedAnuncioModal.id)}
-                  itemTitle={selectedAnuncioModal.titulo}
-                  variant="light"
-                />
+                {/* Franja informativa: fecha de publicación, autor y vigencia */}
+                <div className="mt-3.5 pt-3 border-t border-black/5 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-gray-600">
+                  <span className="inline-flex items-center gap-1.5 font-semibold text-gray-700">
+                    <Calendar className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                    <span>
+                      Publicado el{' '}
+                      {selectedAnuncioModal.created_at
+                        ? formatFechaHoraSV(selectedAnuncioModal.created_at)
+                        : formatFechaSV(new Date())}
+                    </span>
+                  </span>
+                  {selectedAnuncioModal.autor_nombre && (
+                    <span className="inline-flex items-center gap-1.5">
+                      <User className="w-3.5 h-3.5 text-gray-400 shrink-0" />
+                      <span>Por: {selectedAnuncioModal.autor_nombre}</span>
+                    </span>
+                  )}
+                  {selectedAnuncioModal.fecha_expiracion && (
+                    <span className="inline-flex items-center gap-1.5 text-amber-800 font-medium">
+                      <Clock className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                      <span>Vigente hasta {formatFechaHoraSV(selectedAnuncioModal.fecha_expiracion)}</span>
+                    </span>
+                  )}
+                </div>
               </div>
 
-              <div className="pt-3 border-t border-gray-100 flex items-center justify-between text-2xs text-gray-400">
-                <span className="flex items-center">
-                  <Calendar className="w-3.5 h-3.5 mr-1 text-gray-400" />
-                  Publicado: {formatFechaSV(selectedAnuncioModal.created_at || new Date(), { day: '2-digit', month: 'short', year: 'numeric' })}
+              {/* Cuerpo con scroll para lectura cómoda de mensajes largos e imágenes */}
+              <div className="flex-1 overflow-y-auto p-6 space-y-5">
+                {modalImgUrl && (
+                  <div className="rounded-2xl overflow-hidden border border-gray-200 bg-slate-50 shadow-xs">
+                    <img
+                      src={modalImgUrl}
+                      alt={selectedAnuncioModal.titulo}
+                      className="w-full h-auto max-h-[420px] object-contain mx-auto bg-slate-50"
+                      onError={(e) => {
+                        (e.target as HTMLElement).style.display = 'none';
+                      }}
+                    />
+                  </div>
+                )}
+
+                <div className="bg-slate-50/70 rounded-2xl border border-slate-200/70 p-4 sm:p-5">
+                  <p className="text-sm sm:text-[15px] text-gray-800 leading-relaxed whitespace-pre-line break-words">
+                    {selectedAnuncioModal.contenido}
+                  </p>
+                </div>
+
+                {/* Archivo adjunto */}
+                {modalFileUrl && (
+                  <div className="p-4 bg-emerald-50 rounded-2xl border border-emerald-200 flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-10 h-10 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
+                        <FileText className="w-5 h-5" />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold text-gray-900 truncate">
+                          {selectedAnuncioModal.archivo_nombre || 'Documento Adjunto'}
+                        </p>
+                        <p className="text-2xs text-gray-500">
+                          Archivo oficial adjunto
+                          {selectedAnuncioModal.archivo_tamano ? ` · ${selectedAnuncioModal.archivo_tamano}` : ''}
+                        </p>
+                      </div>
+                    </div>
+                    <a
+                      href={modalFileUrl}
+                      download={selectedAnuncioModal.archivo_nombre || 'documento'}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center px-3.5 py-2 rounded-xl text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-800 shadow-2xs transition-colors shrink-0"
+                    >
+                      <Download className="w-3.5 h-3.5 mr-1.5" />
+                      Descargar
+                    </a>
+                  </div>
+                )}
+
+                {/* Enlace redirección */}
+                {modalLinkUrl && (
+                  <div>
+                    <a
+                      href={modalLinkUrl}
+                      target={modalLinkUrl.startsWith('http') ? '_blank' : '_self'}
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center px-4 py-2.5 rounded-xl text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-800 shadow-xs transition-colors"
+                    >
+                      <span>{selectedAnuncioModal.enlace_texto || 'Ir al enlace relacionado'}</span>
+                      <ExternalLink className="w-3.5 h-3.5 ml-1.5" />
+                    </a>
+                  </div>
+                )}
+
+                {/* Vistas y reacciones positivas */}
+                <div className="pt-3 border-t border-gray-100">
+                  <ContenidoInteraccionesBar
+                    itemType="anuncio"
+                    itemId={String(selectedAnuncioModal.id)}
+                    itemTitle={selectedAnuncioModal.titulo}
+                    variant="light"
+                  />
+                </div>
+              </div>
+
+              {/* Pie de modal */}
+              <div className="px-6 py-3.5 bg-gray-50 border-t border-gray-200 flex items-center justify-between gap-3 shrink-0">
+                <span className="text-2xs font-semibold text-emerald-800">
+                  Cruz Verde Salvadoreña · Comunicados Institucionales
                 </span>
-                <span className="font-semibold text-primary">Cruz Verde Salvadoreña</span>
+                <button
+                  type="button"
+                  onClick={() => setSelectedAnuncioModal(null)}
+                  className="px-4 py-2 text-xs font-bold text-gray-700 bg-white border border-gray-300 rounded-xl hover:bg-gray-100 transition-colors cursor-pointer"
+                >
+                  Cerrar
+                </button>
               </div>
-            </div>
-
-            <div className="px-6 py-3.5 bg-gray-50 border-t border-gray-200 text-right">
-              <button
-                onClick={() => setSelectedAnuncioModal(null)}
-                className="px-4 py-2 text-xs font-bold text-gray-700 bg-white border border-gray-300 rounded-xl hover:bg-gray-100 transition-colors cursor-pointer"
-              >
-                Cerrar
-              </button>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Modal de Concurrencia y Presencia */}
       {canViewOnlineUsers && (

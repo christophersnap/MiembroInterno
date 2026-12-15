@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ChevronLeft, ChevronRight, ArrowUpRight, Newspaper } from 'lucide-react';
-import { NoticiaBannerSlide, NoticiasBannerConfig } from '../../lib/noticiasBanner';
+import { isNoticiaVisible, NoticiaBannerSlide, NoticiasBannerConfig } from '../../lib/noticiasBanner';
 import { formatFechaSV } from '../../utils/dateUtils';
 import ContenidoInteraccionesBar from './ContenidoInteraccionesBar';
 
@@ -22,9 +22,15 @@ export default function NoticiasBannerSlider({
   const [currentIndex, setCurrentIndex] = useState(0);
   const [isPaused, setIsPaused] = useState(false);
   const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const touchStartX = useRef<number | null>(null);
 
-  const activeSlides = slides.filter((s) => s.activo);
+  useEffect(() => {
+    const tick = setInterval(() => setNowMs(Date.now()), 60000);
+    return () => clearInterval(tick);
+  }, []);
+
+  const activeSlides = slides.filter((s) => isNoticiaVisible(s, nowMs));
 
   useEffect(() => {
     if (currentIndex >= activeSlides.length && activeSlides.length > 0) {
