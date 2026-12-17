@@ -3,11 +3,12 @@ import { useSearchParams } from 'react-router-dom';
 import { 
   Save, Settings, Info, Palette, Image as ImageIcon, Mail, FileText, Truck, 
   Shield, CheckCircle2, Eye, RefreshCw, AlertCircle, Printer, Sparkles, Check, QrCode,
-  ShoppingCart, Fuel, HardDrive, LayoutTemplate
+  ShoppingCart, Fuel, HardDrive, LayoutTemplate, Scissors
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { getApiUrl } from '../lib/api';
 import { logActivity } from '../lib/logger';
+import { useAuth } from '../contexts/AuthContext';
 import { useSettings } from '../contexts/SettingsContext';
 import ConfiguracionCorreos from '../components/configuracion/ConfiguracionCorreos';
 import ModalDisenadorCorreos from '../components/configuracion/ModalDisenadorCorreos';
@@ -16,6 +17,7 @@ import CompraTemplateConfig from '../components/compra/CompraTemplateConfig';
 import CombustibleTemplateConfig from '../components/combustible/CombustibleTemplateConfig';
 import ConfiguracionCargos from '../components/configuracion/ConfiguracionCargos';
 import ConfiguracionImagenes from '../components/configuracion/ConfiguracionImagenes';
+import ConfiguracionFondoFoto from '../components/configuracion/ConfiguracionFondoFoto';
 import DashboardBuilder from '../components/configuracion/DashboardBuilder';
 import { optimizeImageForUpload, getExtensionFromFile } from '../utils/imageOptimizer';
 import {
@@ -63,21 +65,29 @@ interface PlantillaFormulario {
 }
 
 export default function Configuracion() {
+  const { role } = useAuth();
+  const isAdminUser = role === 'admin' || role === 'superadmin';
   const { refreshSettings } = useSettings();
   const [searchParams] = useSearchParams();
   const urlTab = searchParams.get('tab') as any;
   
   // Categoría activa seleccionada
-  const [activeCategory, setActiveCategory] = useState<'dashboard' | 'plantillas' | 'correo' | 'flota' | 'cargos' | 'verificacion' | 'colores' | 'identidad' | 'imagenes'>(
-    urlTab && ['dashboard', 'plantillas', 'correo', 'flota', 'cargos', 'verificacion', 'colores', 'identidad', 'imagenes'].includes(urlTab) ? urlTab : 'colores'
+  const validTabs = isAdminUser
+    ? ['dashboard', 'plantillas', 'correo', 'flota', 'cargos', 'verificacion', 'colores', 'identidad', 'imagenes', 'fondo_foto']
+    : ['dashboard', 'plantillas', 'correo', 'flota', 'cargos', 'verificacion', 'colores', 'identidad', 'imagenes'];
+
+  const [activeCategory, setActiveCategory] = useState<'dashboard' | 'plantillas' | 'correo' | 'flota' | 'cargos' | 'verificacion' | 'colores' | 'identidad' | 'imagenes' | 'fondo_foto'>(
+    urlTab && validTabs.includes(urlTab) ? urlTab : 'colores'
   );
 
   useEffect(() => {
     const tab = searchParams.get('tab') as any;
-    if (tab && ['dashboard', 'plantillas', 'correo', 'flota', 'cargos', 'verificacion', 'colores', 'identidad', 'imagenes'].includes(tab)) {
+    if (tab && validTabs.includes(tab)) {
       setActiveCategory(tab);
+    } else if (!isAdminUser && activeCategory === 'fondo_foto') {
+      setActiveCategory('colores');
     }
-  }, [searchParams]);
+  }, [searchParams, isAdminUser]);
   
   // Formulario seleccionado para la plantilla PDF
   const [selectedFormularioId, setSelectedFormularioId] = useState<'solicitud_mantenimiento' | 'solicitud_carnet' | 'reporte_emergencia'>('solicitud_mantenimiento');
@@ -689,7 +699,17 @@ export default function Configuracion() {
       label: 'Imágenes y Storage',
       icon: HardDrive,
       iconColor: 'bg-violet-600 text-white'
-    }
+    },
+    ...(isAdminUser
+      ? [
+          {
+            id: 'fondo_foto',
+            label: 'Fondo de Fotos',
+            icon: Scissors,
+            iconColor: 'bg-emerald-700 text-white'
+          }
+        ]
+      : [])
   ];
 
   return (
@@ -1228,6 +1248,13 @@ export default function Configuracion() {
       {/* ========================================================================= */}
       {activeCategory === 'imagenes' && (
         <ConfiguracionImagenes onSaved={(msg) => showSuccessAlert(msg)} />
+      )}
+
+      {/* ========================================================================= */}
+      {/* 8. MÓDULO (SOLO ADMIN): FONDO PERSONALIZADO PARA RECORTE DE FOTOGRAFÍAS   */}
+      {/* ========================================================================= */}
+      {activeCategory === 'fondo_foto' && isAdminUser && (
+        <ConfiguracionFondoFoto onSaved={(msg) => showSuccessAlert(msg)} />
       )}
 
       {/* Modal Diseñador de Plantillas y Remitente No-Reply */}

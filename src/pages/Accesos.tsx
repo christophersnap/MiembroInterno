@@ -37,6 +37,13 @@ import { SQL_MIGRATION_50_TEXT } from '../lib/soporte';
 import { SQL_MIGRATION_51_TEXT } from '../utils/activityFormatter';
 import { getElSalvadorIsoTimestamp } from '../utils/dateUtils';
 import { fetchSeccionalesSafe } from '../utils/seccionales';
+import {
+  DEFAULT_SOLICITUD_CARNET_ACCESO_CONFIG,
+  SOLICITUD_CARNET_ACCESO_CONFIG_KEY,
+  loadSolicitudCarnetAccesoConfig,
+  normalizeSolicitudCarnetAccesoConfig,
+  saveSolicitudCarnetAccesoConfig,
+} from '../utils/solicitudCarnetAcceso';
 
 export default function Accesos() {
   const { refreshSettings } = useSettings();
@@ -145,6 +152,22 @@ export default function Accesos() {
   const [loginShowVerificar, setLoginShowVerificar] = useState(true);
   const [savingAjustes, setSavingAjustes] = useState(false);
   const [ajustesSavedMessage, setAjustesSavedMessage] = useState(false);
+
+  // Acceso a Solicitudes de Carnet (público + mensaje editable) y Reactivación rápida por rol
+  const [carnetAllowPublic, setCarnetAllowPublic] = useState<boolean>(
+    DEFAULT_SOLICITUD_CARNET_ACCESO_CONFIG.allowPublic
+  );
+  const [carnetRestrictedMessage, setCarnetRestrictedMessage] = useState<string>(
+    DEFAULT_SOLICITUD_CARNET_ACCESO_CONFIG.restrictedMessage
+  );
+  const [originalCarnetAcceso, setOriginalCarnetAcceso] = useState({
+    allowPublic: DEFAULT_SOLICITUD_CARNET_ACCESO_CONFIG.allowPublic,
+    restrictedMessage: DEFAULT_SOLICITUD_CARNET_ACCESO_CONFIG.restrictedMessage,
+  });
+  const [savingCarnetAcceso, setSavingCarnetAcceso] = useState(false);
+  const [carnetAccesoSaved, setCarnetAccesoSaved] = useState(false);
+  const [carnetAccesoError, setCarnetAccesoError] = useState<string | null>(null);
+  const [togglingQuickPermKey, setTogglingQuickPermKey] = useState<string | null>(null);
 
   // Configuración de Remitente de Correo
   const [remitenteNombre, setRemitenteNombre] = useState('Cruz Verde Salvadoreña - Sistema Interno');
@@ -518,9 +541,33 @@ export default function Accesos() {
               setInactiveUserIds(JSON.parse(row.valor));
             } catch (e) {}
           }
+          if (row.clave === SOLICITUD_CARNET_ACCESO_CONFIG_KEY && row.valor) {
+            try {
+              const parsed = normalizeSolicitudCarnetAccesoConfig(JSON.parse(row.valor));
+              setCarnetAllowPublic(parsed.allowPublic);
+              setCarnetRestrictedMessage(parsed.restrictedMessage);
+              setOriginalCarnetAcceso({
+                allowPublic: parsed.allowPublic,
+                restrictedMessage: parsed.restrictedMessage,
+              });
+            } catch {
+              // fallback handled below
+            }
+          }
         });
         setOriginalAjustes(newAjustes);
       }
+
+      loadSolicitudCarnetAccesoConfig(true)
+        .then((cfg) => {
+          setCarnetAllowPublic(cfg.allowPublic);
+          setCarnetRestrictedMessage(cfg.restrictedMessage);
+          setOriginalCarnetAcceso({
+            allowPublic: cfg.allowPublic,
+            restrictedMessage: cfg.restrictedMessage,
+          });
+        })
+        .catch(() => {});
 
       // 5. Fetch solicitudes de registro (Multi-fuente garantizada)
       let combinedSolicitudes: any[] = [];
@@ -1565,6 +1612,98 @@ export default function Accesos() {
       await refreshSettings();
       setAjustesSavedMessage(true);
       setTimeout(() => setAjustesSavedMessage(false), 3000);
+    }
+  };
+
+  const hasCarnetAccesoChanges =
+    carnetAllowPublic !== originalCarnetAcceso.allowPublic ||
+    carnetRestrictedMessage.trim() !== originalCarnetAcceso.restrictedMessage.trim();
+
+  const handleSaveCarnetAcceso = async () => {
+    setSavingCarnetAcceso(true);
+    setCarnetAccesoError(null);
+    const res = await saveSolicitudCarnetAccesoConfig({
+      allowPublic: carnetAllowPublic,
+      restrictedMessage:
+        carnetRestrictedMessage.trim() || DEFAULT_SOLICITUD_CARNET_ACCESO_CONFIG.restrictedMessage,
+    });
+    setSavingCarnetAcceso(false);
+    if (!res.ok) {
+      setCarnetAccesoError(res.error || 'No se pudo guardar la configuración de solicitudes de carnet.');
+      return;
+    }
+    setCarnetAllowPublic(res.config.allowPublic);
+    setCarnetRestrictedMessage(res.config.restrictedMessage);
+    setOriginalCarnetAcceso({
+      allowPublic: res.config.allowPublic,
+      restrictedMessage: res.config.restrictedMessage,
+    });
+    await logActivity(
+      'Actualizó reglas de acceso para solicitudes de carnet',
+      'Configuración',
+      SOLICITUD_CARNET_ACCESO_CONFIG_KEY,
+      {
+        permitir_publico: res.config.allowPublic,
+        mensaje: res.config.restrictedMessage,
+      }
+    );
+    setCarnetAccesoSaved(true);
+    setTimeout(() => setCarnetAccesoSaved(false), 3500);
+  };
+
+  const handleQuickToggleRolePermission = async (
+    roleName: string,
+    permKey: 'solicitar_carnet' | 'reactivar_solicitudes'
+  ) => {
+    if (roleName === 'admin' && permKey === 'reactivar_solicitudes') {
+      return;
+    }
+    const toggleId = `${roleName}:${permKey}`;
+    setTogglingQuickPermKey(toggleId);
+    try {
+      const targetRow = rolePermissions.find((r) => r.role === roleName);
+      const currentPerms = { ...(targetRow?.permissions || {}) };
+      const fallbackDefault =
+        permKey === 'reactivar_solicitudes'
+          ? roleName === 'admin'
+          : roleName !== 'socorrista';
+      const currentVal =
+        typeof currentPerms[permKey] === 'boolean'
+          ? currentPerms[permKey]
+          : permKey === 'solicitar_carnet' && typeof currentPerms.view_solicitar_carnet === 'boolean'
+            ? currentPerms.view_solicitar_carnet
+            : fallbackDefault;
+      const nextVal = !currentVal;
+      const updatedPerms = { ...currentPerms, [permKey]: nextVal };
+
+      const { error } = await supabase
+        .from('role_permissions')
+        .upsert({ role: roleName, permissions: updatedPerms }, { onConflict: 'role' });
+
+      if (error) throw error;
+
+      setRolePermissions((prev) => {
+        const exists = prev.some((r) => r.role === roleName);
+        if (exists) {
+          return prev.map((r) => (r.role === roleName ? { ...r, permissions: updatedPerms } : r));
+        }
+        return [...prev, { role: roleName, permissions: updatedPerms }];
+      });
+
+      await logActivity(
+        `Actualizó permiso ${permKey} para rol ${roleName}`,
+        'PermisoRol',
+        roleName,
+        { [permKey]: nextVal }
+      );
+      notifyStatus(
+        `Permiso actualizado para el rol «${roleName}».`,
+        'success'
+      );
+    } catch (err: any) {
+      notifyStatus(err?.message || 'No se pudo actualizar el permiso del rol.', 'error');
+    } finally {
+      setTogglingQuickPermKey(null);
     }
   };
 
@@ -2630,12 +2769,16 @@ NOTIFY pgrst, 'reload schema';`;
     ver_imagenes_socorristas: 'Ver fotografías e imágenes de carnets',
     descargar_carnet: 'Descargar Carnet Digital',
     view_solicitar_carnet: 'Ver Solicitar Carnet en menú',
+    solicitar_carnet: 'Realizar Solicitudes de Carnet (formulario individual)',
+    solicitar_carnet_lote: 'Hacer Solicitudes de Carnet en Lote',
     view_verificar_carnet: 'Ver Verificar Carnet en menú',
     view_cursos: 'Gestionar Cursos',
     view_seccionales: 'Ver Seccionales',
     edit_seccionales: 'Crear y editar Seccionales',
+    import_seccionales_excel: 'Importar / Actualizar Seccionales con Excel/CSV y plantilla',
     view_directorio: 'Ver Directorio Institucional',
     edit_directorio: 'Editar Directorio Institucional',
+    import_directorio_excel: 'Importar / Actualizar Directorio con Excel/CSV y plantilla',
     view_vehiculos: 'Ver Flota de Vehículos',
     edit_vehiculos: 'Crear y editar Vehículos y Mantenimiento',
     view_solicitudes_compra: 'Ver Solicitudes de Mantenimiento',
@@ -2655,6 +2798,7 @@ NOTIFY pgrst, 'reload schema';`;
     view_solicitudes_carnet: 'Ver Solicitudes de Carnet (Solo ver solicitudes y observaciones)',
     corregir_solicitudes_carnet: 'Corregir Solicitudes de Carnet observadas (Ver y corregir)',
     edit_solicitudes_carnet: 'Gestionar Solicitudes de Carnet (Cambiar estado y revisar)',
+    reactivar_solicitudes: 'Reactivar / cambiar estado de solicitudes finalizadas o canceladas',
     view_archivos: 'Ver y descargar Archivos Institucionales',
     subir_archivos: 'Subir Archivos Institucionales',
     edit_archivos: 'Administrar Archivos Institucionales',
@@ -2670,7 +2814,9 @@ NOTIFY pgrst, 'reload schema';`;
     edit_formularios: 'Editar Formularios y respuestas',
     ver_todos_formularios: 'Ver todos los Formularios (Alcance Global)',
     view_meritos: 'Ver Méritos y Reconocimientos',
-    edit_meritos: 'Registrar y editar Méritos',
+    create_meritos: 'Agregar / Registrar nuevos Méritos',
+    edit_meritos: 'Editar Méritos existentes',
+    delete_meritos: 'Eliminar Méritos',
     personalizar_colores: 'Personalizar colores institucionales',
     edit_dashboard_builder: 'Diseñar y administrar secciones del Dashboard (Builder)',
     view_soporte: 'Ver módulo y pestaña de Soporte',
@@ -2707,9 +2853,13 @@ NOTIFY pgrst, 'reload schema';`;
         'view_carnet',
         'descargar_carnet',
         'view_solicitar_carnet',
+        'solicitar_carnet',
+        'solicitar_carnet_lote',
         'view_verificar_carnet',
         'view_meritos',
+        'create_meritos',
         'edit_meritos',
+        'delete_meritos',
       ],
     },
     {
@@ -2734,6 +2884,7 @@ NOTIFY pgrst, 'reload schema';`;
         'view_solicitudes_carnet',
         'corregir_solicitudes_carnet',
         'edit_solicitudes_carnet',
+        'reactivar_solicitudes',
       ],
     },
     {
@@ -2772,8 +2923,10 @@ NOTIFY pgrst, 'reload schema';`;
         'view_cursos',
         'view_seccionales',
         'edit_seccionales',
+        'import_seccionales_excel',
         'view_directorio',
         'edit_directorio',
+        'import_directorio_excel',
       ],
     },
     {
@@ -4381,6 +4534,214 @@ NOTIFY pgrst, 'reload schema';`;
                 <Save className="w-3.5 h-3.5 mr-1.5" />
                 <span>{savingAjustes ? 'Guardando...' : 'Guardar ajustes'}</span>
               </button>
+            </div>
+          </div>
+
+          {/* Card 1B: Acceso a Solicitudes de Carnet y Reactivación de Solicitudes Cerradas */}
+          <div className="bg-white border border-slate-200/80 rounded-2xl overflow-hidden">
+            <div className="p-5 border-b border-slate-100 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="w-9 h-9 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center shrink-0">
+                  <IdCard className="w-4 h-4" />
+                </div>
+                <div>
+                  <h4 className="text-sm font-bold text-slate-900">
+                    Acceso a Solicitudes de Carnet y Reactivación de Solicitudes
+                  </h4>
+                  <p className="text-xs text-slate-500">
+                    Define quién puede solicitar carnets (con o sin sesión) y quién puede reactivar solicitudes finalizadas o canceladas
+                  </p>
+                </div>
+              </div>
+              {carnetAccesoSaved && (
+                <span className="text-xs font-semibold text-emerald-700 flex items-center gap-1 shrink-0">
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>Guardado</span>
+                </span>
+              )}
+            </div>
+
+            <div className="divide-y divide-slate-100">
+              {/* Toggle acceso público sin sesión */}
+              <div className="p-4 sm:px-5 flex items-center justify-between gap-4">
+                <div>
+                  <span className="text-xs font-semibold text-slate-900 block">
+                    Permitir solicitudes de carnet sin iniciar sesión (acceso público)
+                  </span>
+                  <span className="text-xs text-slate-500 block mt-0.5">
+                    Si lo desactivas, cualquier visitante sin sesión verá el mensaje personalizado y deberá iniciar sesión con una cuenta autorizada.
+                  </span>
+                </div>
+                <label className="relative inline-flex items-center cursor-pointer shrink-0">
+                  <input
+                    type="checkbox"
+                    checked={carnetAllowPublic}
+                    onChange={(e) => setCarnetAllowPublic(e.target.checked)}
+                    className="sr-only peer"
+                  />
+                  <div className="w-11 h-6 bg-slate-200 rounded-full peer peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-emerald-500"></div>
+                </label>
+              </div>
+
+              {/* Mensaje editable cuando el acceso esté restringido */}
+              <div className="p-4 sm:px-5 space-y-2.5">
+                <div>
+                  <label className="text-xs font-semibold text-slate-900 block">
+                    Mensaje cuando un usuario o visitante no tenga permiso para solicitar carnet
+                  </label>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Se muestra en la pantalla de Solicitud de Carnet cuando el acceso público está cerrado o el usuario conectado no tiene el permiso habilitado.
+                  </p>
+                </div>
+                <textarea
+                  rows={3}
+                  value={carnetRestrictedMessage}
+                  onChange={(e) => setCarnetRestrictedMessage(e.target.value)}
+                  placeholder="Ej: Por el momento solo directores pueden hacer solicitudes de carnet..."
+                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-xs font-medium text-slate-900 focus:bg-white focus:border-emerald-500 outline-none transition-colors resize-none"
+                />
+                {carnetAccesoError && (
+                  <p className="text-xs font-medium text-rose-600 flex items-center gap-1.5">
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                    <span>{carnetAccesoError}</span>
+                  </p>
+                )}
+                <div className="flex justify-end pt-1">
+                  <button
+                    type="button"
+                    onClick={handleSaveCarnetAcceso}
+                    disabled={savingCarnetAcceso || !hasCarnetAccesoChanges}
+                    className="inline-flex items-center px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold transition-colors disabled:opacity-40 cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <Save className="w-3.5 h-3.5 mr-1.5" />
+                    <span>{savingCarnetAcceso ? 'Guardando...' : 'Guardar acceso y mensaje'}</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Control rápido por tipo de usuario: Solicitar Carnet */}
+              <div className="p-4 sm:px-5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <span className="text-xs font-semibold text-slate-900 block">
+                      Tipos de usuario autorizados para realizar solicitudes de carnet
+                    </span>
+                    <span className="text-xs text-slate-500 block mt-0.5">
+                      También puedes habilitar o revocar a usuarios específicos desde la pestaña «Usuarios» → botón Permisos.
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('usuarios')}
+                    className="text-[11px] font-bold text-emerald-700 hover:text-emerald-800 underline underline-offset-2"
+                  >
+                    Gestionar por usuario
+                  </button>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {(rolePermissions.length > 0
+                    ? rolePermissions.map((rp) => rp.role)
+                    : ['admin', 'director', 'instructor', 'socorrista']
+                  ).map((rName) => {
+                    const row = rolePermissions.find((rp) => rp.role === rName);
+                    const perms = row?.permissions || {};
+                    const enabled =
+                      typeof perms.solicitar_carnet === 'boolean'
+                        ? perms.solicitar_carnet
+                        : typeof perms.view_solicitar_carnet === 'boolean'
+                          ? perms.view_solicitar_carnet
+                          : rName !== 'socorrista';
+                    const isBusy = togglingQuickPermKey === `${rName}:solicitar_carnet`;
+                    return (
+                      <button
+                        key={`carnet-${rName}`}
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => handleQuickToggleRolePermission(rName, 'solicitar_carnet')}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-semibold capitalize transition-colors ${
+                          enabled
+                            ? 'bg-emerald-50 border-emerald-200 text-emerald-800 hover:bg-emerald-100'
+                            : 'bg-slate-50 border-slate-200 text-slate-500 hover:bg-slate-100'
+                        }`}
+                      >
+                        {enabled ? (
+                          <Check className="w-3.5 h-3.5 text-emerald-600" />
+                        ) : (
+                          <X className="w-3.5 h-3.5 text-slate-400" />
+                        )}
+                        <span>{rName}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Control rápido por tipo de usuario: Reactivar solicitudes finalizadas o canceladas */}
+              <div className="p-4 sm:px-5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <span className="text-xs font-semibold text-slate-900 block">
+                      Quién puede cambiar estado o reactivar solicitudes finalizadas / canceladas
+                    </span>
+                    <span className="text-xs text-slate-500 block mt-0.5">
+                      Por defecto solo el Administrador puede reactivar solicitudes cerradas (combustible, mantenimiento y carnet). Los demás solo podrán enviar una solicitud de reactivación.
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('roles')}
+                    className="text-[11px] font-bold text-slate-700 hover:text-slate-900 underline underline-offset-2"
+                  >
+                    Ver matriz de roles
+                  </button>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {(rolePermissions.length > 0
+                    ? rolePermissions.map((rp) => rp.role)
+                    : ['admin', 'director', 'instructor', 'socorrista']
+                  ).map((rName) => {
+                    const row = rolePermissions.find((rp) => rp.role === rName);
+                    const perms = row?.permissions || {};
+                    const enabled =
+                      rName === 'admin'
+                        ? true
+                        : typeof perms.reactivar_solicitudes === 'boolean'
+                          ? perms.reactivar_solicitudes
+                          : false;
+                    const isBusy = togglingQuickPermKey === `${rName}:reactivar_solicitudes`;
+                    return (
+                      <button
+                        key={`reactivar-${rName}`}
+                        type="button"
+                        disabled={isBusy || rName === 'admin'}
+                        title={
+                          rName === 'admin'
+                            ? 'El Administrador siempre tiene activo el permiso de reactivación'
+                            : 'Haz clic para activar o desactivar'
+                        }
+                        onClick={() => handleQuickToggleRolePermission(rName, 'reactivar_solicitudes')}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-semibold capitalize transition-colors ${
+                          enabled
+                            ? 'bg-amber-50 border-amber-300 text-amber-900 hover:bg-amber-100'
+                            : 'bg-slate-50 border-slate-200 text-slate-500 hover:bg-slate-100'
+                        } ${rName === 'admin' ? 'cursor-default opacity-90' : 'cursor-pointer'}`}
+                      >
+                        {enabled ? (
+                          <Lock className="w-3.5 h-3.5 text-amber-700" />
+                        ) : (
+                          <X className="w-3.5 h-3.5 text-slate-400" />
+                        )}
+                        <span>{rName}</span>
+                        {rName === 'admin' && (
+                          <span className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-amber-200/70 text-amber-900">
+                            Siempre activo
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
             </div>
           </div>
 

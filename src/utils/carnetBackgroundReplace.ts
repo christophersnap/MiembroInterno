@@ -1,9 +1,14 @@
 import { createImage } from './cropImage';
+import { loadImageSafelyAsDataUrl } from './carnetPhotoAnalyzer';
 
-export type BackgroundPreset = '#FFFFFF' | '#F1F5F9' | '#E0F2FE' | 'transparent';
+export type BackgroundPreset = '#FFFFFF' | '#F1F5F9' | '#E0F2FE' | 'transparent' | 'custom';
 
 export interface BackgroundReplaceOptions {
   backgroundColor: BackgroundPreset;
+  /** URL o dataURL del fondo personalizado cuando backgroundColor === 'custom' */
+  customBackgroundUrl?: string | null;
+  /** Modo de ajuste del fondo personalizado ('cover' | 'contain', por defecto 'cover') */
+  customBackgroundFit?: 'cover' | 'contain';
   /** Sensibilidad del recorte (0.25 a 0.80, por defecto 0.50) */
   threshold?: number;
   /** Suavizado de bordes en píxeles (0 a 3, por defecto 1.5) */
@@ -277,6 +282,42 @@ function parseHexColor(hex: string): [number, number, number] {
   return [r, g, b];
 }
 
+async function rasterizeCustomBackground(
+  url: string,
+  width: number,
+  height: number,
+  fitMode: 'cover' | 'contain' = 'cover'
+): Promise<Uint8ClampedArray> {
+  const safeSrc = (await loadImageSafelyAsDataUrl(url)) || url;
+  const bgImg = await createImage(safeSrc);
+  const bgW = bgImg.naturalWidth || bgImg.width || width;
+  const bgH = bgImg.naturalHeight || bgImg.height || height;
+
+  const bgCanvas = document.createElement('canvas');
+  bgCanvas.width = width;
+  bgCanvas.height = height;
+  const bgCtx = bgCanvas.getContext('2d', { willReadFrequently: true });
+  if (!bgCtx) throw new Error('No se pudo preparar la imagen de fondo personalizada.');
+
+  bgCtx.fillStyle = '#ffffff';
+  bgCtx.fillRect(0, 0, width, height);
+  bgCtx.imageSmoothingEnabled = true;
+  bgCtx.imageSmoothingQuality = 'high';
+
+  const scale =
+    fitMode === 'contain'
+      ? Math.min(width / Math.max(1, bgW), height / Math.max(1, bgH))
+      : Math.max(width / Math.max(1, bgW), height / Math.max(1, bgH));
+
+  const drawW = bgW * scale;
+  const drawH = bgH * scale;
+  const dx = (width - drawW) / 2;
+  const dy = (height - drawH) / 2;
+
+  bgCtx.drawImage(bgImg, dx, dy, drawW, drawH);
+  return new Uint8ClampedArray(bgCtx.getImageData(0, 0, width, height).data);
+}
+
 async function computeOrGetMatte(imageSrc: string): Promise<CachedMatte> {
   const sourceKey = `${imageSrc.length}:${imageSrc.slice(0, 64)}:${imageSrc.slice(-48)}`;
   if (cachedMatte && cachedMatte.sourceKey === sourceKey) {
@@ -374,7 +415,13 @@ export async function replaceCarnetPhotoBackground(
   imageSrc: string,
   options: BackgroundReplaceOptions
 ): Promise<BackgroundReplaceResult> {
-  const { backgroundColor, threshold = 0.5, feather = 1.5 } = options;
+  const {
+    backgroundColor,
+    customBackgroundUrl,
+    customBackgroundFit = 'cover',
+    threshold = 0.5,
+    feather = 1.5,
+  } = options;
   const matte = await computeOrGetMatte(imageSrc);
   const { width, height, sourceRgba, foregroundProb, engine } = matte;
 
@@ -409,7 +456,18 @@ export async function replaceCarnetPhotoBackground(
   const dst = outData.data;
 
   const isTransparent = backgroundColor === 'transparent';
-  const [bgR, bgG, bgB] = isTransparent ? [255, 255, 255] : parseHexColor(backgroundColor);
+  const isCustomImage = backgroundColor === 'custom' && Boolean(customBackgroundUrl);
+  let customBgRgba: Uint8ClampedArray | null = null;
+  if (isCustomImage && customBackgroundUrl) {
+    customBgRgba = await rasterizeCustomBackground(
+      customBackgroundUrl,
+      width,
+      height,
+      customBackgroundFit
+    );
+  }
+  const [bgR, bgG, bgB] =
+    isTransparent || isCustomImage ? [255, 255, 255] : parseHexColor(backgroundColor);
 
   for (let p = 0, i = 0; p < total; p++, i += 4) {
     const a = Math.max(0, Math.min(1, softAlpha[p]));
@@ -422,6 +480,11 @@ export async function replaceCarnetPhotoBackground(
       dst[i + 1] = g;
       dst[i + 2] = b;
       dst[i + 3] = Math.round(a * 255);
+    } else if (customBgRgba) {
+      dst[i] = Math.round(r * a + customBgRgba[i] * (1 - a));
+      dst[i + 1] = Math.round(g * a + customBgRgba[i + 1] * (1 - a));
+      dst[i + 2] = Math.round(b * a + customBgRgba[i + 2] * (1 - a));
+      dst[i + 3] = 255;
     } else {
       dst[i] = Math.round(r * a + bgR * (1 - a));
       dst[i + 1] = Math.round(g * a + bgG * (1 - a));

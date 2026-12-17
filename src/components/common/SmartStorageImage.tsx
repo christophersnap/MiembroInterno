@@ -61,6 +61,116 @@ function parseSupabaseStorageUrl(url: string): { bucket: string; objectPath: str
   }
 }
 
+function blobToDataUrl(blob: Blob): Promise<string | null> {
+  return new Promise((resolve) => {
+    try {
+      const reader = new FileReader();
+      reader.onloadend = () => {
+        resolve(typeof reader.result === 'string' && reader.result.startsWith('data:') ? reader.result : null);
+      };
+      reader.onerror = () => resolve(null);
+      reader.readAsDataURL(blob);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+async function fetchUrlAsDataUrl(url: string): Promise<string | null> {
+  try {
+    const response = await fetch(url, { mode: 'cors', credentials: 'omit' });
+    if (!response.ok) return null;
+    const blob = await response.blob();
+    if (!blob || blob.size < 120) return null;
+    return await blobToDataUrl(blob);
+  } catch {
+    return null;
+  }
+}
+
+export async function resolveStorageImageToDataUrl(rawUrl?: string | null): Promise<string | null> {
+  if (!rawUrl || typeof rawUrl !== 'string') return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith('data:image/')) return trimmed;
+
+  if (trimmed.startsWith('blob:')) {
+    try {
+      const res = await fetch(trimmed);
+      if (res.ok) {
+        const blob = await res.blob();
+        if (blob && blob.size > 120) {
+          const dataUrl = await blobToDataUrl(blob);
+          if (dataUrl) return dataUrl;
+        }
+      }
+    } catch {}
+  }
+
+  const normalized = normalizeCandidateUrl(trimmed);
+  if (!normalized) return null;
+  if (normalized.startsWith('data:image/')) return normalized;
+
+  const parsed = parseSupabaseStorageUrl(normalized);
+  if (parsed) {
+    try {
+      const { data: blobData } = await supabase.storage
+        .from(parsed.bucket)
+        .download(parsed.objectPath);
+      if (blobData && blobData.size > 120) {
+        const dataUrl = await blobToDataUrl(blobData);
+        if (dataUrl) return dataUrl;
+      }
+    } catch {}
+
+    try {
+      const { data: signedData } = await supabase.storage
+        .from(parsed.bucket)
+        .createSignedUrl(parsed.objectPath, 3600);
+      if (signedData?.signedUrl) {
+        const fromSigned = await fetchUrlAsDataUrl(signedData.signedUrl);
+        if (fromSigned) return fromSigned;
+      }
+    } catch {}
+  }
+
+  const direct = await fetchUrlAsDataUrl(normalized);
+  if (direct) return direct;
+
+  // Last-resort canvas render for CORS-enabled public hosts
+  try {
+    return await new Promise<string | null>((resolve) => {
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.referrerPolicy = 'no-referrer';
+      img.onload = () => {
+        try {
+          if (!img.naturalWidth || !img.naturalHeight) {
+            resolve(null);
+            return;
+          }
+          const canvas = document.createElement('canvas');
+          canvas.width = img.naturalWidth;
+          canvas.height = img.naturalHeight;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            resolve(null);
+            return;
+          }
+          ctx.drawImage(img, 0, 0);
+          resolve(canvas.toDataURL('image/jpeg', 0.92));
+        } catch {
+          resolve(null);
+        }
+      };
+      img.onerror = () => resolve(null);
+      img.src = normalized;
+    });
+  } catch {
+    return null;
+  }
+}
+
 export default function SmartStorageImage({
   src,
   fallbackSrc,
@@ -166,6 +276,7 @@ export default function SmartStorageImage({
   return (
     <img
       src={activeUrl}
+      data-storage-src={candidates[candidateIdx] || src || ''}
       alt={alt}
       referrerPolicy="no-referrer"
       onLoad={handleImageLoad}

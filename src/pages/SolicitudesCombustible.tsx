@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { 
   Fuel, Plus, List, Settings, Search, CheckCircle2, Clock, 
   AlertCircle, Printer, Mail, Eye, Shield, Copy, Check, Filter, X,
-  ChevronLeft, CheckCheck
+  ChevronLeft, CheckCheck, Lock, RotateCcw
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { logActivity } from '../lib/logger';
@@ -46,6 +46,14 @@ import {
 } from '../utils/solicitudHistorial';
 import SolicitudHistorialProcesos from '../components/solicitudes/SolicitudHistorialProcesos';
 import { fetchSeccionalesSafe, formatDirectorSeccional } from '../utils/seccionales';
+import {
+  isSolicitudCanceladaEstado,
+  isSolicitudFinalizadaEstado,
+  isSolicitudFinalizadaOCancelada,
+} from '../utils/solicitudReactivacion';
+import SolicitudReactivacionModal, {
+  SolicitudReactivacionTarget,
+} from '../components/solicitudes/SolicitudReactivacionModal';
 
 export default function SolicitudesCombustible() {
   const navigate = useNavigate();
@@ -63,10 +71,34 @@ export default function SolicitudesCombustible() {
   const hasNivelNacional = isAdmin || combustibleScope === 'global';
   const isSeccionalOnly = combustibleScope === 'seccional';
   const canApprove = isAdmin || permissions.edit_solicitudes_combustible === true || permissions.aprobar_solicitudes_combustible === true;
+  const canReactivate = isAdmin || role === 'superadmin' || Boolean(permissions.reactivar_solicitudes);
   const canViewProcessHistory = canApprove || Boolean(permissions.ver_historial_procesos_solicitudes);
   const canViewHistorial = isAdmin || Boolean(permissions.view_combustible_historial);
   const canViewPlantillas = isAdmin || Boolean(permissions.view_combustible_plantillas);
   const canPreviewPdf = isAdmin || (permissions.ver_previsualizacion_pdf ?? true);
+  const [reactivacionModal, setReactivacionModal] = useState<{
+    mode: 'request' | 'reactivate';
+    target: SolicitudReactivacionTarget;
+  } | null>(null);
+  const [reactivacionNotice, setReactivacionNotice] = useState<string | null>(null);
+
+  const openReactivacionForCombustible = (sol: SolicitudCombustible, mode: 'request' | 'reactivate') => {
+    markAsRead('combustible', sol.id);
+    setReactivacionModal({
+      mode,
+      target: {
+        tipo: 'combustible',
+        id: sol.id,
+        folio: sol.folio,
+        estadoActual: sol.estado,
+        reactivacionSolicitada: sol.reactivacion_solicitada,
+        reactivacionMotivo: sol.reactivacion_motivo,
+        reactivacionSolicitadaPor: sol.reactivacion_solicitada_por,
+        reactivacionSolicitadaAt: sol.reactivacion_solicitada_at,
+        historialEstados: sol.historial_estados,
+      },
+    });
+  };
 
   // Estados principales
   const [solicitudes, setSolicitudes] = useState<SolicitudCombustible[]>([]);
@@ -140,7 +172,7 @@ export default function SolicitudesCombustible() {
 
   // Filtros de búsqueda
   const [searchTerm, setSearchTerm] = useState('');
-  const [filterEstado, setFilterEstado] = useState('Todos');
+  const [filterEstado, setFilterEstado] = useState('Activas');
   const [filterSeccional, setFilterSeccional] = useState('Todas');
 
   // Modales
@@ -659,6 +691,11 @@ NOTIFY pgrst, 'reload schema';`;
   // 4. Cambiar estado de solicitud
   const handleUpdateStatus = async () => {
     if (!selectedSolicitud) return;
+    if (isSolicitudFinalizadaOCancelada(selectedSolicitud.estado)) {
+      setShowStatusModal(false);
+      openReactivacionForCombustible(selectedSolicitud, canReactivate ? 'reactivate' : 'request');
+      return;
+    }
     setUpdatingStatus(true);
     try {
       const { fullPayload, legacyPayload } = buildStatusTransitionPayloads({
@@ -733,7 +770,18 @@ NOTIFY pgrst, 'reload schema';`;
       sol.seccional_nombre.toLowerCase().includes(searchTerm.toLowerCase()) ||
       sol.actividad.toLowerCase().includes(searchTerm.toLowerCase());
 
-    const matchesEstado = filterEstado === 'Todos' || sol.estado === filterEstado;
+    let matchesEstado = true;
+    if (filterEstado === 'Activas') {
+      matchesEstado = !isSolicitudFinalizadaOCancelada(sol.estado);
+    } else if (filterEstado === 'Finalizada') {
+      matchesEstado = isSolicitudFinalizadaEstado(sol.estado);
+    } else if (filterEstado === 'Cancelada') {
+      matchesEstado = isSolicitudCanceladaEstado(sol.estado);
+    } else if (filterEstado === 'Reactivacion') {
+      matchesEstado = isSolicitudFinalizadaOCancelada(sol.estado) && Boolean(sol.reactivacion_solicitada);
+    } else {
+      matchesEstado = sol.estado === filterEstado;
+    }
     const canFilterBySec = hasNivelNacional || (isSeccionalOnly && allowedSeccionalIds.length > 1);
     const matchesSeccional = !canFilterBySec || filterSeccional === 'Todas' || sol.seccional_nombre === filterSeccional;
 
@@ -993,13 +1041,16 @@ NOTIFY pgrst, 'reload schema';`;
                 onChange={(e) => setFilterEstado(e.target.value)}
                 className="px-3 py-2 border border-gray-300 rounded-lg outline-none bg-white font-medium"
               >
-                <option value="Todos">Todos los Estados</option>
+                <option value="Activas">Activas / Pendientes</option>
                 <option value="Pendiente">Pendiente</option>
                 <option value="Aprobada">Aprobada</option>
                 <option value="En Proceso">En Proceso</option>
-                <option value="Finalizada">Finalizada</option>
-                <option value="Entregada">Entregada</option>
                 <option value="Rechazada">Rechazada</option>
+                <option value="Finalizada">Finalizada / Entregada</option>
+                <option value="Cancelada">Cancelada</option>
+                {solicitudes.some((s) => isSolicitudFinalizadaOCancelada(s.estado) && s.reactivacion_solicitada) && (
+                  <option value="Reactivacion">Con solicitud de reactivación</option>
+                )}
               </select>
 
               {(hasNivelNacional || (isSeccionalOnly && allowedSeccionalIds.length > 1)) && (
@@ -1022,6 +1073,22 @@ NOTIFY pgrst, 'reload schema';`;
             </div>
           </div>
 
+          {reactivacionNotice && (
+            <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-4 py-3 text-xs font-semibold text-emerald-800 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                <span>{reactivacionNotice}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setReactivacionNotice(null)}
+                className="text-emerald-700 hover:text-emerald-900"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          )}
+
           {/* Tabla de Resultados */}
           <div className="bg-white rounded-xl border border-gray-200 shadow-2xs overflow-hidden">
             <div className="overflow-x-auto">
@@ -1042,13 +1109,17 @@ NOTIFY pgrst, 'reload schema';`;
                   {filteredSolicitudes.length === 0 ? (
                     <tr>
                       <td colSpan={8} className="px-4 py-8 text-center text-gray-500">
-                        No se encontraron solicitudes registradas con los filtros aplicados.
+                        {filterEstado === 'Activas'
+                          ? 'No hay solicitudes activas o pendientes. Las solicitudes finalizadas o canceladas aparecen únicamente al elegir esos filtros.'
+                          : 'No se encontraron solicitudes registradas con los filtros aplicados.'}
                       </td>
                     </tr>
                   ) : (
                     paginatedSolicitudes.map((sol) => {
                       const rowUnread = isUnread('combustible', sol.id, sol.estado, sol.created_at || sol.fecha_solicitud);
-                      const rowFinalizada = isSolicitudFinalizada(sol.estado);
+                      const rowFinalizada = isSolicitudFinalizadaEstado(sol.estado);
+                      const rowCancelada = isSolicitudCanceladaEstado(sol.estado);
+                      const rowClosed = isSolicitudFinalizadaOCancelada(sol.estado);
                       return (
                         <tr
                           key={sol.id}
@@ -1060,6 +1131,8 @@ NOTIFY pgrst, 'reload schema';`;
                               ? 'bg-sky-50/85 hover:bg-sky-100/75 border-l-4 border-l-rose-500 cursor-pointer'
                               : rowFinalizada
                               ? 'bg-emerald-50/75 hover:bg-emerald-100/65 border-l-4 border-l-emerald-500'
+                              : rowCancelada
+                              ? 'bg-slate-100/75 hover:bg-slate-100 border-l-4 border-l-slate-400'
                               : 'bg-white hover:bg-gray-50 border-l-4 border-l-transparent'
                           }`}
                         >
@@ -1108,64 +1181,134 @@ NOTIFY pgrst, 'reload schema';`;
                             {sol.fecha_envio_completa || `${sol.fecha_solicitud} ${sol.hora_solicitud || ''}`}
                           </td>
                           <td className="px-4 py-3">
-                            <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-3xs font-bold ${
-                              sol.estado === 'Aprobada' ? 'bg-emerald-100 text-emerald-800' :
-                              sol.estado === 'Rechazada' ? 'bg-red-100 text-red-800' :
-                              sol.estado === 'En Proceso' ? 'bg-blue-100 text-blue-800' :
-                              sol.estado === 'Entregada' ? 'bg-purple-100 text-purple-800' :
-                              'bg-yellow-100 text-yellow-800'
-                            }`}>
-                              {sol.estado}
-                            </span>
+                            <div className="flex flex-col gap-1">
+                              <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-3xs font-bold w-fit ${
+                                sol.estado === 'Aprobada' ? 'bg-emerald-100 text-emerald-800' :
+                                sol.estado === 'Rechazada' ? 'bg-red-100 text-red-800' :
+                                sol.estado === 'En Proceso' ? 'bg-blue-100 text-blue-800' :
+                                rowFinalizada ? 'bg-emerald-600 text-white' :
+                                rowCancelada ? 'bg-slate-600 text-white' :
+                                'bg-yellow-100 text-yellow-800'
+                              }`}>
+                                {rowCancelada && <Lock className="w-2.5 h-2.5 mr-1" />}
+                                {sol.estado}
+                              </span>
+                              {rowClosed && sol.reactivacion_solicitada && (
+                                <span
+                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300 w-fit"
+                                  title={sol.reactivacion_motivo || 'Reactivación solicitada'}
+                                >
+                                  <RotateCcw className="w-2.5 h-2.5" />
+                                  Reactivación solicitada
+                                </span>
+                              )}
+                            </div>
                           </td>
                           <td className="px-4 py-3 text-right">
                             <div className="flex items-center justify-end space-x-1">
-                              {/* Botón Acuse de Correo (Imagen 2) */}
-                              <button
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  markAsRead('combustible', sol.id);
-                                  setSelectedSolicitud(sol);
-                                  setShowEmailModal(true);
-                                }}
-                                className="p-1.5 text-blue-600 hover:bg-blue-50 rounded-lg transition cursor-pointer"
-                                title="Ver Acuse de Correo Recibido"
-                              >
-                                <Mail className="w-4 h-4" />
-                              </button>
+                              {rowClosed ? (
+                                <>
+                                  {canReactivate ? (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        openReactivacionForCombustible(sol, 'reactivate');
+                                      }}
+                                      className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold text-white transition cursor-pointer ${
+                                        sol.reactivacion_solicitada
+                                          ? 'bg-amber-600 hover:bg-amber-700'
+                                          : 'bg-emerald-700 hover:bg-emerald-800'
+                                      }`}
+                                      title="Reactivar solicitud cerrada"
+                                    >
+                                      <RotateCcw className="w-3.5 h-3.5" />
+                                      Reactivar
+                                    </button>
+                                  ) : sol.reactivacion_solicitada ? (
+                                    <span
+                                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-amber-50 text-amber-800 border border-amber-200"
+                                      title={sol.reactivacion_motivo || 'Solicitud de reactivación en revisión'}
+                                    >
+                                      <Clock className="w-3.5 h-3.5" />
+                                      Reactivación enviada
+                                    </span>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        openReactivacionForCombustible(sol, 'request');
+                                      }}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 transition cursor-pointer"
+                                      title="Solicitar reactivación"
+                                    >
+                                      <RotateCcw className="w-3.5 h-3.5" />
+                                      Solicitar reactivación
+                                    </button>
+                                  )}
+                                  {canPreviewPdf && (
+                                    <button
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        markAsRead('combustible', sol.id);
+                                        setSelectedSolicitud(sol);
+                                        setShowPdfModal(true);
+                                      }}
+                                      className="p-1.5 text-emerald-700 hover:bg-emerald-50 rounded-lg transition cursor-pointer"
+                                      title="Ver / Imprimir Hoja Oficial PDF"
+                                    >
+                                      <Printer className="w-4 h-4" />
+                                    </button>
+                                  )}
+                                </>
+                              ) : (
+                                <>
+                                  <button
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      markAsRead('combustible', sol.id);
+                                      setSelectedSolicitud(sol);
+                                      setShowEmailModal(true);
+                                    }}
+                                    className="p-1.5 text-blue-600 hover:bg-blue-50 rounded-lg transition cursor-pointer"
+                                    title="Ver Acuse de Correo Recibido"
+                                  >
+                                    <Mail className="w-4 h-4" />
+                                  </button>
 
-                              {/* Botón Documento Oficial PDF (Documento 3) */}
-                              {canPreviewPdf && (
-                                <button
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    markAsRead('combustible', sol.id);
-                                    setSelectedSolicitud(sol);
-                                    setShowPdfModal(true);
-                                  }}
-                                  className="p-1.5 text-emerald-700 hover:bg-emerald-50 rounded-lg transition cursor-pointer"
-                                  title="Ver / Imprimir Hoja Oficial PDF"
-                                >
-                                  <Printer className="w-4 h-4" />
-                                </button>
-                              )}
+                                  {canPreviewPdf && (
+                                    <button
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        markAsRead('combustible', sol.id);
+                                        setSelectedSolicitud(sol);
+                                        setShowPdfModal(true);
+                                      }}
+                                      className="p-1.5 text-emerald-700 hover:bg-emerald-50 rounded-lg transition cursor-pointer"
+                                      title="Ver / Imprimir Hoja Oficial PDF"
+                                    >
+                                      <Printer className="w-4 h-4" />
+                                    </button>
+                                  )}
 
-                              {/* Botón Gestión de Estado (Admin) */}
-                              {canApprove && (
-                                <button
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    markAsRead('combustible', sol.id);
-                                    setSelectedSolicitud(sol);
-                                    setNewStatus(sol.estado);
-                                    setMotivoRechazo(sol.motivo_rechazo || '');
-                                    setShowStatusModal(true);
-                                  }}
-                                  className="p-1.5 text-purple-600 hover:bg-purple-50 rounded-lg transition cursor-pointer"
-                                  title="Cambiar Estado / Autorización"
-                                >
-                                  <Shield className="w-4 h-4" />
-                                </button>
+                                  {canApprove && (
+                                    <button
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        markAsRead('combustible', sol.id);
+                                        setSelectedSolicitud(sol);
+                                        setNewStatus(sol.estado);
+                                        setMotivoRechazo(sol.motivo_rechazo || '');
+                                        setShowStatusModal(true);
+                                      }}
+                                      className="p-1.5 text-purple-600 hover:bg-purple-50 rounded-lg transition cursor-pointer"
+                                      title="Cambiar Estado / Autorización"
+                                    >
+                                      <Shield className="w-4 h-4" />
+                                    </button>
+                                  )}
+                                </>
                               )}
                             </div>
                           </td>
@@ -1316,6 +1459,7 @@ NOTIFY pgrst, 'reload schema';`;
                   <option value="En Proceso">En Proceso de Despacho</option>
                   <option value="Finalizada">Finalizada</option>
                   <option value="Entregada">Entregada / Finalizada</option>
+                  <option value="Cancelada">Cancelada (Anulada)</option>
                   <option value="Rechazada">Rechazada</option>
                 </select>
               </div>
@@ -1393,6 +1537,23 @@ NOTIFY pgrst, 'reload schema';`;
           onClose={() => setShowActiveLockModal(false)}
         />
       )}
+
+      <SolicitudReactivacionModal
+        open={Boolean(reactivacionModal)}
+        mode={reactivacionModal?.mode || 'request'}
+        target={reactivacionModal?.target || null}
+        actor={{
+          id: user?.id || null,
+          nombre: userName || user?.email || 'Usuario',
+          email: user?.email || null,
+        }}
+        onClose={() => setReactivacionModal(null)}
+        onSuccess={async (msg) => {
+          setReactivacionNotice(msg);
+          await fetchData();
+          setTimeout(() => setReactivacionNotice(null), 6000);
+        }}
+      />
 
     </div>
   );

@@ -53,6 +53,8 @@ const PERMISSION_CATEGORIES: Record<string, { label: string; keys: string[] }> =
       'view_carnet',
       'descargar_carnet',
       'view_solicitar_carnet',
+      'solicitar_carnet',
+      'solicitar_carnet_lote',
       'view_verificar_carnet',
       'view_meritos',
       'edit_meritos',
@@ -80,6 +82,7 @@ const PERMISSION_CATEGORIES: Record<string, { label: string; keys: string[] }> =
       'view_solicitudes_carnet',
       'corregir_solicitudes_carnet',
       'edit_solicitudes_carnet',
+      'reactivar_solicitudes',
     ],
   },
   contenido: {

@@ -5,7 +5,7 @@ import {
   CheckCircle2, Clock, AlertTriangle, XCircle, Truck, Building2, 
   User, Copy, Send, Check, Settings, AlertCircle, Eye, ChevronRight,
   DollarSign, Wrench, Shield, RefreshCw, X, MessageSquare, Info, Lock, Sliders,
-  ChevronLeft, ShieldAlert, Paperclip, ExternalLink, Image as ImageIcon, CheckCheck
+  ChevronLeft, ShieldAlert, Paperclip, ExternalLink, Image as ImageIcon, CheckCheck, RotateCcw
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { logActivity } from '../lib/logger';
@@ -57,6 +57,14 @@ import {
   formatDirectorSeccional,
   formatSubdirectorSeccional,
 } from '../utils/seccionales';
+import {
+  isSolicitudCanceladaEstado,
+  isSolicitudFinalizadaEstado,
+  isSolicitudFinalizadaOCancelada,
+} from '../utils/solicitudReactivacion';
+import SolicitudReactivacionModal, {
+  SolicitudReactivacionTarget,
+} from '../components/solicitudes/SolicitudReactivacionModal';
 
 export interface SolicitudCompra {
   id: number;
@@ -84,7 +92,7 @@ export interface SolicitudCompra {
   lugar_fecha: string;
   fecha_solicitud: string;
   hora_solicitud?: string;
-  estado: 'Pendiente' | 'Aprobada' | 'En Proceso de Compra' | 'Rechazada' | 'Finalizada';
+  estado: 'Pendiente' | 'Aprobada' | 'En Proceso de Compra' | 'Rechazada' | 'Finalizada' | 'Cancelada';
   autorizado_por?: string;
   fecha_autorizacion?: string;
   fecha_aprobacion?: string;
@@ -93,6 +101,12 @@ export interface SolicitudCompra {
   finalizado_por?: string;
   historial_estados?: SolicitudEstadoHistorialEntry[];
   motivo_rechazo?: string;
+  reactivacion_solicitada?: boolean | null;
+  reactivacion_motivo?: string | null;
+  reactivacion_solicitada_por?: string | null;
+  reactivacion_solicitada_at?: string | null;
+  reactivado_por?: string | null;
+  reactivado_at?: string | null;
   correo_enviado?: boolean;
   correos_notificados?: string;
   cotizaciones_archivos?: ArchivoCotizacion[];
@@ -142,10 +156,33 @@ export default function SolicitudesCompra() {
   const hasNivelNacional = isAdmin || compraScope === 'global';
   const isSeccionalOnly = compraScope === 'seccional';
   const canApprove = isAdmin || permissions.edit_solicitudes_compra === true || permissions.aprobar_solicitudes_compra === true;
+  const canReactivate = isAdmin || role === 'superadmin' || Boolean(permissions.reactivar_solicitudes);
   const canViewProcessHistory = canApprove || Boolean(permissions.ver_historial_procesos_solicitudes);
   const canViewHistorial = isAdmin || Boolean(permissions.view_compra_historial);
   const canViewPlantillas = isAdmin || Boolean(permissions.view_compra_plantillas);
   const canPreviewPdf = isAdmin || (permissions.ver_previsualizacion_pdf ?? true);
+  const [reactivacionModal, setReactivacionModal] = useState<{
+    mode: 'request' | 'reactivate';
+    target: SolicitudReactivacionTarget;
+  } | null>(null);
+
+  const openReactivacionForCompra = (sol: SolicitudCompra, mode: 'request' | 'reactivate') => {
+    markAsRead('compra', sol.id);
+    setReactivacionModal({
+      mode,
+      target: {
+        tipo: 'compra',
+        id: sol.id,
+        folio: sol.folio,
+        estadoActual: sol.estado,
+        reactivacionSolicitada: sol.reactivacion_solicitada,
+        reactivacionMotivo: sol.reactivacion_motivo,
+        reactivacionSolicitadaPor: sol.reactivacion_solicitada_por,
+        reactivacionSolicitadaAt: sol.reactivacion_solicitada_at,
+        historialEstados: sol.historial_estados,
+      },
+    });
+  };
 
   // Estados principales
   const [solicitudes, setSolicitudes] = useState<SolicitudCompra[]>([]);
@@ -255,7 +292,7 @@ export default function SolicitudesCompra() {
 
   // Filtros
   const [searchTerm, setSearchTerm] = useState('');
-  const [filterEstado, setFilterEstado] = useState('Todos');
+  const [filterEstado, setFilterEstado] = useState('Activas');
   const [filterSeccional, setFilterSeccional] = useState('Todas');
   const [filterTipo, setFilterTipo] = useState('Todos');
 
@@ -1395,6 +1432,11 @@ NOTIFY pgrst, 'reload schema';`;
   // Cambiar Estado / Autorizar Solicitud (Solo Administradores o Autorizados)
   const handleUpdateStatus = async () => {
     if (!selectedSolicitud) return;
+    if (isSolicitudFinalizadaOCancelada(selectedSolicitud.estado)) {
+      setShowStatusModal(false);
+      openReactivacionForCompra(selectedSolicitud, canReactivate ? 'reactivate' : 'request');
+      return;
+    }
 
     setUpdatingStatus(true);
     try {
@@ -1493,7 +1535,18 @@ NOTIFY pgrst, 'reload schema';`;
         s.descripcion.toLowerCase().includes(search) ||
         (s.vehiculo_placa && s.vehiculo_placa.toLowerCase().includes(search));
 
-      const matchesEstado = filterEstado === 'Todos' || s.estado === filterEstado;
+      let matchesEstado = true;
+      if (filterEstado === 'Activas') {
+        matchesEstado = !isSolicitudFinalizadaOCancelada(s.estado);
+      } else if (filterEstado === 'Finalizada') {
+        matchesEstado = isSolicitudFinalizadaEstado(s.estado);
+      } else if (filterEstado === 'Cancelada') {
+        matchesEstado = isSolicitudCanceladaEstado(s.estado);
+      } else if (filterEstado === 'Reactivacion') {
+        matchesEstado = isSolicitudFinalizadaOCancelada(s.estado) && Boolean(s.reactivacion_solicitada);
+      } else {
+        matchesEstado = s.estado === filterEstado;
+      }
 
       let matchesSeccional = true;
       const canFilterBySec = hasNivelNacional || (isSeccionalOnly && allowedSeccionalIds.length > 1);
@@ -1589,8 +1642,14 @@ NOTIFY pgrst, 'reload schema';`;
         );
       case 'Finalizada':
         return (
-          <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-gray-100 text-gray-800 border border-gray-200">
+          <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-800 border border-emerald-200">
             <Check className="w-3 h-3 mr-1" /> Finalizada
+          </span>
+        );
+      case 'Cancelada':
+        return (
+          <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-slate-200 text-slate-800 border border-slate-300">
+            <Lock className="w-3 h-3 mr-1" /> Cancelada
           </span>
         );
       default:
@@ -1945,12 +2004,16 @@ NOTIFY pgrst, 'reload schema';`;
                   onChange={(e) => setFilterEstado(e.target.value)}
                   className="w-full py-2 px-3 text-xs border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 outline-none bg-slate-50 focus:bg-white font-medium text-slate-700"
                 >
-                  <option value="Todos">Estado: Todos</option>
+                  <option value="Activas">Estado: Activas / Pendientes</option>
                   <option value="Pendiente">Pendiente</option>
                   <option value="Aprobada">Aprobada</option>
                   <option value="En Proceso de Compra">En Proceso de Mantenimiento</option>
                   <option value="Rechazada">Rechazada</option>
                   <option value="Finalizada">Finalizada</option>
+                  <option value="Cancelada">Cancelada</option>
+                  {solicitudes.some((s) => isSolicitudFinalizadaOCancelada(s.estado) && s.reactivacion_solicitada) && (
+                    <option value="Reactivacion">Con solicitud de reactivación</option>
+                  )}
                 </select>
               </div>
 
@@ -2017,11 +2080,13 @@ NOTIFY pgrst, 'reload schema';`;
             ) : filteredSolicitudes.length === 0 ? (
               <div className="text-center py-16 p-8">
                 <FileText className="mx-auto h-12 w-12 text-gray-300" />
-                <h3 className="mt-3 text-lg font-medium text-gray-900">No hay solicitudes registradas</h3>
+                <h3 className="mt-3 text-lg font-medium text-gray-900">
+                  {filterEstado === 'Activas' ? 'No hay solicitudes activas o pendientes' : 'No hay solicitudes con este filtro'}
+                </h3>
                 <p className="mt-1 text-sm text-gray-500 max-w-md mx-auto">
-                  {searchTerm || filterEstado !== 'Todos' || filterSeccional !== 'Todas'
-                    ? 'No se encontraron solicitudes con los filtros aplicados.'
-                    : 'Aún no se han generado solicitudes de mantenimiento para esta seccional.'}
+                  {filterEstado === 'Activas'
+                    ? 'Las solicitudes finalizadas o canceladas no aparecen aquí. Selecciona «Finalizada» o «Cancelada» en el filtro de estado para consultarlas.'
+                    : 'No se encontraron solicitudes con los filtros aplicados.'}
                 </p>
                 {canCreateCompra && (
                   <button
@@ -2056,7 +2121,9 @@ NOTIFY pgrst, 'reload schema';`;
                   <tbody className="bg-white divide-y divide-gray-200">
                     {paginatedSolicitudes.map((sol) => {
                       const rowUnread = isUnread('compra', sol.id, sol.estado, sol.created_at || sol.fecha_solicitud);
-                      const rowFinalizada = isSolicitudFinalizada(sol.estado);
+                      const rowFinalizada = isSolicitudFinalizadaEstado(sol.estado);
+                      const rowCancelada = isSolicitudCanceladaEstado(sol.estado);
+                      const rowClosed = isSolicitudFinalizadaOCancelada(sol.estado);
                       const fechaHoraSV = formatSolicitudMantenimientoFechaHoraSV(sol);
                       const milestones = extractSolicitudMilestoneDates(sol);
                       const timeline = buildSolicitudTimeline({
@@ -2077,6 +2144,8 @@ NOTIFY pgrst, 'reload schema';`;
                               ? 'bg-sky-50/85 hover:bg-sky-100/75 border-l-4 border-l-rose-500 cursor-pointer'
                               : rowFinalizada
                               ? 'bg-emerald-50/75 hover:bg-emerald-100/65 border-l-4 border-l-emerald-500'
+                              : rowCancelada
+                              ? 'bg-slate-100/75 hover:bg-slate-100 border-l-4 border-l-slate-400'
                               : 'bg-white hover:bg-gray-50/80 border-l-4 border-l-transparent'
                           }`}
                         >
@@ -2181,6 +2250,15 @@ NOTIFY pgrst, 'reload schema';`;
                           <td className="px-4 py-3.5 whitespace-nowrap">
                             <div className="flex items-center gap-1.5 flex-wrap">
                               {renderEstadoBadge(sol.estado)}
+                              {rowClosed && sol.reactivacion_solicitada && (
+                                <span
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300"
+                                  title={sol.reactivacion_motivo || 'Reactivación solicitada'}
+                                >
+                                  <RotateCcw className="w-2.5 h-2.5" />
+                                  Reactivación solicitada
+                                </span>
+                              )}
                               <button
                                 type="button"
                                 onClick={(e) => {
@@ -2217,66 +2295,121 @@ NOTIFY pgrst, 'reload schema';`;
                           </td>
 
                           {/* Acciones */}
-                          <td className="px-4 py-3.5 whitespace-nowrap text-right text-xs font-medium space-x-1">
-                            
-                            {/* Ver Detalle */}
-                            <button
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                markAsRead('compra', sol.id);
-                                setSelectedSolicitud(sol);
-                                setShowDetailModal(true);
-                              }}
-                              className="p-1.5 text-gray-600 hover:text-primary hover:bg-gray-100 rounded-md transition cursor-pointer"
-                              title="Ver detalles completos"
-                            >
-                              <Eye className="w-4 h-4" />
-                            </button>
+                          <td className="px-4 py-3.5 whitespace-nowrap text-right text-xs font-medium">
+                            <div className="inline-flex items-center justify-end gap-1">
+                              {rowClosed ? (
+                                <>
+                                  {canReactivate ? (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        openReactivacionForCompra(sol, 'reactivate');
+                                      }}
+                                      className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold text-white transition cursor-pointer ${
+                                        sol.reactivacion_solicitada
+                                          ? 'bg-amber-600 hover:bg-amber-700'
+                                          : 'bg-emerald-700 hover:bg-emerald-800'
+                                      }`}
+                                      title="Reactivar solicitud cerrada"
+                                    >
+                                      <RotateCcw className="w-3.5 h-3.5" />
+                                      Reactivar
+                                    </button>
+                                  ) : sol.reactivacion_solicitada ? (
+                                    <span
+                                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-amber-50 text-amber-800 border border-amber-200"
+                                      title={sol.reactivacion_motivo || 'Solicitud de reactivación en revisión'}
+                                    >
+                                      <Clock className="w-3.5 h-3.5" />
+                                      Reactivación enviada
+                                    </span>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        openReactivacionForCompra(sol, 'request');
+                                      }}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 transition cursor-pointer"
+                                      title="Solicitar reactivación"
+                                    >
+                                      <RotateCcw className="w-3.5 h-3.5" />
+                                      Solicitar reactivación
+                                    </button>
+                                  )}
+                                  <button
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      markAsRead('compra', sol.id);
+                                      setSelectedSolicitud(sol);
+                                      setShowDetailModal(true);
+                                    }}
+                                    className="p-1.5 text-gray-600 hover:text-primary hover:bg-gray-100 rounded-md transition cursor-pointer"
+                                    title="Ver detalles completos"
+                                  >
+                                    <Eye className="w-4 h-4" />
+                                  </button>
+                                </>
+                              ) : (
+                                <>
+                                  <button
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      markAsRead('compra', sol.id);
+                                      setSelectedSolicitud(sol);
+                                      setShowDetailModal(true);
+                                    }}
+                                    className="p-1.5 text-gray-600 hover:text-primary hover:bg-gray-100 rounded-md transition cursor-pointer"
+                                    title="Ver detalles completos"
+                                  >
+                                    <Eye className="w-4 h-4" />
+                                  </button>
 
-                            {/* Imprimir / Descargar PDF */}
-                            {canPreviewPdf && (
-                              <button
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  handleTriggerPrint(sol);
-                                }}
-                                className="p-1.5 text-gray-600 hover:text-green-700 hover:bg-green-50 rounded-md transition cursor-pointer"
-                                title="Imprimir / Descargar PDF Oficial"
-                              >
-                                <Printer className="w-4 h-4" />
-                              </button>
-                            )}
+                                  {canPreviewPdf && (
+                                    <button
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        handleTriggerPrint(sol);
+                                      }}
+                                      className="p-1.5 text-gray-600 hover:text-green-700 hover:bg-green-50 rounded-md transition cursor-pointer"
+                                      title="Imprimir / Descargar PDF Oficial"
+                                    >
+                                      <Printer className="w-4 h-4" />
+                                    </button>
+                                  )}
 
-                            {/* Notificar por Correo */}
-                            <button
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                markAsRead('compra', sol.id);
-                                handleOpenEmailModal(sol);
-                              }}
-                              className="p-1.5 text-gray-600 hover:text-blue-600 hover:bg-blue-50 rounded-md transition cursor-pointer"
-                              title="Enviar por Correo Electrónico"
-                            >
-                              <Mail className="w-4 h-4" />
-                            </button>
+                                  <button
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      markAsRead('compra', sol.id);
+                                      handleOpenEmailModal(sol);
+                                    }}
+                                    className="p-1.5 text-gray-600 hover:text-blue-600 hover:bg-blue-50 rounded-md transition cursor-pointer"
+                                    title="Enviar por Correo Electrónico"
+                                  >
+                                    <Mail className="w-4 h-4" />
+                                  </button>
 
-                            {/* Autorizar / Cambiar Estado (Admin) */}
-                            {canApprove && (
-                              <button
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  markAsRead('compra', sol.id);
-                                  setSelectedSolicitud(sol);
-                                  setNewStatus(sol.estado);
-                                  setMotivoRechazo(sol.motivo_rechazo || '');
-                                  setShowStatusModal(true);
-                                }}
-                                className="p-1.5 text-gray-600 hover:text-purple-600 hover:bg-purple-50 rounded-md transition cursor-pointer"
-                                title="Gestionar estado de autorización"
-                              >
-                                <Shield className="w-4 h-4" />
-                              </button>
-                            )}
+                                  {canApprove && (
+                                    <button
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        markAsRead('compra', sol.id);
+                                        setSelectedSolicitud(sol);
+                                        setNewStatus(sol.estado);
+                                        setMotivoRechazo(sol.motivo_rechazo || '');
+                                        setShowStatusModal(true);
+                                      }}
+                                      className="p-1.5 text-gray-600 hover:text-purple-600 hover:bg-purple-50 rounded-md transition cursor-pointer"
+                                      title="Gestionar estado de autorización"
+                                    >
+                                      <Shield className="w-4 h-4" />
+                                    </button>
+                                  )}
+                                </>
+                              )}
+                            </div>
                           </td>
                         </tr>
                       );
@@ -2511,19 +2644,54 @@ NOTIFY pgrst, 'reload schema';`;
                 <div />
               )}
 
-              <div className="space-x-2">
-                {canApprove && (
-                  <button
-                    onClick={() => {
-                      setNewStatus(selectedSolicitud.estado);
-                      setMotivoRechazo(selectedSolicitud.motivo_rechazo || '');
-                      setShowStatusModal(true);
-                    }}
-                    className="inline-flex items-center px-4 py-2 rounded-xl bg-purple-600 hover:bg-purple-700 text-white text-xs font-semibold shadow-2xs cursor-pointer"
-                  >
-                    <Shield className="w-4 h-4 mr-1.5" />
-                    Cambiar Estado
-                  </button>
+              <div className="flex items-center gap-2">
+                {isSolicitudFinalizadaOCancelada(selectedSolicitud.estado) ? (
+                  canReactivate ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const target = selectedSolicitud;
+                        setShowDetailModal(false);
+                        openReactivacionForCompra(target, 'reactivate');
+                      }}
+                      className="inline-flex items-center px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold shadow-2xs cursor-pointer"
+                    >
+                      <RotateCcw className="w-4 h-4 mr-1.5" />
+                      Reactivar Solicitud
+                    </button>
+                  ) : selectedSolicitud.reactivacion_solicitada ? (
+                    <span className="inline-flex items-center px-3 py-2 rounded-xl bg-amber-100 text-amber-900 border border-amber-300 text-xs font-semibold">
+                      <Clock className="w-4 h-4 mr-1.5" />
+                      Reactivación solicitada
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const target = selectedSolicitud;
+                        setShowDetailModal(false);
+                        openReactivacionForCompra(target, 'request');
+                      }}
+                      className="inline-flex items-center px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold shadow-2xs cursor-pointer"
+                    >
+                      <RotateCcw className="w-4 h-4 mr-1.5" />
+                      Solicitar Reactivación
+                    </button>
+                  )
+                ) : (
+                  canApprove && (
+                    <button
+                      onClick={() => {
+                        setNewStatus(selectedSolicitud.estado);
+                        setMotivoRechazo(selectedSolicitud.motivo_rechazo || '');
+                        setShowStatusModal(true);
+                      }}
+                      className="inline-flex items-center px-4 py-2 rounded-xl bg-purple-600 hover:bg-purple-700 text-white text-xs font-semibold shadow-2xs cursor-pointer"
+                    >
+                      <Shield className="w-4 h-4 mr-1.5" />
+                      Cambiar Estado
+                    </button>
+                  )
                 )}
                 <button
                   onClick={() => setShowDetailModal(false)}
@@ -2764,6 +2932,7 @@ NOTIFY pgrst, 'reload schema';`;
                   <option value="En Proceso de Compra">En Proceso de Mantenimiento / Taller</option>
                   <option value="Rechazada">Rechazada</option>
                   <option value="Finalizada">Finalizada (Mantenimiento completado)</option>
+                  <option value="Cancelada">Cancelada (Anulada)</option>
                 </select>
               </div>
 
@@ -2848,6 +3017,22 @@ NOTIFY pgrst, 'reload schema';`;
           onClose={() => setShowActiveLockModal(false)}
         />
       )}
+
+      <SolicitudReactivacionModal
+        open={Boolean(reactivacionModal)}
+        mode={reactivacionModal?.mode || 'request'}
+        target={reactivacionModal?.target || null}
+        actor={{
+          id: user?.id || null,
+          nombre: userName || user?.email || 'Usuario',
+          email: user?.email || null,
+        }}
+        onClose={() => setReactivacionModal(null)}
+        onSuccess={async (msg) => {
+          showBanner('success', msg);
+          await fetchData();
+        }}
+      />
 
     </div>
   );

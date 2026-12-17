@@ -33,6 +33,12 @@ import {
   replaceCarnetPhotoBackground,
   BackgroundPreset,
 } from '../../utils/carnetBackgroundReplace';
+import {
+  CUSTOM_BG_EVENT,
+  CustomPhotoBackgroundConfig,
+  getCachedCustomPhotoBackground,
+  loadCustomPhotoBackground,
+} from '../../utils/carnetCustomBackground';
 import { useAuth } from '../../contexts/AuthContext';
 import CarnetPhotoGuideVisual from './CarnetPhotoGuideVisual';
 
@@ -163,6 +169,13 @@ export default function CarnetPhotoCaptureModal({
   const [bgReplaced, setBgReplaced] = useState(false);
   const [replacingBg, setReplacingBg] = useState(false);
   const [showBgAdvanced, setShowBgAdvanced] = useState(false);
+
+  // Fondo personalizado configurado por administradores en Configuración
+  const [customBg, setCustomBg] = useState<CustomPhotoBackgroundConfig>(() =>
+    getCachedCustomPhotoBackground()
+  );
+  const hasCustomBg = Boolean(customBg?.enabled && customBg?.imageUrl);
+  const isCustomBgActive = Boolean(hasCustomBg && bgReplaced && bgColor === 'custom');
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -405,14 +418,38 @@ export default function CarnetPhotoCaptureModal({
     };
   }, [isOpen, initialStep, initialImageSrc, initialFallbackSrc]);
 
-  // Ejecutar análisis local automático cada vez que cambia la imagen o el recorte (sin tokens de IA)
+  // Cargar fondo personalizado configurado por administración cuando abre el modal
+  useEffect(() => {
+    if (!isOpen) return;
+    let cancelled = false;
+    loadCustomPhotoBackground(true)
+      .then((loaded) => {
+        if (!cancelled) setCustomBg(loaded);
+      })
+      .catch(() => {});
+
+    const onUpdated = (ev: Event) => {
+      const detail = (ev as CustomEvent<CustomPhotoBackgroundConfig>).detail;
+      if (detail && !cancelled) setCustomBg(detail);
+    };
+    window.addEventListener(CUSTOM_BG_EVENT, onUpdated);
+    return () => {
+      cancelled = true;
+      window.removeEventListener(CUSTOM_BG_EVENT, onUpdated);
+    };
+  }, [isOpen]);
+
+  // Ejecutar análisis local automático cada vez que cambia la imagen, el recorte o el modo de fondo (sin tokens de IA)
   useEffect(() => {
     if (!isOpen || step !== 'crop' || !imageSrc) return;
     let cancelled = false;
     setAnalyzingPhoto(true);
     const timer = window.setTimeout(async () => {
       try {
-        const result = await analyzeCarnetPhoto(imageSrc, croppedAreaPixels);
+        const result = await analyzeCarnetPhoto(imageSrc, croppedAreaPixels, {
+          skipSolidBackgroundCheck: isCustomBgActive,
+          customBackgroundLabel: customBg?.label,
+        });
         if (!cancelled) {
           setAnalysis(result);
         }
@@ -427,7 +464,7 @@ export default function CarnetPhotoCaptureModal({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [isOpen, step, imageSrc, croppedAreaPixels]);
+  }, [isOpen, step, imageSrc, croppedAreaPixels, isCustomBgActive, customBg?.label]);
 
   useEffect(() => {
     if (!isOpen || !navigator.mediaDevices?.addEventListener) return;
@@ -503,11 +540,17 @@ export default function CarnetPhotoCaptureModal({
   ) => {
     const source = originalImageSrc || imageSrc;
     if (!source) return;
+    if (targetColor === 'custom' && (!customBg?.enabled || !customBg?.imageUrl)) {
+      setModalError('No hay una imagen de fondo personalizada disponible en este momento.');
+      return;
+    }
     setReplacingBg(true);
     setModalError(null);
     try {
       const res = await replaceCarnetPhotoBackground(source, {
         backgroundColor: targetColor,
+        customBackgroundUrl: targetColor === 'custom' ? customBg?.imageUrl : null,
+        customBackgroundFit: targetColor === 'custom' ? customBg?.fitMode || 'cover' : 'cover',
         threshold: customThreshold,
         feather: customFeather,
       });
@@ -732,7 +775,9 @@ export default function CarnetPhotoCaptureModal({
                       <div>
                         <p className="text-xs font-bold text-amber-900">Importante</p>
                         <p className="text-[11px] text-amber-800 leading-snug mt-0.5">
-                          El fondo debe ser completamente liso y uniforme para facilitar la emisión del carnet oficial.
+                          {hasCustomBg
+                            ? `El fondo debe ser liso uniforme, o bien puedes aplicar "${customBg.label}" en el paso de recorte.`
+                            : 'El fondo debe ser completamente liso y uniforme para facilitar la emisión del carnet oficial.'}
                         </p>
                       </div>
                     </div>
@@ -1185,8 +1230,8 @@ export default function CarnetPhotoCaptureModal({
                       )}
                     </div>
 
-                    {/* Color swatches */}
-                    <div className="grid grid-cols-4 gap-1.5">
+                    {/* Color swatches + optional custom institutional background */}
+                    <div className={`grid gap-1.5 ${hasCustomBg ? 'grid-cols-5' : 'grid-cols-4'}`}>
                       {BG_COLOR_OPTIONS.map((opt) => {
                         const selected = bgColor === opt.value;
                         return (
@@ -1215,7 +1260,49 @@ export default function CarnetPhotoCaptureModal({
                           </button>
                         );
                       })}
+
+                      {hasCustomBg && customBg.imageUrl && (
+                        <button
+                          type="button"
+                          disabled={replacingBg}
+                          title={`Aplicar fondo personalizado: ${customBg.label} (no exige fondo liso)`}
+                          onClick={() => {
+                            setBgColor('custom');
+                            handleReplaceBackground('custom', bgThreshold, bgFeather);
+                          }}
+                          className={`flex flex-col items-center gap-1 p-1.5 rounded-xl border text-[10px] font-semibold transition-all cursor-pointer ${
+                            bgColor === 'custom'
+                              ? 'border-emerald-600 bg-emerald-50/80 text-emerald-900 ring-1 ring-emerald-500/30'
+                              : 'border-emerald-200 bg-emerald-50/30 text-emerald-900 hover:border-emerald-400'
+                          }`}
+                        >
+                          <span className="relative w-5 h-5 rounded-md border border-emerald-400 overflow-hidden bg-white flex items-center justify-center shrink-0">
+                            <img
+                              src={customBg.imageUrl}
+                              alt={customBg.label}
+                              className="w-full h-full object-cover"
+                            />
+                            {bgColor === 'custom' && (
+                              <span className="absolute inset-0 bg-emerald-900/35 flex items-center justify-center">
+                                <Check className="w-3 h-3 text-white stroke-[3]" />
+                              </span>
+                            )}
+                          </span>
+                          <span className="truncate w-full text-center">
+                            {customBg.label || 'Personalizado'}
+                          </span>
+                        </button>
+                      )}
                     </div>
+
+                    {isCustomBgActive && (
+                      <div className="px-2.5 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-[11px] font-medium text-emerald-900 flex items-center gap-1.5">
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                        <span>
+                          Fondo personalizado <strong>{customBg.label}</strong> activo: el análisis no exige fondo liso.
+                        </span>
+                      </div>
+                    )}
 
                     <div className="flex items-center gap-2">
                       <button
@@ -1354,15 +1441,32 @@ export default function CarnetPhotoCaptureModal({
                         </div>
 
                         {analysis.suggestBackgroundReplace && !bgReplaced && (
-                          <button
-                            type="button"
-                            disabled={replacingBg}
-                            onClick={() => handleReplaceBackground('#FFFFFF', bgThreshold, bgFeather)}
-                            className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-[11px] font-bold transition-colors cursor-pointer"
-                          >
-                            <Scissors className="w-3.5 h-3.5" />
-                            Aplicar fondo blanco automáticamente
-                          </button>
+                          <div className={`grid gap-1.5 ${hasCustomBg ? 'grid-cols-1 sm:grid-cols-2' : 'grid-cols-1'}`}>
+                            <button
+                              type="button"
+                              disabled={replacingBg}
+                              onClick={() => handleReplaceBackground('#FFFFFF', bgThreshold, bgFeather)}
+                              className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-[11px] font-bold transition-colors cursor-pointer"
+                            >
+                              <Scissors className="w-3.5 h-3.5 shrink-0" />
+                              <span className="truncate">Aplicar fondo blanco</span>
+                            </button>
+                            {hasCustomBg && customBg.imageUrl && (
+                              <button
+                                type="button"
+                                disabled={replacingBg}
+                                onClick={() => handleReplaceBackground('custom', bgThreshold, bgFeather)}
+                                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white border border-slate-800 text-[11px] font-bold transition-colors cursor-pointer"
+                              >
+                                <img
+                                  src={customBg.imageUrl}
+                                  alt=""
+                                  className="w-3.5 h-3.5 rounded-sm object-cover shrink-0 border border-white/40"
+                                />
+                                <span className="truncate">Aplicar {customBg.label}</span>
+                              </button>
+                            )}
+                          </div>
                         )}
                       </div>
                     ) : null}
@@ -1381,7 +1485,9 @@ export default function CarnetPhotoCaptureModal({
                     <p className="text-emerald-700 font-semibold tabular-nums">
                       Cumple el requisito mínimo ({analysis.score}% de {minRequiredScore}%{isAdminUser ? ' · Modo Admin' : ''}).{' '}
                       {bgReplaced
-                        ? `Fondo ${BG_COLOR_OPTIONS.find((o) => o.value === bgColor)?.label || bgColor} listo para aplicar.`
+                        ? bgColor === 'custom'
+                          ? `${customBg?.label || 'Fondo personalizado'} listo para aplicar.`
+                          : `Fondo ${BG_COLOR_OPTIONS.find((o) => o.value === bgColor)?.label || bgColor} listo para aplicar.`
                         : 'Lista para aplicar.'}
                     </p>
                   ) : (

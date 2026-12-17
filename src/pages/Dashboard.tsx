@@ -49,6 +49,7 @@ import {
   sanitizeAnuncioUrl,
 } from '../lib/anunciosAudience';
 import DashboardCustomWidgets from '../components/dashboard/DashboardCustomWidgets';
+import SmartStorageImage, { resolveStorageImageToDataUrl } from '../components/common/SmartStorageImage';
 
 function DashboardPersonAvatar({
   fotoUrl,
@@ -59,21 +60,7 @@ function DashboardPersonAvatar({
   initials: string;
   variant?: 'pink' | 'blue';
 }) {
-  const [failed, setFailed] = useState(false);
-
-  if (fotoUrl && !failed) {
-    return (
-      <img
-        src={fotoUrl}
-        alt={initials}
-        referrerPolicy="no-referrer"
-        onError={() => setFailed(true)}
-        className="h-10 w-10 rounded-full object-cover border border-gray-200 shadow-2xs bg-gray-50"
-      />
-    );
-  }
-
-  return (
+  const fallbackNode = (
     <div
       className={`h-10 w-10 rounded-full font-bold flex items-center justify-center text-xs shadow-2xs border ${
         variant === 'blue'
@@ -84,6 +71,19 @@ function DashboardPersonAvatar({
       {initials}
     </div>
   );
+
+  if (fotoUrl) {
+    return (
+      <SmartStorageImage
+        src={fotoUrl}
+        alt={initials}
+        className="h-10 w-10 rounded-full object-cover object-top border border-gray-200 shadow-2xs bg-gray-50"
+        fallback={fallbackNode}
+      />
+    );
+  }
+
+  return fallbackNode;
 }
 
 export default function Dashboard() {
@@ -119,7 +119,10 @@ export default function Dashboard() {
   const [tickerIndex, setTickerIndex] = useState(0);
   const [isTickerPaused, setIsTickerPaused] = useState(false);
   const [selectedAnuncioModal, setSelectedAnuncioModal] = useState<any | null>(null);
+  const [allSocorristas, setAllSocorristas] = useState<any[]>([]);
   const [recentMeritos, setRecentMeritos] = useState<any[]>([]);
+  const [totalMeritosCount, setTotalMeritosCount] = useState<number>(0);
+  const [exportNotice, setExportNotice] = useState<string | null>(null);
   const [bannerSlides, setBannerSlides] = useState<NoticiaBannerSlide[]>([]);
   const [bannerConfig, setBannerConfig] = useState<NoticiasBannerConfig>(DEFAULT_BANNER_CONFIG);
   const [countdowns, setCountdowns] = useState<NoticiaCountdown[]>([]);
@@ -216,6 +219,8 @@ export default function Dashboard() {
           // Ignorar si /api/socorristas no está disponible
         }
 
+        setAllSocorristas(socorristas);
+
         const now = new Date();
         const currentMonth = now.getMonth() + 1;
         const currentYear = now.getFullYear();
@@ -279,13 +284,15 @@ export default function Dashboard() {
           })
           .sort((a, b) => a.dia - b.dia);
 
-        // Aniversarios institucionales del mes actual (ÚNICAMENTE elementos activos)
+        // Aniversarios institucionales del mes actual (ÚNICAMENTE elementos activos con 1 año o más de servicio)
         const aniversarios = socorristas
           .filter(s => {
             if (!isSocorristaActivo(s)) return false;
             if (!s.fecha_ingreso) return false;
             const ing = new Date(s.fecha_ingreso + 'T00:00:00');
-            return (ing.getMonth() + 1) === currentMonth;
+            if (isNaN(ing.getTime())) return false;
+            const years = currentYear - ing.getFullYear();
+            return (ing.getMonth() + 1) === currentMonth && years >= 1;
           })
           .map(s => {
             const ing = new Date(s.fecha_ingreso + 'T00:00:00');
@@ -331,28 +338,95 @@ export default function Dashboard() {
           currentMonthName
         });
 
-        // Cargar méritos y condecoraciones institucionales
+        // Cargar méritos y condecoraciones institucionales (siempre priorizando el último mérito agregado)
         try {
           let listMeritos: any[] = [];
           const { data: merData, error: merErr } = await supabase
             .from('meritos')
             .select('*')
-            .order('fecha_merito', { ascending: false })
-            .limit(6);
+            .order('created_at', { ascending: false })
+            .order('id', { ascending: false });
 
           if (!merErr && merData && merData.length > 0) {
             listMeritos = merData;
-          } else {
+          }
+
+          // Cargar respaldo en configuracion para fallback o enriquecer campos nuevos pre-migración
+          let backupMeritos: any[] = [];
+          try {
             const { data: confRow } = await supabase
               .from('configuracion')
               .select('valor')
               .eq('clave', 'sistema_meritos')
               .maybeSingle();
             if (confRow?.valor) {
-              listMeritos = JSON.parse(confRow.valor).slice(0, 6);
+              const parsed = JSON.parse(confRow.valor);
+              if (Array.isArray(parsed)) backupMeritos = parsed;
             }
+          } catch {}
+
+          if (listMeritos.length === 0 && backupMeritos.length > 0) {
+            listMeritos = backupMeritos.sort((a: any, b: any) => {
+              const ta = new Date(a.created_at || a.fecha_merito || 0).getTime();
+              const tb = new Date(b.created_at || b.fecha_merito || 0).getTime();
+              return tb - ta;
+            });
+          } else if (listMeritos.length > 0 && backupMeritos.length > 0) {
+            const backupById = new Map<string, any>();
+            backupMeritos.forEach((bm: any) => {
+              if (bm?.id != null) backupById.set(String(bm.id), bm);
+            });
+            listMeritos = listMeritos.map((m: any) => {
+              const bm = m?.id != null ? backupById.get(String(m.id)) : null;
+              if (!bm) return m;
+              return {
+                ...m,
+                fecha_evento: m.fecha_evento || bm.fecha_evento || null,
+                pais: m.pais || bm.pais || null,
+                ciudad_pueblo: m.ciudad_pueblo || bm.ciudad_pueblo || null,
+                miembros_no_registrados:
+                  Array.isArray(m.miembros_no_registrados) && m.miembros_no_registrados.length > 0
+                    ? m.miembros_no_registrados
+                    : Array.isArray(bm.miembros_no_registrados)
+                    ? bm.miembros_no_registrados
+                    : [],
+              };
+            });
           }
-          setRecentMeritos(listMeritos);
+
+          // Enriquecer fotos de elementos asignados desde la lista en vivo de socorristas
+          const socById = new Map<number, any>();
+          const socByCarnet = new Map<string, any>();
+          socorristas.forEach((s: any) => {
+            if (s?.id != null) socById.set(Number(s.id), s);
+            if (s?.carnet) socByCarnet.set(String(s.carnet).trim().toUpperCase(), s);
+          });
+
+          const enrichedMeritos = listMeritos.map((m: any) => ({
+            ...m,
+            socorristas_asignados: Array.isArray(m.socorristas_asignados)
+              ? m.socorristas_asignados.map((sa: any) => {
+                  const saCarnet = sa?.socorrista_carnet || sa?.carnet || '';
+                  const live =
+                    (sa?.socorrista_id != null ? socById.get(Number(sa.socorrista_id)) : undefined) ||
+                    (saCarnet ? socByCarnet.get(String(saCarnet).trim().toUpperCase()) : undefined);
+                  return {
+                    ...sa,
+                    socorrista_nombre:
+                      sa?.socorrista_nombre ||
+                      sa?.nombre ||
+                      (live ? `${live.primer_nombre || ''} ${live.primer_apellido || ''}`.trim() : 'Elemento'),
+                    socorrista_carnet: saCarnet || live?.carnet || '',
+                    foto_url: live?.foto_url || sa?.foto_url || null,
+                    seccional_nombre: sa?.seccional_nombre || sa?.seccional || live?.seccionales?.nombre || '',
+                  };
+                })
+              : [],
+            miembros_no_registrados: Array.isArray(m.miembros_no_registrados) ? m.miembros_no_registrados : [],
+          }));
+
+          setTotalMeritosCount(enrichedMeritos.length);
+          setRecentMeritos(enrichedMeritos.slice(0, 6));
         } catch (mErr) {
           console.warn('Aviso cargando méritos en dashboard:', mErr);
         }
@@ -550,6 +624,7 @@ export default function Dashboard() {
     if (!node) return;
     
     if (key) setExportingImageKey(key);
+    setExportNotice(null);
 
     // 1. Detectar todos los contenedores con límite de altura y scroll dentro del cuadro
     const scrollContainers = node.querySelectorAll<HTMLElement>('.overflow-y-auto, [class*="max-h-"], .custom-scrollbar');
@@ -568,6 +643,15 @@ export default function Dashboard() {
     const origNodeMaxHeight = node.style.maxHeight;
     const origNodeOverflow = node.style.overflow;
 
+    // Guardar y pre-convertir todas las imágenes a data: URLs para evitar pérdida por CORS en html-to-image
+    const imgElements = Array.from(node.querySelectorAll<HTMLImageElement>('img'));
+    const originalImgStates = imgElements.map((img) => ({
+      img,
+      src: img.getAttribute('src') || '',
+      srcset: img.getAttribute('srcset'),
+      crossOrigin: img.getAttribute('crossorigin'),
+    }));
+
     try {
       // 2. Extender temporalmente al 100% de la altura para incluir a todas las personas del listado
       scrollContainers.forEach(el => {
@@ -582,14 +666,41 @@ export default function Dashboard() {
       node.style.setProperty('max-height', 'none', 'important');
       node.style.setProperty('overflow', 'visible', 'important');
 
-      // 3. Pequeña espera para reflow del DOM y renderizado de imágenes
-      await new Promise(resolve => setTimeout(resolve, 150));
+      // 3. Incrustar cada fotografía como data: URL inline (evita bloques en blanco en Supabase Storage / externos)
+      await Promise.all(
+        imgElements.map(async (img) => {
+          const rawCandidate =
+            img.getAttribute('data-storage-src') ||
+            img.currentSrc ||
+            img.getAttribute('src') ||
+            '';
+          if (!rawCandidate || rawCandidate.startsWith('data:image/')) return;
+          const inlineDataUrl = await resolveStorageImageToDataUrl(rawCandidate);
+          if (inlineDataUrl) {
+            img.removeAttribute('srcset');
+            img.removeAttribute('crossorigin');
+            img.src = inlineDataUrl;
+            try {
+              if (typeof img.decode === 'function') {
+                await Promise.race([
+                  img.decode(),
+                  new Promise((r) => setTimeout(r, 400)),
+                ]);
+              }
+            } catch {}
+          }
+        })
+      );
 
-      // 4. Capturar en alta resolución (pixelRatio: 2) excluyendo botones de descarga
+      // 4. Pequeña espera para reflow del DOM y pintado de las imágenes inline
+      await new Promise(resolve => setTimeout(resolve, 160));
+
+      // 5. Capturar en alta resolución (pixelRatio: 2) excluyendo botones de descarga
       const dataUrl = await toJpeg(node, { 
         quality: 0.95, 
         backgroundColor: '#ffffff',
         pixelRatio: 2,
+        cacheBust: false,
         filter: (domNode: HTMLElement) => {
           if (domNode.classList && domNode.classList.contains('no-export-btn')) {
             return false;
@@ -598,7 +709,7 @@ export default function Dashboard() {
         }
       });
 
-      // 5. Descargar la imagen completa
+      // 6. Descargar la imagen completa
       const link = document.createElement('a');
       link.download = `${fileName}.jpg`;
       link.href = dataUrl;
@@ -607,17 +718,23 @@ export default function Dashboard() {
       console.error('Error al generar la imagen completa:', err);
       // Intento de respaldo sin filtro
       try {
-        const fallbackUrl = await toJpeg(node, { quality: 0.92, backgroundColor: '#ffffff' });
+        const fallbackUrl = await toJpeg(node, { quality: 0.92, backgroundColor: '#ffffff', cacheBust: false });
         const link = document.createElement('a');
         link.download = `${fileName}.jpg`;
         link.href = fallbackUrl;
         link.click();
       } catch (fallbackErr) {
         console.error('Error en captura de respaldo:', fallbackErr);
-        alert('No se pudo generar la imagen completa del listado. Por favor intenta nuevamente.');
+        setExportNotice('No se pudo generar la imagen completa del listado. Por favor intenta nuevamente.');
       }
     } finally {
-      // 6. Restaurar inmediatamente el scroll original del cuadro
+      // 7. Restaurar inmediatamente los src originales de imágenes y el scroll del cuadro
+      originalImgStates.forEach(({ img, src, srcset, crossOrigin }) => {
+        if (src) img.setAttribute('src', src);
+        if (srcset !== null) img.setAttribute('srcset', srcset);
+        if (crossOrigin !== null) img.setAttribute('crossorigin', crossOrigin);
+      });
+
       originalStyles.forEach(({ el, maxHeight, overflow, overflowY, height, paddingRight }) => {
         el.style.maxHeight = maxHeight;
         el.style.overflow = overflow;
@@ -1263,7 +1380,7 @@ export default function Dashboard() {
       return (
         <div key={sec.id}>
           {sec.title && <h2 className="text-base font-bold text-slate-900 mb-3">{sec.title}</h2>}
-          <JuntaDirectivaSection />
+          <JuntaDirectivaSection preloadedSocorristas={allSocorristas} />
         </div>
       );
     }
@@ -1617,7 +1734,7 @@ export default function Dashboard() {
                   ))
                 ) : (
                   <div className="py-10 text-center text-xs text-gray-400 font-medium">
-                    No hay elementos activos con aniversario en este mes.
+                    No hay elementos activos con aniversario (1 año o más de servicio) en este mes.
                   </div>
                 )}
               </div>
@@ -1628,6 +1745,18 @@ export default function Dashboard() {
     }
 
     if (sec.type === 'meritos') {
+      const latestMerito = recentMeritos[0] || null;
+      const socorristasMerito = Array.isArray(latestMerito?.socorristas_asignados)
+        ? latestMerito.socorristas_asignados
+        : [];
+      const noRegistradosMerito = Array.isArray(latestMerito?.miembros_no_registrados)
+        ? latestMerito.miembros_no_registrados
+        : [];
+      const enlacesMerito = Array.isArray(latestMerito?.enlaces) ? latestMerito.enlaces : [];
+      const totalParticipantes = socorristasMerito.length + noRegistradosMerito.length;
+      const ubicacionParts = [latestMerito?.ciudad_pueblo, latestMerito?.pais].filter(Boolean);
+      const fechaMostrar = latestMerito?.fecha_evento || latestMerito?.fecha_merito || null;
+
       return (
         <div key={sec.id} className="bg-white/95 backdrop-blur-md shadow-xs border border-gray-200/80 rounded-3xl p-6 sm:p-7">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-4 border-b border-gray-100 gap-3">
@@ -1636,12 +1765,12 @@ export default function Dashboard() {
                 <Award className="w-5 h-5 text-amber-600" />
               </div>
               <div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <h3 className="text-base font-bold text-gray-900 tracking-tight">
                     {sec.title || 'Méritos y Condecoraciones Institucionales'}
                   </h3>
                   <span className="px-2 py-0.5 rounded-full text-3xs font-extrabold uppercase bg-amber-50 text-amber-800 border border-amber-200">
-                    {sec.eyebrow || 'Honor y Distinción'}
+                    Último mérito agregado
                   </span>
                 </div>
                 <p className="text-xs text-gray-500 font-medium">
@@ -1652,89 +1781,190 @@ export default function Dashboard() {
 
             <Link
               to={sec.ctaUrl || '/meritos'}
-              className="inline-flex items-center px-4 py-2 rounded-xl bg-slate-900 hover:bg-black text-white text-xs font-semibold shadow-xs transition-colors self-start sm:self-auto cursor-pointer"
+              className="inline-flex items-center px-4 py-2 rounded-xl bg-slate-900 hover:bg-black text-white text-xs font-semibold shadow-xs transition-colors self-start sm:self-auto cursor-pointer shrink-0"
             >
-              <span>{sec.ctaLabel || 'Ver todos los méritos'}</span>
+              <span>
+                {sec.ctaLabel || 'Ver más'}
+                {totalMeritosCount > 1 ? ` (${totalMeritosCount})` : ''}
+              </span>
               <ChevronRight className="w-4 h-4 ml-1" />
             </Link>
           </div>
 
-          {recentMeritos.length === 0 ? (
+          {!latestMerito ? (
             <div className="py-10 text-center text-xs text-gray-400 font-medium space-y-2">
               <Award className="w-8 h-8 mx-auto text-gray-300 stroke-[1.5]" />
               <p>Aún no se han registrado reconocimientos o condecoraciones en el sistema.</p>
               <Link to="/meritos" className="inline-block text-xs font-bold text-emerald-700 hover:text-emerald-800">
-                + Registrar el primer mérito
+                Ir a la página de Méritos →
               </Link>
             </div>
           ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 pt-5">
-              {recentMeritos.map((merito: any, idx: number) => {
-                const socorristas = Array.isArray(merito.socorristas_asignados) ? merito.socorristas_asignados : [];
-                const enlaces = Array.isArray(merito.enlaces) ? merito.enlaces : [];
-                return (
-                  <div
-                    key={merito.id || idx}
-                    className="bg-slate-50/70 hover:bg-white rounded-2xl border border-slate-200/80 hover:border-amber-300 p-4 shadow-2xs hover:shadow-md transition-all flex flex-col justify-between group"
-                  >
-                    <div className="space-y-2.5">
-                      <div className="flex items-start justify-between gap-2">
-                        <span className="text-3xs font-extrabold uppercase tracking-wider text-amber-800 bg-amber-50 px-2 py-0.5 rounded border border-amber-200">
-                          {merito.categoria || 'Mérito'}
+            <div className="pt-5">
+              <div className="rounded-2xl border border-amber-200/80 bg-gradient-to-br from-amber-50/40 via-white to-emerald-50/30 p-5 sm:p-6 shadow-2xs space-y-5">
+                {/* Meta superior */}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-[11px] font-extrabold uppercase tracking-wider text-amber-900 bg-amber-100/90 px-2.5 py-1 rounded-lg border border-amber-200">
+                      {latestMerito.categoria || 'Mérito'}
+                    </span>
+                    {fechaMostrar && (
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-xs font-semibold text-slate-700">
+                        <Calendar className="w-3.5 h-3.5 text-amber-600" />
+                        <span>
+                          {latestMerito.fecha_evento ? 'Fecha del acontecimiento: ' : 'Fecha: '}
+                          {fechaMostrar}
                         </span>
-                        <span className="text-3xs text-gray-400 font-medium flex items-center shrink-0">
-                          <Calendar className="w-3 h-3 mr-1 text-gray-400" />
-                          {merito.fecha_merito || 'Reciente'}
-                        </span>
-                      </div>
-
-                      <div>
-                        <h4 className="text-sm font-bold text-gray-900 leading-snug group-hover:text-amber-900 transition-colors">
-                          {merito.titulo}
-                        </h4>
-                        <p className="text-3xs text-gray-500 font-medium mt-0.5">
-                          Otorgado por: <strong className="text-gray-700">{merito.institucion_otorgante || 'Cruz Verde Salvadoreña'}</strong>
-                        </p>
-                      </div>
-
-                      {merito.descripcion && (
-                        <p className="text-xs text-gray-600 line-clamp-2 leading-relaxed">
-                          {merito.descripcion}
-                        </p>
-                      )}
-
-                      {enlaces.length > 0 && (
-                        <div className="pt-1 flex flex-wrap gap-1.5">
-                          {enlaces.map((enl: any, eIdx: number) => (
-                            <a
-                              key={eIdx}
-                              href={enl.url}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="inline-flex items-center px-2 py-0.5 bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 rounded text-4xs font-bold transition-colors"
-                            >
-                              <ExternalLink className="w-2.5 h-2.5 mr-1 text-blue-600" />
-                              <span className="truncate max-w-[150px]">{enl.titulo}</span>
-                            </a>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-
-                    <div className="pt-3 mt-3 border-t border-slate-200/60 flex items-center justify-between">
-                      <div className="flex items-center space-x-1">
-                        <Medal className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-                        <span className="text-3xs font-bold text-gray-700">
-                          {socorristas.length} {socorristas.length === 1 ? 'socorrista condecorado' : 'socorristas condecorados'}
-                        </span>
-                      </div>
-                      <Link to="/meritos" className="text-3xs font-bold text-emerald-700 hover:text-emerald-800">
-                        Detalles →
-                      </Link>
-                    </div>
+                      </span>
+                    )}
+                    {ubicacionParts.length > 0 && (
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-xs font-semibold text-emerald-800">
+                        <MapPin className="w-3.5 h-3.5 text-emerald-600" />
+                        <span>{ubicacionParts.join(', ')}</span>
+                      </span>
+                    )}
                   </div>
-                );
-              })}
+
+                  <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-600">
+                    <Medal className="w-4 h-4 text-amber-500" />
+                    {totalParticipantes}{' '}
+                    {totalParticipantes === 1 ? 'miembro participante' : 'miembros participantes'}
+                  </span>
+                </div>
+
+                {/* Título y Descripción */}
+                <div className="space-y-2">
+                  <h4 className="text-lg sm:text-xl font-extrabold text-slate-900 leading-snug">
+                    {latestMerito.titulo}
+                  </h4>
+                  <p className="text-xs text-slate-500 font-medium">
+                    Otorgado por:{' '}
+                    <strong className="text-slate-800">
+                      {latestMerito.institucion_otorgante || 'Cruz Verde Salvadoreña'}
+                    </strong>
+                  </p>
+                  {latestMerito.descripcion && (
+                    <p className="text-xs sm:text-sm text-slate-700 leading-relaxed whitespace-pre-line">
+                      {latestMerito.descripcion}
+                    </p>
+                  )}
+                </div>
+
+                {/* Fotos y listado de elementos participantes */}
+                {(socorristasMerito.length > 0 || noRegistradosMerito.length > 0) && (
+                  <div className="space-y-2.5 pt-2 border-t border-slate-200/70">
+                    <p className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
+                      <Users className="w-3.5 h-3.5 text-emerald-600" />
+                      Elementos de Cruz Verde participantes
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                      {socorristasMerito.slice(0, 12).map((s: any, sIdx: number) => {
+                        const displayName = s.socorrista_nombre || s.nombre || 'Elemento';
+                        const displayCarnet = s.socorrista_carnet || s.carnet || '';
+                        const displaySeccional = s.seccional_nombre || s.seccional || 'Cruz Verde';
+                        const initials = String(displayName)
+                          .split(' ')
+                          .filter(Boolean)
+                          .slice(0, 2)
+                          .map((p: string) => p[0])
+                          .join('')
+                          .toUpperCase();
+                        return (
+                          <div
+                            key={`${s.socorrista_id || sIdx}`}
+                            className="flex items-center gap-3 p-2.5 rounded-xl bg-white border border-slate-200/80 shadow-2xs"
+                          >
+                            <div className="w-11 h-11 rounded-full overflow-hidden border-2 border-emerald-500/30 bg-emerald-50 text-emerald-800 flex items-center justify-center shrink-0">
+                              {s.foto_url ? (
+                                <SmartStorageImage
+                                  src={s.foto_url}
+                                  alt={displayName}
+                                  className="w-full h-full object-cover object-top"
+                                  fallback={<span className="text-xs font-extrabold">{initials || 'CV'}</span>}
+                                />
+                              ) : (
+                                <span className="text-xs font-extrabold">{initials || 'CV'}</span>
+                              )}
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <p className="text-xs font-bold text-slate-900 truncate" title={displayName}>
+                                {displayName}
+                              </p>
+                              <p className="text-[11px] text-slate-500 truncate">
+                                {displayCarnet ? <span className="font-mono font-semibold text-slate-600 mr-1.5">{displayCarnet}</span> : null}
+                                {displaySeccional}
+                              </p>
+                            </div>
+                          </div>
+                        );
+                      })}
+
+                      {noRegistradosMerito.slice(0, 8).map((nr: any, nrIdx: number) => {
+                        const nombre = typeof nr === 'string' ? nr : nr?.nombre || '';
+                        const nota = typeof nr === 'object' ? nr?.nota || nr?.seccional : '';
+                        if (!nombre) return null;
+                        const initials = nombre
+                          .split(' ')
+                          .filter(Boolean)
+                          .slice(0, 2)
+                          .map((p: string) => p[0])
+                          .join('')
+                          .toUpperCase();
+                        return (
+                          <div
+                            key={`nr-${nrIdx}`}
+                            className="flex items-center gap-3 p-2.5 rounded-xl bg-emerald-50/40 border border-emerald-200/70"
+                          >
+                            <div className="w-11 h-11 rounded-full border-2 border-emerald-300 bg-white text-emerald-700 flex items-center justify-center shrink-0 text-xs font-extrabold">
+                              {initials || 'CV'}
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <p className="text-xs font-bold text-slate-900 truncate" title={nombre}>
+                                {nombre}
+                              </p>
+                              <p className="text-[11px] text-emerald-700 font-semibold truncate">
+                                {nota ? `${nota} · Miembro institucional` : 'Miembro de Cruz Verde Salvadoreña'}
+                              </p>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {socorristasMerito.length > 12 && (
+                      <p className="text-[11px] font-semibold text-slate-500">
+                        + {socorristasMerito.length - 12} elemento(s) adicional(es) en este mérito.
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {/* Enlaces + botón Ver más */}
+                <div className="pt-3 border-t border-slate-200/70 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap gap-1.5">
+                    {enlacesMerito.map((enl: any, eIdx: number) => (
+                      <a
+                        key={eIdx}
+                        href={enl.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center px-2.5 py-1 bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 rounded-lg text-[11px] font-bold transition-colors"
+                      >
+                        <ExternalLink className="w-3 h-3 mr-1 text-blue-600" />
+                        <span className="truncate max-w-[180px]">{enl.titulo}</span>
+                      </a>
+                    ))}
+                  </div>
+
+                  <Link
+                    to="/meritos"
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold shadow-xs transition-colors"
+                  >
+                    <span>Ver más y explorar todos los méritos</span>
+                    <ChevronRight className="w-4 h-4" />
+                  </Link>
+                </div>
+              </div>
             </div>
           )}
         </div>
@@ -1748,6 +1978,21 @@ export default function Dashboard() {
 
   return (
     <div className="space-y-6 sm:space-y-8 animate-in fade-in duration-200">
+      {exportNotice && (
+        <div className="flex items-center justify-between gap-3 px-4 py-3 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-semibold shadow-2xs">
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+            <span>{exportNotice}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setExportNotice(null)}
+            className="p-1 rounded-lg hover:bg-amber-100 text-amber-700"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
       {visibleSections.map((sec) => renderConfiguredSection(sec))}
 
       {/* ========================================================================= */}

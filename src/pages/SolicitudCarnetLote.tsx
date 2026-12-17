@@ -41,6 +41,10 @@ import {
 import { getElSalvadorDateTime, getElSalvadorIsoTimestamp } from '../utils/dateUtils';
 import { fetchSeccionalesSafe } from '../utils/seccionales';
 import { getCachedCargosCatalog, loadCargosCatalog } from '../utils/cargosCatalog';
+import {
+  getCachedSolicitudCarnetAccesoConfig,
+  loadSolicitudCarnetAccesoConfig,
+} from '../utils/solicitudCarnetAcceso';
 
 interface StagedPhoto {
   file: File;
@@ -542,6 +546,55 @@ export default function SolicitudCarnetLote() {
       setSubmitProgress(null);
     }
   };
+
+  const [accesoRestrictedMsg, setAccesoRestrictedMsg] = useState<string>(
+    () => getCachedSolicitudCarnetAccesoConfig().restrictedMessage
+  );
+
+  useEffect(() => {
+    loadSolicitudCarnetAccesoConfig(true)
+      .then((cfg) => setAccesoRestrictedMsg(cfg.restrictedMessage))
+      .catch(() => {});
+  }, []);
+
+  const canRequestBatchCarnet =
+    role === 'admin' || role === 'superadmin' || Boolean(permissions?.solicitar_carnet_lote);
+
+  if (!authLoading && !canRequestBatchCarnet) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
+        <div className="max-w-md w-full bg-white rounded-3xl border border-amber-200 shadow-sm p-6 sm:p-8 text-center space-y-4">
+          <div className="w-14 h-14 mx-auto rounded-2xl bg-amber-50 border border-amber-200 text-amber-600 flex items-center justify-center">
+            <AlertTriangle className="w-7 h-7" />
+          </div>
+          <div className="space-y-2">
+            <h1 className="text-lg font-extrabold text-slate-900">Acceso restringido a Solicitudes en Lote</h1>
+            <p className="text-xs sm:text-sm text-slate-700 leading-relaxed whitespace-pre-line bg-amber-50/70 border border-amber-200/80 rounded-xl p-3.5">
+              {accesoRestrictedMsg}
+            </p>
+            <p className="text-[11px] text-slate-500">
+              Para habilitar solicitudes en lote, solicita a un administrador activar «Hacer Solicitudes de Carnet en Lote» en el módulo de Accesos.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-2.5 pt-2">
+            <Link
+              to="/solicitud-carnet"
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold transition-colors"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              Ir a Solicitud Individual
+            </Link>
+            <Link
+              to="/"
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold transition-colors"
+            >
+              Volver al Dashboard
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col justify-between">

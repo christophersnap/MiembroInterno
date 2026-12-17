@@ -5,7 +5,7 @@ import {
   CheckCircle2, Clock, XCircle, AlertCircle, RefreshCw, ChevronLeft, 
   Building2, User, FileText, Send, Calendar, Check, ExternalLink,
   DollarSign, Truck, AlertTriangle, ShieldCheck, Info, ArrowUpRight,
-  Sliders, Edit3, X, IdCard, CheckCheck, UserCheck
+  Sliders, Edit3, X, IdCard, CheckCheck, UserCheck, Lock, RotateCcw
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { logActivity } from '../lib/logger';
@@ -41,6 +41,14 @@ import {
 import SolicitudHistorialProcesos from '../components/solicitudes/SolicitudHistorialProcesos';
 import CambiosPerfilTab from '../components/accesos/CambiosPerfilTab';
 import { SolicitudCambioPerfil } from '../utils/socorristaPerfilCambios';
+import {
+  isSolicitudCanceladaEstado,
+  isSolicitudFinalizadaEstado,
+  isSolicitudFinalizadaOCancelada,
+} from '../utils/solicitudReactivacion';
+import SolicitudReactivacionModal, {
+  SolicitudReactivacionTarget,
+} from '../components/solicitudes/SolicitudReactivacionModal';
 
 export type TipoSolicitudFilter = 'todas' | 'combustible' | 'compra';
 
@@ -72,6 +80,10 @@ export interface SolicitudUnifiedItem {
   finalizado_por?: string;
   historial_estados?: SolicitudEstadoHistorialEntry[];
   motivo_rechazo?: string;
+  reactivacion_solicitada?: boolean;
+  reactivacion_motivo?: string | null;
+  reactivacion_solicitada_por?: string | null;
+  reactivacion_solicitada_at?: string | null;
   rawCombustible?: SolicitudCombustible;
   rawCompra?: SolicitudCompra;
 }
@@ -190,7 +202,7 @@ export default function Solicitudes() {
     return 'todas';
   });
   const [searchTerm, setSearchTerm] = useState('');
-  const [filterEstado, setFilterEstado] = useState('Todos');
+  const [filterEstado, setFilterEstado] = useState('Activas');
   const [filterSeccional, setFilterSeccional] = useState('Todas');
 
   useEffect(() => {
@@ -214,6 +226,7 @@ export default function Solicitudes() {
   // Permisos y estados para cambio de estado unificado (Editar vs Solo Ver por módulo)
   const canEditCompra = isAdmin || Boolean(permissions?.edit_solicitudes_compra || permissions?.aprobar_solicitudes_compra || permissions?.autorizar_solicitudes);
   const canEditCombustible = isAdmin || Boolean(permissions?.edit_solicitudes_combustible || permissions?.aprobar_solicitudes_combustible || permissions?.autorizar_solicitudes);
+  const canReactivate = isAdmin || Boolean(permissions?.reactivar_solicitudes);
   const canManageItem = (item: SolicitudUnifiedItem) => item.tipo === 'compra' ? canEditCompra : canEditCombustible;
   const canViewProcessHistory = (item: SolicitudUnifiedItem) =>
     isAdmin || canManageItem(item) || Boolean(permissions?.ver_historial_procesos_solicitudes);
@@ -222,6 +235,29 @@ export default function Solicitudes() {
   const [newStatus, setNewStatus] = useState<string>('Aprobada');
   const [motivoRechazo, setMotivoRechazo] = useState('');
   const [updatingStatus, setUpdatingStatus] = useState(false);
+  const [reactivacionModal, setReactivacionModal] = useState<{
+    mode: 'request' | 'reactivate';
+    target: SolicitudReactivacionTarget;
+  } | null>(null);
+  const [reactivacionNotice, setReactivacionNotice] = useState<string | null>(null);
+
+  const openReactivacionForItem = (item: SolicitudUnifiedItem, mode: 'request' | 'reactivate') => {
+    markAsRead(item.tipo, item.originalId);
+    setReactivacionModal({
+      mode,
+      target: {
+        tipo: item.tipo,
+        id: item.originalId,
+        folio: item.folio,
+        estadoActual: item.estado,
+        reactivacionSolicitada: item.reactivacion_solicitada,
+        reactivacionMotivo: item.reactivacion_motivo,
+        reactivacionSolicitadaPor: item.reactivacion_solicitada_por,
+        reactivacionSolicitadaAt: item.reactivacion_solicitada_at,
+        historialEstados: item.historial_estados,
+      },
+    });
+  };
 
   // Modal para reenviar notificación oficial con PDF
   const [resendEmailItem, setResendEmailItem] = useState<SolicitudUnifiedItem | null>(null);
@@ -232,6 +268,10 @@ export default function Solicitudes() {
 
   const handleOpenStatusModal = (item: SolicitudUnifiedItem) => {
     markAsRead(item.tipo, item.originalId);
+    if (isSolicitudFinalizadaOCancelada(item.estado)) {
+      openReactivacionForItem(item, canReactivate ? 'reactivate' : 'request');
+      return;
+    }
     setStatusModalItem(item);
     setNewStatus(item.estado || 'Pendiente');
     setMotivoRechazo(item.motivo_rechazo || '');
@@ -239,6 +279,10 @@ export default function Solicitudes() {
 
   const handleQuickStatus = async (item: SolicitudUnifiedItem, targetStatus: string) => {
     markAsRead(item.tipo, item.originalId);
+    if (isSolicitudFinalizadaOCancelada(item.estado)) {
+      openReactivacionForItem(item, canReactivate ? 'reactivate' : 'request');
+      return;
+    }
     if (targetStatus === 'Rechazada') {
       handleOpenStatusModal(item);
       setNewStatus('Rechazada');
@@ -862,6 +906,10 @@ export default function Solicitudes() {
           finalizado_por: c.finalizado_por || undefined,
           historial_estados: normalizeSolicitudHistorial(c.historial_estados),
           motivo_rechazo: c.motivo_rechazo || undefined,
+          reactivacion_solicitada: Boolean((c as any).reactivacion_solicitada),
+          reactivacion_motivo: (c as any).reactivacion_motivo || null,
+          reactivacion_solicitada_por: (c as any).reactivacion_solicitada_por || null,
+          reactivacion_solicitada_at: (c as any).reactivacion_solicitada_at || null,
           rawCombustible: c
         });
       });
@@ -905,6 +953,10 @@ export default function Solicitudes() {
           finalizado_por: p.finalizado_por,
           historial_estados: normalizeSolicitudHistorial(p.historial_estados),
           motivo_rechazo: p.motivo_rechazo,
+          reactivacion_solicitada: Boolean((p as any).reactivacion_solicitada),
+          reactivacion_motivo: (p as any).reactivacion_motivo || null,
+          reactivacion_solicitada_por: (p as any).reactivacion_solicitada_por || null,
+          reactivacion_solicitada_at: (p as any).reactivacion_solicitada_at || null,
           rawCompra: p
         });
       });
@@ -977,11 +1029,29 @@ export default function Solicitudes() {
         }
       }
 
-      // 3. Estado
-      if (filterEstado !== 'Todos') {
-        if (item.estado !== filterEstado) {
+      // 3. Estado (por defecto solo activas/pendientes; finalizadas y canceladas solo al elegir su filtro)
+      if (filterEstado === 'Activas') {
+        if (isSolicitudFinalizadaOCancelada(item.estado)) {
           return false;
         }
+      } else if (filterEstado === 'Finalizada') {
+        if (!isSolicitudFinalizadaEstado(item.estado)) {
+          return false;
+        }
+      } else if (filterEstado === 'Cancelada') {
+        if (!isSolicitudCanceladaEstado(item.estado)) {
+          return false;
+        }
+      } else if (filterEstado === 'Reactivacion') {
+        if (!isSolicitudFinalizadaOCancelada(item.estado) || !item.reactivacion_solicitada) {
+          return false;
+        }
+      } else if (filterEstado === 'En Proceso') {
+        if (item.estado !== 'En Proceso' && item.estado !== 'En Proceso de Compra') {
+          return false;
+        }
+      } else if (item.estado !== filterEstado) {
+        return false;
       }
 
       // 4. Búsqueda por texto
@@ -1410,12 +1480,16 @@ export default function Solicitudes() {
               onChange={(e) => setFilterEstado(e.target.value)}
               className="w-full py-2 px-2.5 border border-gray-300 rounded-lg text-xs focus:ring-2 focus:ring-primary focus:border-primary outline-none bg-white font-medium"
             >
-              <option value="Todos">Estado: Todos</option>
+              <option value="Activas">Estado: Activas / Pendientes</option>
               <option value="Pendiente">Pendiente</option>
               <option value="En Proceso">En Proceso</option>
               <option value="Aprobada">Aprobada</option>
-              <option value="Finalizada">Finalizada</option>
               <option value="Rechazada">Rechazada</option>
+              <option value="Finalizada">Finalizada</option>
+              <option value="Cancelada">Cancelada</option>
+              {solicitudes.some((s) => isSolicitudFinalizadaOCancelada(s.estado) && s.reactivacion_solicitada) && (
+                <option value="Reactivacion">Con solicitud de reactivación</option>
+              )}
             </select>
           </div>
 
@@ -1457,7 +1531,7 @@ export default function Solicitudes() {
         </div>
 
         {/* Badges de filtros activos */}
-        {(searchTerm || filterEstado !== 'Todos' || filterSeccional !== 'Todas' || tipoFiltro !== 'todas') && (
+        {(searchTerm || filterEstado !== 'Activas' || filterSeccional !== 'Todas' || tipoFiltro !== 'todas') && (
           <div className="flex items-center justify-between pt-1 border-t border-gray-100 text-2xs text-gray-500">
             <span className="font-medium">
               Mostrando {filteredSolicitudes.length} de {solicitudes.length} solicitudes encontradas
@@ -1465,7 +1539,7 @@ export default function Solicitudes() {
             <button
               onClick={() => {
                 setSearchTerm('');
-                setFilterEstado('Todos');
+                setFilterEstado('Activas');
                 if (!isRestrictedSeccional) setFilterSeccional('Todas');
                 setTipoFiltro('todas');
               }}
@@ -1476,6 +1550,22 @@ export default function Solicitudes() {
           </div>
         )}
       </div>
+
+      {reactivacionNotice && (
+        <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-4 py-3 text-xs font-semibold text-emerald-800 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+            <span>{reactivacionNotice}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setReactivacionNotice(null)}
+            className="text-emerald-700 hover:text-emerald-900"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {/* Tabla de Solicitudes */}
       <div className="bg-white rounded-xl border border-gray-200 shadow-2xs overflow-hidden">
@@ -1488,17 +1578,14 @@ export default function Solicitudes() {
           <div className="py-16 text-center text-gray-500 space-y-3">
             <AlertCircle className="w-12 h-12 text-gray-300 mx-auto" />
             <p className="text-sm font-bold text-gray-700">
-              {!isAdmin 
-                ? 'No has realizado ninguna solicitud todavía'
-                : 'No se encontraron solicitudes registradas'
-              }
+              {filterEstado === 'Activas'
+                ? 'No hay solicitudes activas o pendientes en este momento'
+                : 'No se encontraron solicitudes con este filtro'}
             </p>
             <p className="text-xs text-gray-400 max-w-md mx-auto">
-              {searchTerm || filterEstado !== 'Todos' || (isAdmin && filterSeccional !== 'Todas')
-                ? 'Pruebe a cambiar los términos de búsqueda o los filtros aplicados.'
-                : !isAdmin
-                ? 'Las solicitudes de combustible o mantenimiento que tú envíes se listarán automáticamente en esta tabla con su estado y copia PDF.'
-                : 'Puede registrar una nueva solicitud utilizando los botones superiores.'}
+              {filterEstado === 'Activas'
+                ? 'Las solicitudes finalizadas o canceladas se ocultan por defecto. Selecciona «Finalizada» o «Cancelada» en el filtro de estado para consultarlas.'
+                : 'Prueba cambiando los términos de búsqueda o el filtro de estado.'}
             </p>
             {!isAdmin && (canCreateCombustible || canCreateCompra) && (
               <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
@@ -1542,7 +1629,9 @@ export default function Solicitudes() {
                 {filteredSolicitudes.map((item) => {
                   const isCombustible = item.tipo === 'combustible';
                   const rowUnread = isItemUnread(item);
-                  const rowFinalizada = isSolicitudFinalizada(item.estado);
+                  const rowFinalizada = isSolicitudFinalizadaEstado(item.estado);
+                  const rowCancelada = isSolicitudCanceladaEstado(item.estado);
+                  const rowClosed = isSolicitudFinalizadaOCancelada(item.estado);
                   const rowRechazada = item.estado === 'Rechazada';
 
                   return (
@@ -1556,6 +1645,8 @@ export default function Solicitudes() {
                           ? 'bg-sky-50/85 hover:bg-sky-100/75 border-l-4 border-l-rose-500 cursor-pointer'
                           : rowFinalizada
                           ? 'bg-emerald-50/75 hover:bg-emerald-100/65 border-l-4 border-l-emerald-500'
+                          : rowCancelada
+                          ? 'bg-slate-100/75 hover:bg-slate-100 border-l-4 border-l-slate-400'
                           : rowRechazada
                           ? 'bg-rose-50/35 hover:bg-rose-50/65 border-l-4 border-l-rose-300'
                           : 'bg-white hover:bg-slate-50/80 border-l-4 border-l-transparent'
@@ -1649,11 +1740,13 @@ export default function Solicitudes() {
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
-                              if (canManageItem(item)) handleOpenStatusModal(item);
+                              if (!rowClosed && canManageItem(item)) handleOpenStatusModal(item);
                             }}
-                            disabled={!canManageItem(item)}
+                            disabled={rowClosed || !canManageItem(item)}
                             className={`inline-flex items-center px-2.5 py-1 rounded-xl text-2xs font-semibold transition w-fit ${
-                              canManageItem(item) ? 'cursor-pointer hover:ring-2 hover:ring-offset-1 hover:ring-slate-300' : 'cursor-default'
+                              !rowClosed && canManageItem(item)
+                                ? 'cursor-pointer hover:ring-2 hover:ring-offset-1 hover:ring-slate-300'
+                                : 'cursor-default'
                             } ${
                               item.estado === 'Aprobada'
                                 ? 'bg-blue-50 text-blue-800 border border-blue-200/80'
@@ -1661,24 +1754,43 @@ export default function Solicitudes() {
                                 ? 'bg-amber-50 text-amber-800 border border-amber-200/80'
                                 : rowFinalizada
                                 ? 'bg-emerald-600 text-white shadow-2xs'
+                                : rowCancelada
+                                ? 'bg-slate-600 text-white shadow-2xs'
                                 : rowRechazada
                                 ? 'bg-rose-50 text-rose-800 border border-rose-200/80'
                                 : 'bg-slate-100 text-slate-700 border border-slate-200/80'
                             }`}
-                            title={canManageItem(item) ? 'Gestionar estado' : item.estado}
+                            title={
+                              rowClosed
+                                ? 'Solicitud cerrada (finalizada o cancelada)'
+                                : canManageItem(item)
+                                ? 'Gestionar estado'
+                                : item.estado
+                            }
                           >
                             {item.estado === 'Aprobada' && <CheckCircle2 className="w-3 h-3 mr-1 text-blue-600" />}
                             {item.estado === 'Pendiente' && <Clock className="w-3 h-3 mr-1 text-amber-600" />}
                             {rowFinalizada && <CheckCheck className="w-3 h-3 mr-1 text-white" />}
+                            {rowCancelada && <Lock className="w-3 h-3 mr-1 text-white" />}
                             {rowRechazada && <XCircle className="w-3 h-3 mr-1 text-rose-600" />}
                             <span>{item.estado}</span>
-                            {canManageItem(item) && <Edit3 className="w-2.5 h-2.5 ml-1.5 opacity-60" />}
+                            {!rowClosed && canManageItem(item) && <Edit3 className="w-2.5 h-2.5 ml-1.5 opacity-60" />}
                           </button>
 
-                          {/* Acciones directas minimalistas */}
-                          {canManageItem(item) && (
+                          {rowClosed && item.reactivacion_solicitada && (
+                            <span
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300 w-fit"
+                              title={item.reactivacion_motivo || 'Reactivación solicitada'}
+                            >
+                              <RotateCcw className="w-2.5 h-2.5" />
+                              Reactivación solicitada
+                            </span>
+                          )}
+
+                          {/* Acciones directas: bloqueadas cuando la solicitud ya está finalizada o cancelada */}
+                          {!rowClosed && canManageItem(item) && (
                             <div className="flex items-center gap-1 pt-0.5">
-                              {item.estado !== 'Aprobada' && !rowFinalizada && (
+                              {item.estado !== 'Aprobada' && (
                                 <button
                                   type="button"
                                   onClick={(e) => {
@@ -1691,19 +1803,17 @@ export default function Solicitudes() {
                                   Aprobar
                                 </button>
                               )}
-                              {!rowFinalizada && (
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    handleQuickStatus(item, 'Finalizada');
-                                  }}
-                                  className="px-2 py-0.5 rounded-lg text-[10px] font-semibold bg-white text-emerald-700 hover:bg-emerald-50 border border-slate-200 transition cursor-pointer whitespace-nowrap"
-                                  title="Marcar como Finalizada"
-                                >
-                                  Finalizar
-                                </button>
-                              )}
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleQuickStatus(item, 'Finalizada');
+                                }}
+                                className="px-2 py-0.5 rounded-lg text-[10px] font-semibold bg-white text-emerald-700 hover:bg-emerald-50 border border-slate-200 transition cursor-pointer whitespace-nowrap"
+                                title="Marcar como Finalizada"
+                              >
+                                Finalizar
+                              </button>
                               {item.estado !== 'Pendiente' && (
                                 <button
                                   type="button"
@@ -1757,56 +1867,113 @@ export default function Solicitudes() {
                       {/* Acciones */}
                       <td className="px-4 py-3 whitespace-nowrap text-right">
                         <div className="inline-flex items-center gap-1">
-                          {canManageItem(item) && (
-                            <button
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleOpenStatusModal(item);
-                              }}
-                              className="inline-flex items-center justify-center w-8 h-8 text-slate-600 hover:text-slate-950 hover:bg-white rounded-xl border border-transparent hover:border-slate-200 transition cursor-pointer"
-                              title="Gestionar estado"
-                            >
-                              <Sliders className="w-4 h-4" />
-                            </button>
-                          )}
+                          {rowClosed ? (
+                            <>
+                              {canReactivate ? (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    openReactivacionForItem(item, 'reactivate');
+                                  }}
+                                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-2xs font-bold transition cursor-pointer whitespace-nowrap ${
+                                    item.reactivacion_solicitada
+                                      ? 'bg-amber-600 hover:bg-amber-700 text-white shadow-2xs'
+                                      : 'bg-emerald-700 hover:bg-emerald-800 text-white shadow-2xs'
+                                  }`}
+                                  title="Reactivar solicitud cerrada"
+                                >
+                                  <RotateCcw className="w-3 h-3" />
+                                  Reactivar
+                                </button>
+                              ) : item.reactivacion_solicitada ? (
+                                <span
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-2xs font-bold bg-amber-50 text-amber-800 border border-amber-200 whitespace-nowrap"
+                                  title={item.reactivacion_motivo || 'En espera de aprobación de reactivación'}
+                                >
+                                  <Clock className="w-3 h-3" />
+                                  Reactivación enviada
+                                </span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    openReactivacionForItem(item, 'request');
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-2xs font-bold bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 transition cursor-pointer whitespace-nowrap"
+                                  title="Solicitar reactivación de esta solicitud"
+                                >
+                                  <RotateCcw className="w-3 h-3" />
+                                  Solicitar reactivación
+                                </button>
+                              )}
+                              <button
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  markAsRead(item.tipo, item.originalId);
+                                  setDetailItem(item);
+                                }}
+                                className="inline-flex items-center justify-center w-8 h-8 text-slate-600 hover:text-slate-950 hover:bg-white rounded-xl border border-transparent hover:border-slate-200 transition cursor-pointer"
+                                title="Ver detalle"
+                              >
+                                <Eye className="w-4 h-4" />
+                              </button>
+                            </>
+                          ) : (
+                            <>
+                              {canManageItem(item) && (
+                                <button
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleOpenStatusModal(item);
+                                  }}
+                                  className="inline-flex items-center justify-center w-8 h-8 text-slate-600 hover:text-slate-950 hover:bg-white rounded-xl border border-transparent hover:border-slate-200 transition cursor-pointer"
+                                  title="Gestionar estado"
+                                >
+                                  <Sliders className="w-4 h-4" />
+                                </button>
+                              )}
 
-                          <button
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              markAsRead(item.tipo, item.originalId);
-                              setDetailItem(item);
-                            }}
-                            className="inline-flex items-center justify-center w-8 h-8 text-slate-600 hover:text-slate-950 hover:bg-white rounded-xl border border-transparent hover:border-slate-200 transition cursor-pointer"
-                            title="Ver solicitud"
-                          >
-                            <Eye className="w-4 h-4" />
-                          </button>
+                              <button
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  markAsRead(item.tipo, item.originalId);
+                                  setDetailItem(item);
+                                }}
+                                className="inline-flex items-center justify-center w-8 h-8 text-slate-600 hover:text-slate-950 hover:bg-white rounded-xl border border-transparent hover:border-slate-200 transition cursor-pointer"
+                                title="Ver solicitud"
+                              >
+                                <Eye className="w-4 h-4" />
+                              </button>
 
-                          <button
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              markAsRead(item.tipo, item.originalId);
-                              setResendEmailItem(item);
-                              setResendEmailTo(item.correo_solicitante || '');
-                            }}
-                            className="inline-flex items-center justify-center w-8 h-8 text-slate-600 hover:text-emerald-700 hover:bg-white rounded-xl border border-transparent hover:border-slate-200 transition cursor-pointer"
-                            title="Enviar o reenviar correo con PDF"
-                          >
-                            <Mail className="w-4 h-4" />
-                          </button>
+                              <button
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  markAsRead(item.tipo, item.originalId);
+                                  setResendEmailItem(item);
+                                  setResendEmailTo(item.correo_solicitante || '');
+                                }}
+                                className="inline-flex items-center justify-center w-8 h-8 text-slate-600 hover:text-emerald-700 hover:bg-white rounded-xl border border-transparent hover:border-slate-200 transition cursor-pointer"
+                                title="Enviar o reenviar correo con PDF"
+                              >
+                                <Mail className="w-4 h-4" />
+                              </button>
 
-                          {canPreviewPdf && (
-                            <button
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleOpenPdf(item);
-                              }}
-                              className="inline-flex items-center px-2.5 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-2xs font-semibold transition shadow-2xs cursor-pointer whitespace-nowrap"
-                              title="Abrir documento PDF"
-                            >
-                              <Download className="w-3 h-3 mr-1" />
-                              PDF
-                            </button>
+                              {canPreviewPdf && (
+                                <button
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleOpenPdf(item);
+                                  }}
+                                  className="inline-flex items-center px-2.5 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-2xs font-semibold transition shadow-2xs cursor-pointer whitespace-nowrap"
+                                  title="Abrir documento PDF"
+                                >
+                                  <Download className="w-3 h-3 mr-1" />
+                                  PDF
+                                </button>
+                              )}
+                            </>
                           )}
                         </div>
                       </td>
@@ -1995,8 +2162,66 @@ export default function Solicitudes() {
                   />
                 )}
 
-                {/* Cambio rápido de estado */}
-                {canManageItem(detailItem) && (
+                {/* Cambio rápido de estado (bloqueado si la solicitud está Finalizada o Cancelada) */}
+                {isSolicitudFinalizadaOCancelada(detailItem.estado) ? (
+                  <section className="rounded-2xl bg-slate-100 border border-slate-200 p-4 space-y-3">
+                    <div className="flex items-start gap-2.5">
+                      <Lock className="w-4 h-4 text-slate-600 shrink-0 mt-0.5" />
+                      <div className="text-xs text-slate-700 space-y-1">
+                        <p className="font-bold text-slate-900">
+                          Solicitud {detailItem.estado} — Acciones bloqueadas
+                        </p>
+                        <p className="text-slate-600 leading-relaxed">
+                          Una vez finalizada o cancelada no se pueden realizar cambios directos. Solo se permite solicitar su reactivación o reactivarla con permiso autorizado.
+                        </p>
+                      </div>
+                    </div>
+
+                    {detailItem.reactivacion_solicitada && (
+                      <div className="rounded-xl bg-amber-50 border border-amber-200 p-3 text-xs text-amber-900 space-y-1">
+                        <p className="font-bold">Reactivación solicitada por {detailItem.reactivacion_solicitada_por || 'Usuario'}</p>
+                        {detailItem.reactivacion_motivo && (
+                          <p className="italic">“{detailItem.reactivacion_motivo}”</p>
+                        )}
+                      </div>
+                    )}
+
+                    <div className="flex justify-end">
+                      {canReactivate ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const targetItem = detailItem;
+                            setDetailItem(null);
+                            openReactivacionForItem(targetItem, 'reactivate');
+                          }}
+                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold transition-colors cursor-pointer"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                          Reactivar Solicitud
+                        </button>
+                      ) : detailItem.reactivacion_solicitada ? (
+                        <span className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-100 text-amber-900 border border-amber-300 text-xs font-bold">
+                          <Clock className="w-3.5 h-3.5" />
+                          Reactivación solicitada (en revisión)
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const targetItem = detailItem;
+                            setDetailItem(null);
+                            openReactivacionForItem(targetItem, 'request');
+                          }}
+                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold transition-colors cursor-pointer"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                          Solicitar Reactivación
+                        </button>
+                      )}
+                    </div>
+                  </section>
+                ) : canManageItem(detailItem) && (
                   <section className="space-y-1.5">
                     <div className="flex items-center justify-between px-1">
                       <h4 className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
@@ -2358,8 +2583,14 @@ export default function Solicitudes() {
                     {
                       val: 'Finalizada',
                       label: 'Finalizada',
-                      desc: 'Entrega o despacho concluido (habilita nuevas solicitudes)',
+                      desc: 'Entrega o despacho concluido (bloquea cambios posteriores)',
                       dot: 'bg-emerald-600',
+                    },
+                    {
+                      val: 'Cancelada',
+                      label: 'Cancelada',
+                      desc: 'Solicitud anulada definitivamente (bloquea cambios posteriores)',
+                      dot: 'bg-slate-500',
                     },
                     {
                       val: 'Rechazada',
@@ -2606,6 +2837,23 @@ export default function Solicitudes() {
           onClose={() => setPdfCompraItem(null)}
         />
       )}
+
+      <SolicitudReactivacionModal
+        open={Boolean(reactivacionModal)}
+        mode={reactivacionModal?.mode || 'request'}
+        target={reactivacionModal?.target || null}
+        actor={{
+          id: user?.id || null,
+          nombre: userName || user?.email || 'Usuario',
+          email: user?.email || null,
+        }}
+        onClose={() => setReactivacionModal(null)}
+        onSuccess={async (msg) => {
+          setReactivacionNotice(msg);
+          await fetchAllData();
+          setTimeout(() => setReactivacionNotice(null), 6000);
+        }}
+      />
 
     </div>
   );

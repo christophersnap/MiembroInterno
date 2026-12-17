@@ -1,9 +1,28 @@
 import React, { useState, useEffect } from 'react';
-import { Plus, Edit, Trash2, Phone, Building2, MapPin, Search } from 'lucide-react';
+import {
+  Plus,
+  Edit,
+  Trash2,
+  Phone,
+  Building2,
+  MapPin,
+  Search,
+  Upload,
+  Download,
+  CheckCircle2,
+  AlertTriangle,
+  X,
+} from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { logActivity } from '../lib/logger';
 import { useAuth } from '../contexts/AuthContext';
 import { getElSalvadorIsoTimestamp } from '../utils/dateUtils';
+import SpreadsheetBulkImportModal, {
+  downloadSpreadsheetTemplate,
+  ImportExecutionPlan,
+  ImportExecutionResult,
+  ImportFieldSpec,
+} from '../components/common/SpreadsheetBulkImportModal';
 
 const TIPOS_ENTIDAD = [
   'Emergencia',
@@ -15,13 +34,80 @@ const TIPOS_ENTIDAD = [
   'Otro'
 ];
 
+const DIRECTORIO_IMPORT_FIELDS: ImportFieldSpec[] = [
+  {
+    key: 'nombre',
+    label: 'Nombre / Entidad',
+    aliases: ['contacto', 'nombre_contacto', 'entidad', 'institucion'],
+    example: 'Protección Civil Nacional',
+    requiredForCreate: true,
+    description: 'Nombre del contacto o entidad (se usa también para actualizar registros existentes por nombre).',
+  },
+  {
+    key: 'tipo',
+    label: 'Tipo de Entidad',
+    aliases: ['categoria', 'tipo_entidad'],
+    example: 'Emergencia',
+    description: 'Emergencia, Telefonía, Radio Antena, Agua, Eléctrico, Personal u Otro.',
+  },
+  {
+    key: 'telefono_personal',
+    label: 'Teléfono Personal',
+    aliases: ['celular', 'movil', 'tel_personal', 'telefono_1'],
+    example: '+503 7000-0000',
+  },
+  {
+    key: 'telefono_base',
+    label: 'Teléfono Base',
+    aliases: ['telefono_fijo', 'tel_base', 'telefono', 'telefono_2'],
+    example: '+503 2201-2424',
+  },
+  {
+    key: 'departamento',
+    label: 'Departamento',
+    aliases: ['depto'],
+    example: 'San Salvador',
+  },
+  {
+    key: 'direccion',
+    label: 'Dirección',
+    aliases: ['ubicacion'],
+    example: 'Centro de Gobierno, San Salvador',
+  },
+];
+
+const DIRECTORIO_SAMPLE_ROWS: Record<string, string>[] = [
+  {
+    id: '',
+    nombre: 'Protección Civil Nacional',
+    tipo: 'Emergencia',
+    telefono_personal: '',
+    telefono_base: '+503 2201-2424',
+    departamento: 'San Salvador',
+    direccion: 'Centro de Gobierno, San Salvador',
+  },
+  {
+    id: '',
+    nombre: 'Cuerpo de Bomberos de El Salvador',
+    tipo: 'Emergencia',
+    telefono_personal: '',
+    telefono_base: '913',
+    departamento: 'San Salvador',
+    direccion: 'Barrio Santa Anita, San Salvador',
+  },
+];
+
 export default function Directorio() {
   const { permissions, role } = useAuth();
   const [contactos, setContactos] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
+  const [showImportModal, setShowImportModal] = useState(false);
+  const [notice, setNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   
-  const canEdit = permissions?.edit_directorio || role === 'admin';
+  const canEdit = permissions?.edit_directorio || role === 'admin' || role === 'superadmin';
+  const canImportExcel =
+    role === 'admin' || role === 'superadmin' || Boolean(permissions?.import_directorio_excel);
 
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -136,14 +222,67 @@ export default function Directorio() {
            (c.tipo && c.tipo.toLowerCase().includes(term));
   });
 
+  const handleApplyDirectorioImport = async (
+    plan: ImportExecutionPlan
+  ): Promise<ImportExecutionResult> => {
+    let updated = 0;
+    let created = 0;
+    const errors: string[] = [];
+
+    for (const item of plan.toUpdate) {
+      const { error } = await supabase
+        .from('directorio_telefonico')
+        .update({
+          ...item.patch,
+          updated_at: getElSalvadorIsoTimestamp(),
+        })
+        .eq('id', item.id);
+      if (error) {
+        errors.push(`Error actualizando "${item.label}": ${error.message}`);
+      } else {
+        updated++;
+      }
+    }
+
+    for (const item of plan.toCreate) {
+      const insertPayload = {
+        tipo: 'Emergencia',
+        ...item.payload,
+      };
+      const { error } = await supabase.from('directorio_telefonico').insert([insertPayload]);
+      if (error) {
+        errors.push(`Error creando "${item.label}": ${error.message}`);
+      } else {
+        created++;
+      }
+    }
+
+    await fetchContactos();
+    await logActivity(
+      `Importó archivo "${plan.fileName}" en Directorio (${updated} actualizados, ${created} creados)`,
+      'Directorio',
+      'import_excel',
+      { campos: plan.selectedFieldKeys, updated, created, errores: errors.length }
+    );
+
+    if (updated > 0 || created > 0) {
+      setNotice({
+        type: 'success',
+        text: `Importación aplicada: ${updated} contacto(s) actualizado(s) y ${created} creado(s).`,
+      });
+    }
+
+    return { updated, created, errors };
+  };
+
   return (
     <div className="space-y-6">
-      <div className="sm:flex sm:items-center sm:justify-between">
+      <div className="sm:flex sm:items-center sm:justify-between gap-4">
         <div>
           <h1 className="text-2xl font-semibold text-gray-900">Directorio Telefónico</h1>
           <p className="mt-2 text-sm text-gray-700">Listado de contactos clave y entidades de apoyo.</p>
         </div>
-        <div className="mt-4 sm:mt-0 flex space-x-3">
+        <div className="mt-4 sm:mt-0 flex flex-wrap items-center gap-2.5">
           <div className="relative rounded-md shadow-sm max-w-xs">
             <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
               <Search className="h-5 w-5 text-gray-400" />
@@ -156,6 +295,34 @@ export default function Directorio() {
               onChange={e => setSearchTerm(e.target.value)}
             />
           </div>
+          {canImportExcel && (
+            <>
+              <button
+                type="button"
+                onClick={() =>
+                  downloadSpreadsheetTemplate({
+                    fileBaseName: 'directorio_plantilla',
+                    fields: DIRECTORIO_IMPORT_FIELDS,
+                    sampleRows: DIRECTORIO_SAMPLE_ROWS,
+                    format: 'xlsx',
+                  })
+                }
+                className="inline-flex items-center justify-center rounded-md border border-gray-300 bg-white px-3 py-2 text-xs font-semibold text-gray-700 shadow-2xs hover:bg-gray-50 cursor-pointer"
+                title="Descargar plantilla de ejemplo en Excel"
+              >
+                <Download className="mr-1.5 h-4 w-4 text-emerald-600" />
+                Plantilla Excel
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowImportModal(true)}
+                className="inline-flex items-center justify-center rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800 shadow-2xs hover:bg-emerald-100 cursor-pointer"
+              >
+                <Upload className="mr-1.5 h-4 w-4" />
+                Importar Excel / CSV
+              </button>
+            </>
+          )}
           {canEdit && (
             <button
               onClick={() => {
@@ -163,7 +330,7 @@ export default function Directorio() {
                 setEditingId(null);
                 setFormData({ nombre: '', telefono_personal: '', telefono_base: '', direccion: '', departamento: '', tipo: 'Emergencia' });
               }}
-              className="inline-flex items-center justify-center rounded-md border border-transparent bg-primary px-4 py-2 text-sm font-medium text-white shadow-sm hover:bg-primary-hover focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-2 sm:w-auto"
+              className="inline-flex items-center justify-center rounded-md border border-transparent bg-primary px-4 py-2 text-sm font-medium text-white shadow-sm hover:bg-primary-hover focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-2 sm:w-auto cursor-pointer"
             >
               <Plus className="-ml-1 mr-2 h-5 w-5" aria-hidden="true" />
               Nuevo Contacto
@@ -171,6 +338,28 @@ export default function Directorio() {
           )}
         </div>
       </div>
+
+      {notice && (
+        <div
+          className={`flex items-center justify-between gap-3 px-4 py-3 rounded-xl border text-xs font-semibold ${
+            notice.type === 'success'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              : 'bg-rose-50 border-rose-200 text-rose-800'
+          }`}
+        >
+          <div className="flex items-center gap-2">
+            {notice.type === 'success' ? (
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+            ) : (
+              <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+            )}
+            <span>{notice.text}</span>
+          </div>
+          <button type="button" onClick={() => setNotice(null)} className="p-0.5 hover:opacity-75 cursor-pointer">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {showForm && canEdit && (
         <div className="bg-white shadow px-4 py-5 sm:rounded-lg sm:p-6 mb-8 transform transition-all">
@@ -287,6 +476,22 @@ export default function Directorio() {
             </div>
           )}
         </div>
+      )}
+
+      {canImportExcel && (
+        <SpreadsheetBulkImportModal
+          isOpen={showImportModal}
+          onClose={() => setShowImportModal(false)}
+          title="Importar / Actualizar Directorio desde Excel o CSV"
+          subtitle="Sube tu archivo, elige qué columnas actualizar y confirma los cambios en la vista previa."
+          entityLabelPlural="contactos"
+          templateFileBaseName="directorio_cruz_verde"
+          fields={DIRECTORIO_IMPORT_FIELDS}
+          matchKeyField="nombre"
+          existingRecords={contactos}
+          sampleRows={DIRECTORIO_SAMPLE_ROWS}
+          onApplyImport={handleApplyDirectorioImport}
+        />
       )}
     </div>
   );

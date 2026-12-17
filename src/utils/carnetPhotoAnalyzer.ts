@@ -195,13 +195,22 @@ async function tryNativeFaceDetection(canvas: HTMLCanvasElement): Promise<Detect
   }
 }
 
+export interface AnalyzeCarnetPhotoOptions {
+  /** Si el usuario eligió el fondo personalizado institucional configurado por administración,
+   *  no se exige fondo liso uniforme. */
+  skipSolidBackgroundCheck?: boolean;
+  /** Etiqueta del fondo personalizado para mostrar en el resultado de evaluación */
+  customBackgroundLabel?: string;
+}
+
 /**
  * Análisis 100% local en navegador (sin tokens de IA) basado en los lineamientos oficiales
  * de fotografía para carnet de Cruz Verde Salvadoreña.
  */
 export async function analyzeCarnetPhoto(
   imageSrc: string,
-  cropPixels?: { x: number; y: number; width: number; height: number } | null
+  cropPixels?: { x: number; y: number; width: number; height: number } | null,
+  options?: AnalyzeCarnetPhotoOptions
 ): Promise<CarnetPhotoAnalysis> {
   const img = await createImage(imageSrc);
   const natW = img.naturalWidth || img.width;
@@ -359,7 +368,15 @@ export async function analyzeCarnetPhoto(
   let backgroundCheck: CarnetPhotoCheck;
   let suggestBackgroundReplace = false;
 
-  if (isMostlyTransparentBg) {
+  if (options?.skipSolidBackgroundCheck) {
+    const customName = options.customBackgroundLabel?.trim();
+    backgroundCheck = {
+      id: 'background',
+      label: customName ? `Fondo personalizado (${customName})` : 'Fondo personalizado',
+      status: 'pass',
+      message: 'Fondo personalizado institucional aplicado; no se exige fondo liso uniforme.',
+    };
+  } else if (isMostlyTransparentBg) {
     backgroundCheck = {
       id: 'background',
       label: 'Fondo liso uniforme',

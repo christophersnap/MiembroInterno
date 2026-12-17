@@ -35,9 +35,48 @@ import {
 } from '../utils/solicitudesCarnet';
 import { getElSalvadorDateTime } from '../utils/dateUtils';
 import { getCachedCargosCatalog, loadCargosCatalog } from '../utils/cargosCatalog';
+import {
+  SOLICITUD_CARNET_ACCESO_EVENT,
+  SolicitudCarnetAccesoConfig,
+  getCachedSolicitudCarnetAccesoConfig,
+  loadSolicitudCarnetAccesoConfig,
+} from '../utils/solicitudCarnetAcceso';
 
 export default function SolicitudCarnet() {
-  const { user, userName } = useAuth();
+  const { user, userName, role, permissions, loading: authLoading } = useAuth();
+  const [accesoConfig, setAccesoConfig] = useState<SolicitudCarnetAccesoConfig>(() =>
+    getCachedSolicitudCarnetAccesoConfig()
+  );
+  const [loadingAccesoConfig, setLoadingAccesoConfig] = useState(true);
+
+  useEffect(() => {
+    let active = true;
+    loadSolicitudCarnetAccesoConfig(true)
+      .then((cfg) => {
+        if (active) setAccesoConfig(cfg);
+      })
+      .finally(() => {
+        if (active) setLoadingAccesoConfig(false);
+      });
+
+    const handleUpdated = (ev: Event) => {
+      const detail = (ev as CustomEvent<SolicitudCarnetAccesoConfig>).detail;
+      if (detail) setAccesoConfig(detail);
+    };
+    window.addEventListener(SOLICITUD_CARNET_ACCESO_EVENT, handleUpdated);
+    return () => {
+      active = false;
+      window.removeEventListener(SOLICITUD_CARNET_ACCESO_EVENT, handleUpdated);
+    };
+  }, []);
+
+  const isAdmin = role === 'admin' || role === 'superadmin';
+  const canRequestIndividualCarnet = user
+    ? isAdmin || Boolean(permissions?.solicitar_carnet)
+    : accesoConfig.allowPublic;
+  const canRequestBatchCarnet =
+    Boolean(user) &&
+    (isAdmin || Boolean(permissions?.solicitar_carnet_lote));
   const { logos } = useSettings();
 
   const [carnet, setCarnet] = useState('');
@@ -440,6 +479,56 @@ export default function SolicitudCarnet() {
         </div>
 
         <div className="sm:mx-auto sm:w-full sm:max-w-xl">
+        {loadingAccesoConfig || authLoading ? (
+          <div className="bg-white py-12 px-6 shadow sm:rounded-lg text-center space-y-3">
+            <Loader2 className="w-8 h-8 animate-spin text-primary mx-auto" />
+            <p className="text-sm font-medium text-slate-600">Verificando permisos de acceso...</p>
+          </div>
+        ) : !canRequestIndividualCarnet ? (
+          <div className="bg-white py-8 px-6 shadow sm:rounded-2xl border border-amber-200 text-center space-y-5">
+            <div className="w-14 h-14 mx-auto rounded-2xl bg-amber-50 border border-amber-200 text-amber-600 flex items-center justify-center">
+              <AlertTriangle className="w-7 h-7" />
+            </div>
+            <div className="space-y-2">
+              <h2 className="text-lg font-extrabold text-slate-900">
+                Solicitudes de Carnet Restringidas
+              </h2>
+              <p className="text-sm text-slate-700 leading-relaxed whitespace-pre-line bg-amber-50/60 border border-amber-200/70 rounded-xl p-4">
+                {accesoConfig.restrictedMessage}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+              {!user ? (
+                <Link
+                  to="/login"
+                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-primary hover:bg-primary-hover text-white text-sm font-bold shadow-xs transition-colors"
+                >
+                  <ShieldCheck className="w-4 h-4" />
+                  Iniciar Sesión
+                </Link>
+              ) : (
+                <>
+                  <Link
+                    to="/"
+                    className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-sm font-bold shadow-xs transition-colors"
+                  >
+                    <ArrowLeft className="w-4 h-4" />
+                    Volver al Sistema
+                  </Link>
+                  {canRequestBatchCarnet && (
+                    <Link
+                      to="/solicitud-carnet/lote"
+                      className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-bold shadow-xs transition-colors"
+                    >
+                      <Layers className="w-4 h-4" />
+                      Ir a Solicitud en Lote
+                    </Link>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
+        ) : (
         <div className="bg-white py-8 px-4 shadow sm:rounded-lg sm:px-10">
           {!socorrista ? (
             <form onSubmit={handleSearch} className="space-y-6">
@@ -1005,9 +1094,10 @@ export default function SolicitudCarnet() {
             </form>
           )}
         </div>
+        )}
 
-        {/* Botón de Solicitud en Lote: visible ÚNICAMENTE cuando el usuario ha iniciado sesión */}
-        {user && (
+        {/* Botón de Solicitud en Lote: visible únicamente para usuarios con permiso solicitar_carnet_lote */}
+        {canRequestBatchCarnet && (
           <div className="mt-5 bg-white rounded-xl border border-emerald-200 shadow-xs p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div className="flex items-start gap-3">
               <div className="w-10 h-10 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center justify-center text-emerald-700 shrink-0">

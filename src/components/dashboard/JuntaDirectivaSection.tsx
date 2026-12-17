@@ -77,11 +77,11 @@ export default function JuntaDirectivaSection({ preloadedSocorristas }: JuntaDir
         }`}
       >
         <div
-          className={`rounded-full overflow-hidden flex items-center justify-center shrink-0 border-2 ${
-            featured ? 'w-14 h-14' : 'w-11 h-11'
+          className={`rounded-full overflow-hidden flex items-center justify-center shrink-0 border-2 shadow-2xs ${
+            featured ? 'w-16 h-16' : 'w-13 h-13'
           } ${
             m
-              ? 'border-emerald-500/30 bg-emerald-100/70 text-emerald-800'
+              ? 'border-emerald-500/40 bg-emerald-100/70 text-emerald-800'
               : 'border-slate-200 bg-slate-100 text-slate-400'
           }`}
         >
@@ -89,7 +89,12 @@ export default function JuntaDirectivaSection({ preloadedSocorristas }: JuntaDir
             <SmartStorageImage
               src={m.foto_url}
               alt={m.nombre_completo}
-              className="w-full h-full object-cover"
+              className="w-full h-full object-cover object-top"
+              fallback={
+                <span className={`${featured ? 'text-base' : 'text-xs'} font-extrabold`}>
+                  {initials || 'CV'}
+                </span>
+              }
             />
           ) : m ? (
             <span className={`${featured ? 'text-base' : 'text-xs'} font-extrabold`}>

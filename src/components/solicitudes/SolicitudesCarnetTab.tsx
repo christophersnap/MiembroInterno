@@ -26,6 +26,7 @@ import {
   Ban,
   Lock,
   Wrench,
+  RotateCcw,
 } from 'lucide-react';
 import { supabase } from '../../lib/supabase';
 import { useAuth } from '../../contexts/AuthContext';
@@ -60,6 +61,9 @@ import {
   loadImageSafelyAsDataUrl,
   CarnetPhotoAnalysis,
 } from '../../utils/carnetPhotoAnalyzer';
+import SolicitudReactivacionModal, {
+  SolicitudReactivacionTarget,
+} from './SolicitudReactivacionModal';
 
 export interface SolicitudCarnetRecord {
   id: number | string;
@@ -91,8 +95,13 @@ export interface SolicitudCarnetRecord {
   fecha_solicitud: string;
   lote_id?: string | null;
   es_lote?: boolean;
+  reactivacion_solicitada?: boolean | null;
+  reactivacion_motivo?: string | null;
+  reactivacion_solicitada_por?: string | null;
+  reactivacion_solicitada_at?: string | null;
   source: 'db' | 'config';
   config_clave?: string;
+  raw_config?: Record<string, any>;
 }
 
 const ESTADOS_CARNET = [
@@ -150,6 +159,7 @@ export default function SolicitudesCarnetTab() {
   const allowedSeccionalIds = getModuleSeccionalIds('solicitudes_carnet');
   const canEdit = isAdmin || Boolean(permissions?.edit_solicitudes_carnet);
   const canCorrect = isAdmin || canEdit || Boolean(permissions?.corregir_solicitudes_carnet);
+  const canReactivate = isAdmin || Boolean(permissions?.reactivar_solicitudes);
   const effectiveSeccionalId = directorSeccionalId || userSeccionalId;
   const { isCarnetUnread, markCarnetAsRead, markManyAsRead } = useSolicitudReadTracker(user?.id);
 
@@ -159,10 +169,35 @@ export default function SolicitudesCarnetTab() {
   const [exporting, setExporting] = useState(false);
   const [feedbackError, setFeedbackError] = useState<string | null>(null);
   const [feedbackSuccess, setFeedbackSuccess] = useState<string | null>(null);
+  const [reactivacionModal, setReactivacionModal] = useState<{
+    mode: 'request' | 'reactivate';
+    target: SolicitudReactivacionTarget;
+  } | null>(null);
+
+  const openReactivacionForCarnet = (rec: SolicitudCarnetRecord, mode: 'request' | 'reactivate') => {
+    markRecordAsRead(rec);
+    setReactivacionModal({
+      mode,
+      target: {
+        tipo: 'carnet',
+        id: rec.id,
+        folio: `${rec.carnet} · ${rec.socorrista_nombre}`,
+        estadoActual: rec.estado_solicitud,
+        reactivacionSolicitada: rec.reactivacion_solicitada,
+        reactivacionMotivo: rec.reactivacion_motivo,
+        reactivacionSolicitadaPor: rec.reactivacion_solicitada_por,
+        reactivacionSolicitadaAt: rec.reactivacion_solicitada_at,
+        observaciones: rec.observaciones,
+        isConfigFallbackCarnet: rec.source === 'config',
+        configClave: rec.config_clave,
+        configRawValue: rec.raw_config,
+      },
+    });
+  };
 
   // Smart Filters
   const [searchTerm, setSearchTerm] = useState('');
-  const [filterEstado, setFilterEstado] = useState('Todos');
+  const [filterEstado, setFilterEstado] = useState('Activas');
   const [filterSeccional, setFilterSeccional] = useState('Todas');
   const [filterUsuario, setFilterUsuario] = useState('Todos');
   const [periodMode, setPeriodMode] = useState<'todos' | 'mes' | 'semana'>('todos');
@@ -328,6 +363,10 @@ export default function SolicitudesCarnetTab() {
               fecha_solicitud: row.fecha_solicitud || row.created_at || getElSalvadorIsoTimestamp(),
               lote_id: row.lote_id || null,
               es_lote: Boolean(row.es_lote || row.lote_id),
+              reactivacion_solicitada: Boolean(row.reactivacion_solicitada),
+              reactivacion_motivo: row.reactivacion_motivo || null,
+              reactivacion_solicitada_por: row.reactivacion_solicitada_por || null,
+              reactivacion_solicitada_at: row.reactivacion_solicitada_at || null,
               source: 'db',
             };
           });
@@ -349,6 +388,7 @@ export default function SolicitudesCarnetTab() {
             .map((r: any) => {
               try {
                 const parsed = JSON.parse(r.valor);
+                if (!parsed || !parsed.socorrista_id) return null;
                 const resolvedSecId = parsed.seccional_id || null;
                 const resolvedSecName =
                   parsed.seccional_nombre ||
@@ -384,8 +424,13 @@ export default function SolicitudesCarnetTab() {
                   fecha_solicitud: parsed.fecha_solicitud || getElSalvadorIsoTimestamp(),
                   lote_id: parsed.lote_id || null,
                   es_lote: Boolean(parsed.es_lote || parsed.lote_id),
+                  reactivacion_solicitada: Boolean(parsed.reactivacion_solicitada),
+                  reactivacion_motivo: parsed.reactivacion_motivo || null,
+                  reactivacion_solicitada_por: parsed.reactivacion_solicitada_por || null,
+                  reactivacion_solicitada_at: parsed.reactivacion_solicitada_at || null,
                   source: 'config' as const,
                   config_clave: r.clave,
+                  raw_config: parsed,
                 };
               } catch {
                 return null;
@@ -519,7 +564,18 @@ export default function SolicitudesCarnetTab() {
         (r.observaciones || '').toLowerCase().includes(q) ||
         r.solicitado_por.toLowerCase().includes(q);
 
-      const matchesEstado = filterEstado === 'Todos' || r.estado_solicitud === filterEstado;
+      let matchesEstado = true;
+      if (filterEstado === 'Activas') {
+        matchesEstado = !isClosedCarnetEstado(r.estado_solicitud);
+      } else if (filterEstado === 'Finalizadas') {
+        matchesEstado = isCompletedCarnetEstado(r.estado_solicitud);
+      } else if (filterEstado === 'Cancelada') {
+        matchesEstado = isCancelledCarnetEstado(r.estado_solicitud);
+      } else if (filterEstado === 'Reactivacion') {
+        matchesEstado = isClosedCarnetEstado(r.estado_solicitud) && Boolean(r.reactivacion_solicitada);
+      } else {
+        matchesEstado = r.estado_solicitud === filterEstado;
+      }
       const matchesSeccional = filterSeccional === 'Todas' || r.seccional_nombre === filterSeccional;
       const matchesUsuario = filterUsuario === 'Todos' || r.solicitado_por === filterUsuario;
 
@@ -601,6 +657,10 @@ export default function SolicitudesCarnetTab() {
 
   const handleOpenEdit = (rec: SolicitudCarnetRecord) => {
     markRecordAsRead(rec);
+    if (isClosedCarnetEstado(rec.estado_solicitud)) {
+      openReactivacionForCarnet(rec, canReactivate ? 'reactivate' : 'request');
+      return;
+    }
     setEditRecord(rec);
     setEditEstado(rec.estado_solicitud || 'Pendiente');
     setEditObservaciones(rec.observaciones || '');
@@ -1477,12 +1537,17 @@ export default function SolicitudesCarnetTab() {
               onChange={(e) => setFilterEstado(e.target.value)}
               className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 outline-none"
             >
-              <option value="Todos">Todos los Estados</option>
-              {ESTADOS_CARNET.map((est) => (
+              <option value="Activas">Activas / Pendientes</option>
+              {ESTADOS_CARNET.filter((est) => !isClosedCarnetEstado(est)).map((est) => (
                 <option key={est} value={est}>
                   {est}
                 </option>
               ))}
+              <option value="Finalizadas">Finalizadas / Completadas</option>
+              <option value="Cancelada">Canceladas</option>
+              {records.some((r) => isClosedCarnetEstado(r.estado_solicitud) && r.reactivacion_solicitada) && (
+                <option value="Reactivacion">Con solicitud de reactivación</option>
+              )}
             </select>
           </div>
         </div>
@@ -1543,8 +1608,16 @@ export default function SolicitudesCarnetTab() {
         ) : filteredRecords.length === 0 ? (
           <div className="py-16 text-center space-y-2">
             <IdCard className="w-10 h-10 text-slate-300 mx-auto" />
-            <p className="text-sm font-semibold text-slate-700">No hay solicitudes de carnet que coincidan</p>
-            <p className="text-xs text-slate-400">Ajusta los filtros de seccional, usuario, estado o periodo.</p>
+            <p className="text-sm font-semibold text-slate-700">
+              {filterEstado === 'Activas'
+                ? 'No hay solicitudes de carnet activas o pendientes'
+                : 'No hay solicitudes de carnet que coincidan'}
+            </p>
+            <p className="text-xs text-slate-400">
+              {filterEstado === 'Activas'
+                ? 'Las solicitudes finalizadas o canceladas se muestran únicamente al seleccionar «Finalizadas / Completadas» o «Canceladas».'
+                : 'Ajusta los filtros de seccional, usuario, estado o periodo.'}
+            </p>
           </div>
         ) : (
           <div className="overflow-x-auto">
@@ -1768,6 +1841,15 @@ export default function SolicitudesCarnetTab() {
                               {isCancelled ? 'Cerrada · Cancelada' : 'Cerrada · Completada'}
                             </span>
                           )}
+                          {isClosed && rec.reactivacion_solicitada && (
+                            <span
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300 mt-0.5"
+                              title={rec.reactivacion_motivo || 'Reactivación solicitada'}
+                            >
+                              <RotateCcw className="w-2.5 h-2.5" />
+                              Reactivación solicitada
+                            </span>
+                          )}
                         </div>
                       </td>
 
@@ -1851,23 +1933,61 @@ export default function SolicitudesCarnetTab() {
                               </button>
                             )}
 
-                          {canEdit && (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleOpenEdit(rec);
-                              }}
-                              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-                                isClosed
-                                  ? 'bg-slate-300/70 hover:bg-slate-300 text-slate-700 border-slate-400/70'
-                                  : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-emerald-200/70'
-                              }`}
-                              title="Gestionar estado, fotografía u observaciones"
-                            >
-                              <Edit3 className="w-3.5 h-3.5" />
-                              Gestionar
-                            </button>
+                          {isClosed ? (
+                            canReactivate ? (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  openReactivacionForCarnet(rec, 'reactivate');
+                                }}
+                                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-bold text-white transition-colors cursor-pointer whitespace-nowrap ${
+                                  rec.reactivacion_solicitada
+                                    ? 'bg-amber-600 hover:bg-amber-700'
+                                    : 'bg-emerald-700 hover:bg-emerald-800'
+                                }`}
+                                title="Reactivar solicitud cerrada"
+                              >
+                                <RotateCcw className="w-3.5 h-3.5" />
+                                Reactivar
+                              </button>
+                            ) : rec.reactivacion_solicitada ? (
+                              <span
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-amber-50 text-amber-800 border border-amber-200 text-xs font-bold whitespace-nowrap"
+                                title={rec.reactivacion_motivo || 'Solicitud de reactivación en revisión'}
+                              >
+                                <Clock className="w-3.5 h-3.5" />
+                                Reactivación enviada
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  openReactivacionForCarnet(rec, 'request');
+                                }}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs font-bold transition-colors cursor-pointer whitespace-nowrap"
+                                title="Solicitar reactivación de esta solicitud cerrada"
+                              >
+                                <RotateCcw className="w-3.5 h-3.5" />
+                                Solicitar reactivación
+                              </button>
+                            )
+                          ) : (
+                            canEdit && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleOpenEdit(rec);
+                                }}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-emerald-200/70"
+                                title="Gestionar estado, fotografía u observaciones"
+                              >
+                                <Edit3 className="w-3.5 h-3.5" />
+                                Gestionar
+                              </button>
+                            )
                           )}
                         </div>
                       </td>
@@ -2172,6 +2292,58 @@ export default function SolicitudesCarnetTab() {
                   </div>
                 )}
               </div>
+
+              {isClosedCarnetEstado(detailRecord.estado_solicitud) && (
+                <div className="rounded-2xl bg-slate-100 border border-slate-200 p-3.5 space-y-2.5">
+                  {detailRecord.reactivacion_solicitada && (
+                    <div className="rounded-xl bg-amber-50 border border-amber-200 p-2.5 text-xs text-amber-900 space-y-1">
+                      <p className="font-bold">
+                        Reactivación solicitada por {detailRecord.reactivacion_solicitada_por || 'Usuario'}
+                      </p>
+                      {detailRecord.reactivacion_motivo && (
+                        <p className="italic">“{detailRecord.reactivacion_motivo}”</p>
+                      )}
+                    </div>
+                  )}
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <span className="text-[11px] font-medium text-slate-600">
+                      Acciones bloqueadas por cierre de solicitud.
+                    </span>
+                    {canReactivate ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const targetRec = detailRecord;
+                          setDetailRecord(null);
+                          openReactivacionForCarnet(targetRec, 'reactivate');
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold cursor-pointer"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        Reactivar Solicitud
+                      </button>
+                    ) : detailRecord.reactivacion_solicitada ? (
+                      <span className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-amber-100 text-amber-900 border border-amber-300 text-xs font-bold">
+                        <Clock className="w-3.5 h-3.5" />
+                        Reactivación enviada
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const targetRec = detailRecord;
+                          setDetailRecord(null);
+                          openReactivacionForCarnet(targetRec, 'request');
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold cursor-pointer"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        Solicitar Reactivación
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -2509,6 +2681,24 @@ export default function SolicitudesCarnetTab() {
           </form>
         </div>
       )}
+
+      <SolicitudReactivacionModal
+        open={Boolean(reactivacionModal)}
+        mode={reactivacionModal?.mode || 'request'}
+        target={reactivacionModal?.target || null}
+        actor={{
+          id: user?.id || null,
+          nombre: userName || user?.email || 'Usuario',
+          email: user?.email || null,
+        }}
+        onClose={() => setReactivacionModal(null)}
+        onSuccess={async (msg) => {
+          setFeedbackSuccess(msg);
+          setFeedbackError(null);
+          await loadData();
+          setTimeout(() => setFeedbackSuccess(null), 6000);
+        }}
+      />
     </div>
   );
 }

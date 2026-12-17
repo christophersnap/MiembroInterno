@@ -533,6 +533,83 @@ export const loadJdnSlots = async (
     }
   }
 
+  // 3. Always enrich every assigned JDN member with the latest live foto_url / details
+  const assignedEntries = Object.values(mapByCargo).filter((m) => m && m.socorrista_id);
+  if (assignedEntries.length > 0) {
+    const liveById = new Map<number, any>();
+    const liveByCarnet = new Map<string, any>();
+
+    if (Array.isArray(preloadedSocorristas)) {
+      preloadedSocorristas.forEach((s: any) => {
+        if (s?.id != null) liveById.set(Number(s.id), s);
+        if (s?.carnet) liveByCarnet.set(String(s.carnet).trim().toUpperCase(), s);
+      });
+    }
+
+    const idsNeedingFetch: number[] = [];
+    assignedEntries.forEach((m) => {
+      const pre =
+        liveById.get(Number(m.socorrista_id)) ||
+        (m.carnet ? liveByCarnet.get(String(m.carnet).trim().toUpperCase()) : undefined);
+      if (pre?.foto_url) {
+        m.foto_url = pre.foto_url;
+      } else {
+        idsNeedingFetch.push(Number(m.socorrista_id));
+      }
+    });
+
+    if (idsNeedingFetch.length > 0) {
+      try {
+        const { data: freshRows } = await supabase
+          .from('socorristas')
+          .select('id, primer_nombre, segundo_nombre, primer_apellido, segundo_apellido, carnet, foto_url, seccional_id, seccionales(nombre)')
+          .in('id', idsNeedingFetch);
+
+        if (Array.isArray(freshRows)) {
+          freshRows.forEach((s: any) => {
+            if (s?.id != null) liveById.set(Number(s.id), s);
+          });
+        }
+      } catch {}
+
+      assignedEntries.forEach((m) => {
+        const fresh = liveById.get(Number(m.socorrista_id));
+        if (fresh) {
+          if (fresh.foto_url) m.foto_url = fresh.foto_url;
+          if (!m.carnet && fresh.carnet) m.carnet = fresh.carnet;
+          if ((!m.nombre_completo || m.nombre_completo === 'Sin nombre')) {
+            m.nombre_completo = buildSocorristaNombre(fresh);
+          }
+          const secName = Array.isArray(fresh.seccionales)
+            ? fresh.seccionales[0]?.nombre
+            : fresh.seccionales?.nombre;
+          if (secName) m.seccional_nombre = secName;
+        }
+      });
+    }
+
+    // Optional local SQLite photo fallback if any JDN member still has no foto_url
+    if (assignedEntries.some((m) => !m.foto_url)) {
+      try {
+        const res = await fetch(getApiUrl('/api/socorristas'));
+        if (res.ok) {
+          const localRows = await res.json();
+          if (Array.isArray(localRows)) {
+            assignedEntries.forEach((m) => {
+              if (m.foto_url) return;
+              const match = localRows.find(
+                (ls: any) =>
+                  Number(ls.id) === Number(m.socorrista_id) ||
+                  (ls.carnet && m.carnet && String(ls.carnet).trim().toUpperCase() === String(m.carnet).trim().toUpperCase())
+              );
+              if (match?.foto_url) m.foto_url = match.foto_url;
+            });
+          }
+        }
+      } catch {}
+    }
+  }
+
   const bySocorristaId: Record<number, string> = {};
   const slots: JdnSlotView[] = DEFAULT_CARGOS_JDN.map((cargo, idx) => {
     const miembro = mapByCargo[cargo] || null;

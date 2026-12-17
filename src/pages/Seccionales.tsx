@@ -19,6 +19,8 @@ import {
   Search,
   CheckCircle2,
   ShieldAlert,
+  Upload,
+  Download,
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { logActivity } from '../lib/logger';
@@ -35,6 +37,12 @@ import {
   formatCarnetMask,
   isMissingSeccionalV70ColumnError,
 } from '../utils/seccionales';
+import SpreadsheetBulkImportModal, {
+  downloadSpreadsheetTemplate,
+  ImportExecutionPlan,
+  ImportExecutionResult,
+  ImportFieldSpec,
+} from '../components/common/SpreadsheetBulkImportModal';
 
 interface DirectorCandidate {
   id: string;
@@ -90,7 +98,10 @@ const INITIAL_FORM_DATA = {
 export default function Seccionales() {
   const { role, permissions } = useAuth();
 
-  const canEdit = permissions?.edit_seccionales || role === 'admin';
+  const canEdit = permissions?.edit_seccionales || role === 'admin' || role === 'superadmin';
+  const canImportExcel =
+    role === 'admin' || role === 'superadmin' || Boolean(permissions?.import_seccionales_excel);
+  const [showImportModal, setShowImportModal] = useState(false);
   const [seccionales, setSeccionales] = useState<any[]>([]);
   const [directorsList, setDirectorsList] = useState<DirectorCandidate[]>([]);
   const [socorristasList, setSocorristasList] = useState<SocorristaOption[]>([]);
@@ -822,6 +833,172 @@ export default function Seccionales() {
     );
   };
 
+  const seccionalImportFields: ImportFieldSpec[] = [
+    {
+      key: 'nombre',
+      label: 'Nombre de Seccional',
+      aliases: ['seccional', 'nombre_seccional', 'sede'],
+      example: 'Seccional Santa Ana',
+      requiredForCreate: true,
+      description: 'Nombre oficial de la seccional (también se usa para emparejar registros existentes si no incluyes ID).',
+    },
+    {
+      key: 'zona',
+      label: 'Zona',
+      aliases: ['region'],
+      example: 'Occidental',
+      description: 'Central, Occidental, Oriental o Paracentral.',
+    },
+    {
+      key: 'departamento',
+      label: 'Departamento',
+      aliases: ['depto'],
+      example: 'Santa Ana',
+    },
+    {
+      key: 'direccion',
+      label: 'Dirección',
+      aliases: ['ubicacion'],
+      example: '4a Calle Oriente #12, Santa Ana',
+    },
+    {
+      key: 'telefono1',
+      label: 'Teléfono 1',
+      aliases: ['telefono_1', 'tel1', 'telefono', 'telefono_principal'],
+      example: '+503 2440-1234',
+      transform: (v) => (v ? formatInternationalPhone(v) : ''),
+    },
+    {
+      key: 'telefono2',
+      label: 'Teléfono 2',
+      aliases: ['telefono_2', 'tel2', 'telefono_secundario'],
+      example: '+503 7000-0000',
+      transform: (v) => (v ? formatInternationalPhone(v) : ''),
+    },
+    {
+      key: 'correo',
+      label: 'Correo Electrónico',
+      aliases: ['email', 'correo_electronico'],
+      example: 'santaana@cruzverdesv.org',
+    },
+    {
+      key: 'director',
+      label: 'Director',
+      aliases: ['nombre_director', 'director_seccional'],
+      example: 'Juan Carlos Pérez',
+    },
+    {
+      key: 'director_carnet',
+      label: 'Carnet Director',
+      aliases: ['carnet_director'],
+      example: 'CVS-0123-JP',
+      transform: (v) => (v ? formatCarnetMask(v) : ''),
+    },
+    {
+      key: 'subdirector',
+      label: 'Subdirector',
+      aliases: ['nombre_subdirector'],
+      example: 'María Elena López',
+    },
+    {
+      key: 'subdirector_carnet',
+      label: 'Carnet Subdirector',
+      aliases: ['carnet_subdirector'],
+      example: 'CVS-0456-ML',
+      transform: (v) => (v ? formatCarnetMask(v) : ''),
+    },
+    {
+      key: 'estado',
+      label: 'Estado',
+      aliases: ['status'],
+      example: 'Activa',
+      description: 'Activa o Inactiva.',
+    },
+    {
+      key: 'google_maps_url',
+      label: 'Google Maps URL',
+      aliases: ['google_maps', 'maps_url', 'mapa'],
+      example: 'https://maps.google.com/?q=13.9942,-89.5597',
+    },
+    {
+      key: 'waze_url',
+      label: 'Waze URL',
+      aliases: ['waze'],
+      example: 'https://waze.com/ul?ll=13.9942,-89.5597&navigate=yes',
+    },
+  ];
+
+  const seccionalSampleRows: Record<string, string>[] = [
+    {
+      id: '',
+      nombre: 'Seccional Ejemplo Norte',
+      zona: 'Central',
+      departamento: 'San Salvador',
+      direccion: 'Av. Principal #10, San Salvador',
+      telefono1: '+503 2284-5792',
+      telefono2: '+503 7000-1111',
+      correo: 'norte@cruzverdesv.org',
+      director: 'Carlos Alberto Ramírez',
+      director_carnet: 'CVS-0101-CR',
+      subdirector: 'Ana Sofía Martínez',
+      subdirector_carnet: 'CVS-0202-AM',
+      estado: 'Activa',
+      google_maps_url: '',
+      waze_url: '',
+    },
+  ];
+
+  const handleApplySeccionalesImport = async (
+    plan: ImportExecutionPlan
+  ): Promise<ImportExecutionResult> => {
+    let updated = 0;
+    let created = 0;
+    const errors: string[] = [];
+
+    for (const item of plan.toUpdate) {
+      const { error } = await supabase
+        .from('seccionales')
+        .update(item.patch)
+        .eq('id', item.id);
+      if (error) {
+        errors.push(`Error actualizando "${item.label}": ${error.message}`);
+      } else {
+        updated++;
+      }
+    }
+
+    for (const item of plan.toCreate) {
+      const insertPayload = {
+        estado: 'Activa',
+        zona: 'Central',
+        ...item.payload,
+      };
+      const { error } = await supabase.from('seccionales').insert([insertPayload]);
+      if (error) {
+        errors.push(`Error creando "${item.label}": ${error.message}`);
+      } else {
+        created++;
+      }
+    }
+
+    await fetchSeccionales();
+    await logActivity(
+      `Importó archivo "${plan.fileName}" en Seccionales (${updated} actualizadas, ${created} creadas)`,
+      'Seccional',
+      'import_excel',
+      { campos: plan.selectedFieldKeys, updated, created, errores: errors.length }
+    );
+
+    if (updated > 0 || created > 0) {
+      showToast(
+        'success',
+        `Importación aplicada: ${updated} seccional(es) actualizada(s) y ${created} creada(s).`
+      );
+    }
+
+    return { updated, created, errors };
+  };
+
   return (
     <div className="space-y-6">
       <div className="sm:flex sm:items-center sm:justify-between gap-4">
@@ -832,6 +1009,34 @@ export default function Seccionales() {
           </p>
         </div>
         <div className="mt-4 sm:mt-0 flex items-center gap-2.5 flex-wrap">
+          {canImportExcel && (
+            <>
+              <button
+                type="button"
+                onClick={() =>
+                  downloadSpreadsheetTemplate({
+                    fileBaseName: 'seccionales_plantilla',
+                    fields: seccionalImportFields,
+                    sampleRows: seccionalSampleRows,
+                    format: 'xlsx',
+                  })
+                }
+                className="inline-flex items-center px-3.5 py-2 rounded-xl text-xs font-semibold text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                title="Descargar plantilla de ejemplo en Excel para llenar o actualizar seccionales"
+              >
+                <Download className="-ml-0.5 mr-1.5 h-4 w-4 text-emerald-600" />
+                <span>Plantilla Excel</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowImportModal(true)}
+                className="inline-flex items-center px-3.5 py-2 rounded-xl text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Upload className="-ml-0.5 mr-1.5 h-4 w-4" />
+                <span>Importar Excel / CSV</span>
+              </button>
+            </>
+          )}
           {canEdit && (
             <button
               type="button"
@@ -1800,6 +2005,22 @@ export default function Seccionales() {
           })
         )}
       </div>
+
+      {canImportExcel && (
+        <SpreadsheetBulkImportModal
+          isOpen={showImportModal}
+          onClose={() => setShowImportModal(false)}
+          title="Importar / Actualizar Seccionales desde Excel o CSV"
+          subtitle="Sube tu archivo, elige exactamente qué columnas actualizar y confirma desde la vista previa."
+          entityLabelPlural="seccionales"
+          templateFileBaseName="seccionales_cruz_verde"
+          fields={seccionalImportFields}
+          matchKeyField="nombre"
+          existingRecords={seccionales}
+          sampleRows={seccionalSampleRows}
+          onApplyImport={handleApplySeccionalesImport}
+        />
+      )}
     </div>
   );
 }
