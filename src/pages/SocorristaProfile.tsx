@@ -42,6 +42,13 @@ import ConoceSocorristaFormFields from '../components/socorristas/ConoceSocorris
 import ConoceSocorristaPrintModal from '../components/socorristas/ConoceSocorristaPrintModal';
 import { filterVisibleSeccionales, isMissingSeccionalV70ColumnError } from '../utils/seccionales';
 import {
+  NACIONALIDADES_COMUNES,
+  TipoDocumentoSocorrista,
+  formatForeignDocumentInput,
+  getSocorristaDocumentoInfo,
+  isSalvadoreno,
+} from '../utils/socorristaDocumento';
+import {
   ConoceSocorristaExtraData,
   EMPTY_CONOCE_SOCORRISTA_DATA,
   extractKycFromSocorrista,
@@ -234,7 +241,19 @@ export default function SocorristaProfile() {
       value = value.toUpperCase();
     }
 
-    if (name === 'dui' || name === 'licencia_vehiculo_numero' || name === 'licencia_moto_numero') {
+    if (name === 'dui') {
+      const extEdit =
+        !isSalvadoreno(editForm?.nacionalidad) ||
+        editForm?.tipo_documento === 'Carnet de Residencia' ||
+        editForm?.tipo_documento === 'Pasaporte';
+      value = extEdit ? formatForeignDocumentInput(value) : formatDUI(value);
+    }
+
+    if (name === 'numero_residencia' || name === 'numero_pasaporte') {
+      value = formatForeignDocumentInput(value);
+    }
+
+    if (name === 'licencia_vehiculo_numero' || name === 'licencia_moto_numero') {
       value = formatDUI(value);
     }
 
@@ -799,6 +818,36 @@ export default function SocorristaProfile() {
       const composedEm1 = composePhoneWithCountry(emergenciaCountryCode1, editForm.contacto_emergencia_telefono);
       const composedEm2 = composePhoneWithCountry(emergenciaCountryCode2, editForm.contacto_emergencia_telefono_2);
 
+      const editNacionalidad = String(editForm.nacionalidad || 'El Salvador').trim() || 'El Salvador';
+      const editIsExtranjero =
+        !isSalvadoreno(editNacionalidad) ||
+        editForm.tipo_documento === 'Carnet de Residencia' ||
+        editForm.tipo_documento === 'Pasaporte';
+      const editTipoDoc: TipoDocumentoSocorrista = editIsExtranjero
+        ? editForm.tipo_documento === 'Pasaporte'
+          ? 'Pasaporte'
+          : editForm.tipo_documento === 'Menor sin documento'
+          ? 'Menor sin documento'
+          : 'Carnet de Residencia'
+        : editForm.tipo_documento === 'Carnet de Minoridad'
+        ? 'Carnet de Minoridad'
+        : String(editForm.dui || '').trim().toLowerCase() === 'menor de edad'
+        ? 'Menor sin documento'
+        : 'DUI';
+      const editNumRes = editIsExtranjero
+        ? String(editForm.numero_residencia || (editTipoDoc === 'Carnet de Residencia' ? editForm.dui : '') || '').trim()
+        : '';
+      const editNumPas = editIsExtranjero
+        ? String(editForm.numero_pasaporte || (editTipoDoc === 'Pasaporte' ? editForm.dui : '') || '').trim()
+        : '';
+      const resolvedEditDui = editIsExtranjero
+        ? editTipoDoc === 'Pasaporte'
+          ? editNumPas || String(editForm.dui || '').trim()
+          : editTipoDoc === 'Carnet de Residencia'
+          ? editNumRes || String(editForm.dui || '').trim()
+          : 'Menor de edad'
+        : editForm.dui;
+
       const updatePayload: any = {
         primer_nombre: cleanPrimerNombre,
         segundo_nombre: cleanSegundoNombre,
@@ -807,7 +856,11 @@ export default function SocorristaProfile() {
         fecha_nacimiento: editForm.fecha_nacimiento || null,
         sexo: editForm.sexo,
         telefono: editForm.telefono,
-        dui: editForm.dui,
+        dui: resolvedEditDui,
+        nacionalidad: editNacionalidad,
+        tipo_documento: editTipoDoc,
+        numero_residencia: editIsExtranjero && editNumRes ? editNumRes : null,
+        numero_pasaporte: editIsExtranjero && editNumPas ? editNumPas : null,
         direccion: editForm.direccion,
         seccional_id: targetSeccionalId,
         fecha_ingreso: editForm.fecha_ingreso || null,
@@ -877,7 +930,11 @@ export default function SocorristaProfile() {
           error.message?.includes('segundo_cargo_administrativo') ||
           error.message?.includes('contacto_emergencia') ||
           error.message?.includes('cargos_secundarios') ||
-          error.message?.includes('especialidades')
+          error.message?.includes('especialidades') ||
+          error.message?.includes('nacionalidad') ||
+          error.message?.includes('tipo_documento') ||
+          error.message?.includes('numero_residencia') ||
+          error.message?.includes('numero_pasaporte')
         ) {
           const {
             segundo_cargo_administrativo,
@@ -887,6 +944,10 @@ export default function SocorristaProfile() {
             contacto_emergencia_telefono_2,
             cargos_secundarios: _ignoredSec,
             especialidades: _ignoredEsp,
+            nacionalidad: _ignoredNac,
+            tipo_documento: _ignoredTipoDoc,
+            numero_residencia: _ignoredRes,
+            numero_pasaporte: _ignoredPas,
             ...fallbackPayload
           } = updatePayload;
           const { error: retryError } = await supabase
@@ -1552,11 +1613,137 @@ export default function SocorristaProfile() {
                   </div>
 
                   <div className="sm:col-span-3">
-                    <label className="block text-sm font-medium text-gray-700">DUI</label>
+                    <label className="block text-sm font-medium text-gray-700">Nacionalidad</label>
                     <div className="mt-1">
-                      <input type="text" value={editForm.dui || ''} name="dui" onChange={handleEditChange} placeholder="00000000-0" maxLength={10} className="shadow-sm focus:ring-primary focus:border-primary block w-full sm:text-sm border-gray-300 rounded-md p-2 border" />
+                      <select
+                        name="nacionalidad"
+                        value={
+                          NACIONALIDADES_COMUNES.some((n) => n.value === (editForm.nacionalidad || 'El Salvador'))
+                            ? editForm.nacionalidad || 'El Salvador'
+                            : 'Otra'
+                        }
+                        onChange={(e) => {
+                          const nextVal = e.target.value;
+                          const ext = !isSalvadoreno(nextVal === 'Otra' ? 'Extranjero' : nextVal);
+                          setEditForm((prev: any) => ({
+                            ...prev,
+                            nacionalidad: nextVal === 'Otra' ? 'Extranjero' : nextVal,
+                            tipo_documento: ext
+                              ? prev.tipo_documento === 'Pasaporte'
+                                ? 'Pasaporte'
+                                : 'Carnet de Residencia'
+                              : 'DUI',
+                          }));
+                        }}
+                        className="shadow-sm focus:ring-primary focus:border-primary block w-full sm:text-sm border-gray-300 rounded-md p-2 border bg-white"
+                      >
+                        {NACIONALIDADES_COMUNES.map((n) => (
+                          <option key={n.value} value={n.value}>
+                            {n.label}
+                          </option>
+                        ))}
+                      </select>
                     </div>
                   </div>
+
+                  {(!isSalvadoreno(editForm.nacionalidad) ||
+                    editForm.tipo_documento === 'Carnet de Residencia' ||
+                    editForm.tipo_documento === 'Pasaporte') ? (
+                    <>
+                      <div className="sm:col-span-3">
+                        <label className="block text-sm font-medium text-gray-700">Tipo de Documento</label>
+                        <select
+                          name="tipo_documento"
+                          value={
+                            editForm.tipo_documento === 'Pasaporte'
+                              ? 'Pasaporte'
+                              : 'Carnet de Residencia'
+                          }
+                          onChange={(e) => {
+                            const nextTipo = e.target.value as TipoDocumentoSocorrista;
+                            setEditForm((prev: any) => ({
+                              ...prev,
+                              tipo_documento: nextTipo,
+                              dui:
+                                nextTipo === 'Pasaporte'
+                                  ? prev.numero_pasaporte || prev.dui || ''
+                                  : prev.numero_residencia || prev.dui || '',
+                            }));
+                          }}
+                          className="mt-1 shadow-sm focus:ring-primary focus:border-primary block w-full sm:text-sm border-gray-300 rounded-md p-2 border bg-white"
+                        >
+                          <option value="Carnet de Residencia">Carnet de Residencia (El Salvador)</option>
+                          <option value="Pasaporte">Pasaporte</option>
+                        </select>
+                      </div>
+                      <div className="sm:col-span-3">
+                        <label className="block text-sm font-medium text-gray-700">
+                          {editForm.tipo_documento === 'Pasaporte'
+                            ? 'Número de Pasaporte'
+                            : 'Número de Carnet de Residencia'}
+                        </label>
+                        <input
+                          type="text"
+                          value={
+                            editForm.tipo_documento === 'Pasaporte'
+                              ? editForm.numero_pasaporte || editForm.dui || ''
+                              : editForm.numero_residencia || editForm.dui || ''
+                          }
+                          name={
+                            editForm.tipo_documento === 'Pasaporte'
+                              ? 'numero_pasaporte'
+                              : 'numero_residencia'
+                          }
+                          onChange={(e) => {
+                            const formatted = formatForeignDocumentInput(e.target.value);
+                            setEditForm((prev: any) => ({
+                              ...prev,
+                              [e.target.name]: formatted,
+                              dui: formatted,
+                            }));
+                          }}
+                          placeholder={
+                            editForm.tipo_documento === 'Pasaporte'
+                              ? 'Ej. A12345678'
+                              : 'Ej. RES-00123456'
+                          }
+                          maxLength={32}
+                          className="mt-1 shadow-sm focus:ring-primary focus:border-primary block w-full sm:text-sm border-gray-300 rounded-md p-2 border font-mono uppercase"
+                        />
+                      </div>
+                      <div className="sm:col-span-3">
+                        <label className="block text-sm font-medium text-gray-700">
+                          {editForm.tipo_documento === 'Pasaporte'
+                            ? 'Carnet de Residencia (opcional)'
+                            : 'Pasaporte (opcional)'}
+                        </label>
+                        <input
+                          type="text"
+                          value={
+                            editForm.tipo_documento === 'Pasaporte'
+                              ? editForm.numero_residencia || ''
+                              : editForm.numero_pasaporte || ''
+                          }
+                          name={
+                            editForm.tipo_documento === 'Pasaporte'
+                              ? 'numero_residencia'
+                              : 'numero_pasaporte'
+                          }
+                          onChange={handleEditChange}
+                          placeholder="Opcional"
+                          maxLength={32}
+                          className="mt-1 shadow-sm focus:ring-primary focus:border-primary block w-full sm:text-sm border-gray-300 rounded-md p-2 border font-mono uppercase"
+                        />
+                      </div>
+                    </>
+                  ) : (
+                    <div className="sm:col-span-3">
+                      <label className="block text-sm font-medium text-gray-700">DUI / Carnet Minoridad</label>
+                      <div className="mt-1">
+                        <input type="text" value={editForm.dui || ''} name="dui" onChange={handleEditChange} placeholder="00000000-0" maxLength={20} className="shadow-sm focus:ring-primary focus:border-primary block w-full sm:text-sm border-gray-300 rounded-md p-2 border" />
+                      </div>
+                    </div>
+                  )}
 
                   <div className="sm:col-span-6">
                     <label className="block text-sm font-medium text-gray-700">Dirección</label>
@@ -2036,10 +2223,39 @@ export default function SocorristaProfile() {
                 <dt className="text-sm font-medium text-gray-500">Teléfono</dt>
                 <dd className="mt-1 text-sm text-gray-900 sm:mt-0 sm:col-span-2">{socorrista.telefono}</dd>
               </div>
-              <div className="py-4 sm:py-5 sm:grid sm:grid-cols-3 sm:gap-4 sm:px-6">
-                <dt className="text-sm font-medium text-gray-500">DUI</dt>
-                <dd className="mt-1 text-sm text-gray-900 sm:mt-0 sm:col-span-2">{socorrista.dui || 'No registrado'}</dd>
-              </div>
+              {(() => {
+                const docInfo = getSocorristaDocumentoInfo(socorrista);
+                return (
+                  <>
+                    <div className="py-4 sm:py-5 sm:grid sm:grid-cols-3 sm:gap-4 sm:px-6">
+                      <dt className="text-sm font-medium text-gray-500">Nacionalidad</dt>
+                      <dd className="mt-1 text-sm text-gray-900 sm:mt-0 sm:col-span-2 flex items-center gap-2">
+                        <span>{docInfo.nacionalidad}</span>
+                        {docInfo.isExtranjero && (
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold bg-sky-100 text-sky-800">
+                            Extranjero residente
+                          </span>
+                        )}
+                      </dd>
+                    </div>
+                    <div className="py-4 sm:py-5 sm:grid sm:grid-cols-3 sm:gap-4 sm:px-6">
+                      <dt className="text-sm font-medium text-gray-500">{docInfo.etiquetaDocumento}</dt>
+                      <dd className="mt-1 text-sm text-gray-900 sm:mt-0 sm:col-span-2 space-y-1">
+                        <span className="font-mono">{docInfo.numeroDocumento || 'No registrado'}</span>
+                        {docInfo.isExtranjero &&
+                          docInfo.numeroResidencia &&
+                          docInfo.numeroPasaporte && (
+                            <p className="text-xs text-slate-500">
+                              {docInfo.tipoDocumento === 'Carnet de Residencia'
+                                ? `Pasaporte: ${docInfo.numeroPasaporte}`
+                                : `Residencia: ${docInfo.numeroResidencia}`}
+                            </p>
+                          )}
+                      </dd>
+                    </div>
+                  </>
+                );
+              })()}
               <div className="py-4 sm:py-5 sm:grid sm:grid-cols-3 sm:gap-4 sm:px-6">
                 <dt className="text-sm font-medium text-gray-500">Dirección</dt>
                 <dd className="mt-1 text-sm text-gray-900 sm:mt-0 sm:col-span-2">{socorrista.direccion}</dd>

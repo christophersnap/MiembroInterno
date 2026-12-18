@@ -776,6 +776,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         ? 'global'
         : 'usuario';
 
+      const roleCarnetScopeRaw = (permData?.permissions as any)?.alcance_solicitudes_carnet;
+      const defaultCarnetScope: ModuleScope =
+        roleCarnetScopeRaw === 'global' ||
+        roleCarnetScopeRaw === 'seccional' ||
+        roleCarnetScopeRaw === 'usuario'
+          ? roleCarnetScopeRaw
+          : finalMergedPerms.ver_todas_seccionales
+          ? 'global'
+          : currentRole === 'socorrista'
+          ? 'usuario'
+          : 'seccional';
+
       const resolvedScopes: Record<ScopedModuleKey, ModuleScope> = {
         formularios: isAdmin
           ? 'global'
@@ -788,7 +800,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           : (rawScopes.solicitudes_compra || (finalMergedPerms.ver_todas_seccionales ? 'global' : 'usuario')),
         solicitudes_carnet: isAdmin
           ? 'global'
-          : (rawScopes.solicitudes_carnet || (finalMergedPerms.ver_todas_seccionales ? 'global' : 'seccional')),
+          : (rawScopes.solicitudes_carnet === 'global' ||
+             rawScopes.solicitudes_carnet === 'seccional' ||
+             rawScopes.solicitudes_carnet === 'usuario'
+              ? rawScopes.solicitudes_carnet
+              : defaultCarnetScope),
         soporte: isAdmin
           ? 'global'
           : (rawScopes.soporte === 'global' || rawScopes.soporte === 'seccional' || rawScopes.soporte === 'usuario'

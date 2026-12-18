@@ -74,6 +74,8 @@ export interface SolicitudCarnetRecord {
   primer_apellido?: string | null;
   segundo_apellido?: string | null;
   carnet: string;
+  cargo_institucional?: string | null;
+  especialidades?: string[];
   seccional_id: number | null;
   seccional_nombre: string;
   tipo_solicitud: string;
@@ -102,6 +104,33 @@ export interface SolicitudCarnetRecord {
   source: 'db' | 'config';
   config_clave?: string;
   raw_config?: Record<string, any>;
+}
+
+function normalizeEspecialidadesList(rawEsp: unknown, fallbackSec?: unknown): string[] {
+  const parseAny = (val: unknown): string[] => {
+    if (!val) return [];
+    if (Array.isArray(val)) {
+      return val.map((v) => String(v || '').trim()).filter(Boolean);
+    }
+    if (typeof val === 'string') {
+      const trimmed = val.trim();
+      if (!trimmed) return [];
+      if (trimmed.startsWith('[')) {
+        try {
+          const parsed = JSON.parse(trimmed);
+          if (Array.isArray(parsed)) return parsed.map((v) => String(v || '').trim()).filter(Boolean);
+        } catch {}
+      }
+      return trimmed
+        .split(/[,;|]/)
+        .map((v) => v.trim())
+        .filter(Boolean);
+    }
+    return [];
+  };
+  const primary = parseAny(rawEsp);
+  if (primary.length > 0) return Array.from(new Set(primary));
+  return Array.from(new Set(parseAny(fallbackSec)));
 }
 
 const ESTADOS_CARNET = [
@@ -146,6 +175,7 @@ export default function SolicitudesCarnetTab() {
     userName,
     role,
     socorristaId,
+    socorristaCarnet,
     permissions,
     userSeccionalId,
     userSeccionalNombre,
@@ -169,6 +199,13 @@ export default function SolicitudesCarnetTab() {
   const [exporting, setExporting] = useState(false);
   const [feedbackError, setFeedbackError] = useState<string | null>(null);
   const [feedbackSuccess, setFeedbackSuccess] = useState<string | null>(null);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [bulkProcessing, setBulkProcessing] = useState(false);
+  const [bulkModal, setBulkModal] = useState<{
+    action: 'Aprobada' | 'En revisión' | 'Observada' | 'Completado' | 'Cancelada';
+    note: string;
+    syncPhotos: boolean;
+  } | null>(null);
   const [reactivacionModal, setReactivacionModal] = useState<{
     mode: 'request' | 'reactivate';
     target: SolicitudReactivacionTarget;
@@ -297,7 +334,7 @@ export default function SolicitudesCarnetTab() {
       const socLookup = new Map<number, any>();
 
       try {
-        const { data, error } = await supabase
+        let { data, error } = await supabase
           .from('solicitudes_carnet')
           .select(`
             *,
@@ -308,12 +345,40 @@ export default function SolicitudesCarnetTab() {
               segundo_nombre,
               primer_apellido,
               segundo_apellido,
+              cargo_institucional,
+              especialidades,
+              cargos_secundarios,
               foto_url,
               seccional_id,
               seccionales (id, nombre)
             )
           `)
           .order('fecha_solicitud', { ascending: false });
+
+        if (error) {
+          const fallbackRes = await supabase
+            .from('solicitudes_carnet')
+            .select(`
+              *,
+              socorristas (
+                id,
+                carnet,
+                primer_nombre,
+                segundo_nombre,
+                primer_apellido,
+                segundo_apellido,
+                cargo_institucional,
+                foto_url,
+                seccional_id,
+                seccionales (id, nombre)
+              )
+            `)
+            .order('fecha_solicitud', { ascending: false });
+          if (!fallbackRes.error) {
+            data = fallbackRes.data as any;
+            error = null;
+          }
+        }
 
         if (!error && data) {
           dbItems = data.map((row: any) => {
@@ -342,6 +407,11 @@ export default function SolicitudesCarnetTab() {
               primer_apellido: soc?.primer_apellido || null,
               segundo_apellido: soc?.segundo_apellido || null,
               carnet: soc?.carnet || 'S/C',
+              cargo_institucional: soc?.cargo_institucional || row.cargo_institucional || null,
+              especialidades: normalizeEspecialidadesList(
+                soc?.especialidades ?? row.especialidades,
+                soc?.cargos_secundarios
+              ),
               seccional_id: resolvedSecId,
               seccional_nombre: resolvedSecNombre,
               tipo_solicitud: row.tipo_solicitud || 'Nuevo',
@@ -451,17 +521,28 @@ export default function SolicitudesCarnetTab() {
 
       if (allMissingSocIds.length > 0) {
         try {
-          const { data: extraSocs } = await supabase
+          let { data: extraSocs, error: extraErr } = await supabase
             .from('socorristas')
-            .select('id, carnet, primer_nombre, segundo_nombre, primer_apellido, segundo_apellido, foto_url, seccional_id')
+            .select(
+              'id, carnet, primer_nombre, segundo_nombre, primer_apellido, segundo_apellido, cargo_institucional, especialidades, cargos_secundarios, foto_url, seccional_id'
+            )
             .in('id', allMissingSocIds.slice(0, 200));
+          if (extraErr) {
+            const fbExtra = await supabase
+              .from('socorristas')
+              .select(
+                'id, carnet, primer_nombre, segundo_nombre, primer_apellido, segundo_apellido, cargo_institucional, foto_url, seccional_id'
+              )
+              .in('id', allMissingSocIds.slice(0, 200));
+            extraSocs = fbExtra.data as any;
+          }
           if (extraSocs) {
             extraSocs.forEach((s: any) => socLookup.set(Number(s.id), s));
           }
         } catch {}
       }
 
-      // Enrich items with socLookup so socorrista_foto_actual & seccional_id are always available
+      // Enrich items with socLookup so cargo, especialidades, foto & seccional_id are always available
       const enrichItem = (item: SolicitudCarnetRecord): SolicitudCarnetRecord => {
         const soc = socLookup.get(item.socorrista_id);
         if (!soc) return item;
@@ -473,6 +554,10 @@ export default function SolicitudesCarnetTab() {
           item.seccional_nombre && item.seccional_nombre !== 'Sin Seccional'
             ? item.seccional_nombre
             : (secId ? secNameById.get(secId) : null) || 'Sin Seccional';
+        const resolvedEsp = normalizeEspecialidadesList(
+          item.especialidades?.length ? item.especialidades : soc.especialidades,
+          soc.cargos_secundarios
+        );
         return {
           ...item,
           socorrista_nombre:
@@ -482,6 +567,8 @@ export default function SolicitudesCarnetTab() {
           primer_apellido: item.primer_apellido || soc.primer_apellido || null,
           segundo_apellido: item.segundo_apellido || soc.segundo_apellido || null,
           carnet: item.carnet === 'S/C' && soc.carnet ? soc.carnet : item.carnet,
+          cargo_institucional: item.cargo_institucional || soc.cargo_institucional || null,
+          especialidades: resolvedEsp,
           seccional_id: secId,
           seccional_nombre: secName,
           socorrista_foto_actual: item.socorrista_foto_actual || soc.foto_url || null,
@@ -528,16 +615,34 @@ export default function SolicitudesCarnetTab() {
           }
           return false;
         }
-        // scope === 'usuario'
+        // scope === 'usuario' (solo solicitudes del propio usuario o vinculadas a su socorrista/carnet)
         const emailMatch =
           user?.email && item.solicitado_por_email && item.solicitado_por_email.toLowerCase() === user.email.toLowerCase();
         const nameMatch =
           userName && item.solicitado_por && item.solicitado_por.toLowerCase() === userName.toLowerCase();
-        const socMatch = socorristaId && item.socorrista_id === socorristaId;
-        return Boolean(emailMatch || nameMatch || socMatch);
+        const socMatch = Boolean(socorristaId && item.socorrista_id === socorristaId);
+        const carnetMatch = Boolean(
+          socorristaCarnet &&
+            item.carnet &&
+            item.carnet.trim().toUpperCase() === socorristaCarnet.trim().toUpperCase()
+        );
+        return Boolean(emailMatch || nameMatch || socMatch || carnetMatch);
       });
 
       setRecords(scoped);
+      setSelectedIds((prev) => {
+        if (prev.size === 0) return prev;
+        const validIds = new Set(
+          scoped
+            .filter((it) => !isClosedCarnetEstado(it.estado_solicitud))
+            .map((it) => String(it.id))
+        );
+        const next = new Set<string>();
+        prev.forEach((idKey) => {
+          if (validIds.has(idKey)) next.add(idKey);
+        });
+        return next;
+      });
     } catch (err) {
       console.error('Error loading solicitudes de carnet:', err);
     } finally {
@@ -559,6 +664,8 @@ export default function SolicitudesCarnetTab() {
         !q ||
         r.socorrista_nombre.toLowerCase().includes(q) ||
         r.carnet.toLowerCase().includes(q) ||
+        (r.cargo_institucional || '').toLowerCase().includes(q) ||
+        (r.especialidades || []).some((esp) => esp.toLowerCase().includes(q)) ||
         r.seccional_nombre.toLowerCase().includes(q) ||
         (r.motivo || '').toLowerCase().includes(q) ||
         (r.observaciones || '').toLowerCase().includes(q) ||
@@ -1205,6 +1312,210 @@ export default function SolicitudesCarnetTab() {
     }
   };
 
+  const selectableFilteredRecords = useMemo(
+    () => filteredRecords.filter((r) => !isClosedCarnetEstado(r.estado_solicitud)),
+    [filteredRecords]
+  );
+
+  const selectedRecords = useMemo(
+    () =>
+      records.filter(
+        (r) => selectedIds.has(String(r.id)) && !isClosedCarnetEstado(r.estado_solicitud)
+      ),
+    [records, selectedIds]
+  );
+
+  const toggleSelectRecord = (rec: SolicitudCarnetRecord) => {
+    if (!canEdit || isClosedCarnetEstado(rec.estado_solicitud)) return;
+    const key = String(rec.id);
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
+  const allVisibleSelectableChecked = useMemo(() => {
+    const visibleSelectable = paginatedRecords.filter((r) => !isClosedCarnetEstado(r.estado_solicitud));
+    if (visibleSelectable.length === 0) return false;
+    return visibleSelectable.every((r) => selectedIds.has(String(r.id)));
+  }, [paginatedRecords, selectedIds]);
+
+  const toggleSelectVisiblePage = () => {
+    const visibleSelectable = paginatedRecords.filter((r) => !isClosedCarnetEstado(r.estado_solicitud));
+    if (visibleSelectable.length === 0) return;
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (allVisibleSelectableChecked) {
+        visibleSelectable.forEach((r) => next.delete(String(r.id)));
+      } else {
+        visibleSelectable.forEach((r) => next.add(String(r.id)));
+      }
+      return next;
+    });
+  };
+
+  const selectAllFilteredSelectable = () => {
+    setSelectedIds(new Set(selectableFilteredRecords.map((r) => String(r.id))));
+  };
+
+  const clearSelection = () => setSelectedIds(new Set());
+
+  const executeBulkCarnetAction = async (
+    action: 'Aprobada' | 'En revisión' | 'Observada' | 'Completado' | 'Cancelada',
+    noteText = '',
+    syncPhotos = true
+  ) => {
+    if (!canEdit || selectedRecords.length === 0) return;
+    const cleanNote = noteText.trim();
+    if (action === 'Observada' && !cleanNote) {
+      setFeedbackError('Escribe una observación para aplicar en lote (por ejemplo sobre cargo, especialidades o fotografía).');
+      return;
+    }
+    if (action === 'Cancelada' && !cleanNote) {
+      setFeedbackError('Escribe el motivo de cancelación para cancelar en lote.');
+      return;
+    }
+
+    setBulkProcessing(true);
+    setFeedbackError(null);
+    setFeedbackSuccess(null);
+
+    const revisadoPor = userName || user?.email || 'Administración';
+    const fechaRev = getElSalvadorIsoTimestamp();
+    let okCount = 0;
+    let failCount = 0;
+
+    try {
+      for (const rec of selectedRecords) {
+        try {
+          if (action === 'Cancelada') {
+            const res = await cancelCarnetSolicitudSafe({
+              solicitudId: rec.id,
+              source: rec.source,
+              configClave: rec.config_clave,
+              motivo_cancelacion: cleanNote,
+              cancelado_por: revisadoPor,
+            });
+            if (!res.ok) throw new Error(res.error || 'Error al cancelar');
+            okCount += 1;
+            continue;
+          }
+
+          let savedEstado: string = action;
+          if (rec.source === 'db') {
+            const payload: Record<string, any> = {
+              estado_solicitud: action,
+              revisado_por: revisadoPor,
+              fecha_revision: fechaRev,
+              updated_at: fechaRev,
+            };
+            if (cleanNote) payload.observaciones = cleanNote;
+            if (action === 'Completado') {
+              payload.fecha_completado = fechaRev;
+              payload.completado_por = revisadoPor;
+            }
+            let { error } = await supabase
+              .from('solicitudes_carnet')
+              .update(payload)
+              .eq('id', rec.id);
+
+            if (error) {
+              const basePayload: Record<string, any> = {
+                estado_solicitud: action,
+                revisado_por: revisadoPor,
+                fecha_revision: fechaRev,
+              };
+              if (cleanNote) basePayload.observaciones = cleanNote;
+              const retry1 = await supabase
+                .from('solicitudes_carnet')
+                .update(basePayload)
+                .eq('id', rec.id);
+              error = retry1.error;
+
+              if (error && action === 'Completado') {
+                savedEstado = 'Completada';
+                const retry2 = await supabase
+                  .from('solicitudes_carnet')
+                  .update({ ...basePayload, estado_solicitud: 'Completada' })
+                  .eq('id', rec.id);
+                error = retry2.error;
+              }
+              if (error) {
+                const retryMin = await supabase
+                  .from('solicitudes_carnet')
+                  .update({ estado_solicitud: savedEstado })
+                  .eq('id', rec.id);
+                if (retryMin.error) throw retryMin.error;
+              }
+            }
+          } else if (rec.config_clave) {
+            const { data: existing } = await supabase
+              .from('configuracion')
+              .select('valor')
+              .eq('clave', rec.config_clave)
+              .maybeSingle();
+            const currentObj = existing?.valor ? JSON.parse(existing.valor) : {};
+            await supabase
+              .from('configuracion')
+              .update({
+                valor: JSON.stringify({
+                  ...currentObj,
+                  estado_solicitud: savedEstado,
+                  observaciones: cleanNote || currentObj.observaciones || null,
+                  revisado_por: revisadoPor,
+                  fecha_revision: fechaRev,
+                }),
+              })
+              .eq('clave', rec.config_clave);
+          }
+
+          if (syncPhotos && isAcceptedCarnetEstado(savedEstado) && rec.foto_url && rec.socorrista_id) {
+            await supabase
+              .from('socorristas')
+              .update({ foto_url: rec.foto_url })
+              .eq('id', rec.socorrista_id);
+          }
+          okCount += 1;
+        } catch (itemErr) {
+          console.error('Error en acción por lote de solicitud carnet:', rec.id, itemErr);
+          failCount += 1;
+        }
+      }
+
+      await logActivity(
+        `Aplicó acción en lote (${action}) a ${okCount} solicitudes de carnet`,
+        'SolicitudCarnet',
+        `LOTE_${okCount}`,
+        {
+          accion: action,
+          exitosas: okCount,
+          fallidas: failCount,
+          nota: cleanNote || null,
+        }
+      );
+
+      setBulkModal(null);
+      clearSelection();
+      window.dispatchEvent(new Event('solicitudes_updated'));
+      await loadData();
+
+      if (okCount > 0) {
+        setFeedbackSuccess(
+          `Acción en lote aplicada: ${okCount} solicitud${okCount === 1 ? '' : 'es'} marcada${okCount === 1 ? '' : 's'} como ${action}${
+            failCount > 0 ? ` (${failCount} con error)` : ''
+          }.`
+        );
+      }
+      if (failCount > 0 && okCount === 0) {
+        setFeedbackError('No se pudo actualizar ninguna de las solicitudes seleccionadas.');
+      }
+    } finally {
+      setBulkProcessing(false);
+    }
+  };
+
   const handleExportExcel = async () => {
     if (filteredRecords.length === 0) return;
     setExporting(true);
@@ -1216,6 +1527,8 @@ export default function SolicitudesCarnetTab() {
         'Fecha Solicitud': formatFechaSV(r.fecha_solicitud),
         Carnet: r.carnet,
         Socorrista: r.socorrista_nombre,
+        'Cargo Institucional': r.cargo_institucional || 'Sin cargo',
+        Especialidades: (r.especialidades || []).join(', ') || 'Sin especialidades',
         Seccional: r.seccional_nombre,
         'Tipo Solicitud': r.tipo_solicitud,
         Origen: r.es_lote ? `Lote (${r.lote_id || 'LOTE'})` : 'Individual',
@@ -1480,56 +1793,80 @@ export default function SolicitudesCarnetTab() {
           </button>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
+          <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-600">
+            <Filter className="w-3.5 h-3.5 text-emerald-600" />
+            <span>
+              Alcance activo:{' '}
+              <strong className="text-slate-900">
+                {scope === 'global'
+                  ? 'Global (todas las seccionales)'
+                  : scope === 'seccional'
+                  ? 'Por Seccional (todos los solicitantes de tu seccional)'
+                  : 'Por Usuario (solo tus propias solicitudes)'}
+              </strong>
+            </span>
+          </span>
+        </div>
+
+        <div
+          className={`grid grid-cols-1 sm:grid-cols-2 ${
+            scope === 'usuario' ? 'lg:grid-cols-2' : 'lg:grid-cols-4'
+          } gap-3`}
+        >
           <div className="relative">
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
             <input
               type="text"
-              placeholder="Buscar carnet, nombre, observación..."
+              placeholder="Buscar carnet, nombre, cargo, especialidad..."
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
               className="w-full pl-9 pr-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 outline-none"
             />
           </div>
 
-          <div>
-            <select
-              value={filterSeccional}
-              onChange={(e) => setFilterSeccional(e.target.value)}
-              className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 outline-none"
-            >
-              <option value="Todas">
-                {scope === 'global'
-                  ? 'Todas las Seccionales'
-                  : scope === 'seccional' && allowedSeccionalIds.length > 1
-                  ? `Todas mis Seccionales (${allowedSeccionalIds.length})`
-                  : 'Todas las Seccionales'}
-              </option>
-              {(scope === 'seccional' && allowedSeccionalIds.length > 0
-                ? seccionales.filter((s) => allowedSeccionalIds.includes(s.id))
-                : seccionales
-              ).map((s) => (
-                <option key={s.id} value={s.nombre}>
-                  {s.nombre}
+          {scope !== 'usuario' && (
+            <div>
+              <select
+                value={filterSeccional}
+                onChange={(e) => setFilterSeccional(e.target.value)}
+                className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 outline-none"
+              >
+                <option value="Todas">
+                  {scope === 'global'
+                    ? 'Todas las Seccionales'
+                    : scope === 'seccional' && allowedSeccionalIds.length > 1
+                    ? `Todas mis Seccionales (${allowedSeccionalIds.length})`
+                    : 'Todas las Seccionales'}
                 </option>
-              ))}
-            </select>
-          </div>
+                {(scope === 'seccional' && allowedSeccionalIds.length > 0
+                  ? seccionales.filter((s) => allowedSeccionalIds.includes(s.id))
+                  : seccionales
+                ).map((s) => (
+                  <option key={s.id} value={s.nombre}>
+                    {s.nombre}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
 
-          <div>
-            <select
-              value={filterUsuario}
-              onChange={(e) => setFilterUsuario(e.target.value)}
-              className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 outline-none"
-            >
-              <option value="Todos">Todos los Usuarios / Solicitantes</option>
-              {uniqueUsuarios.map((u) => (
-                <option key={u} value={u}>
-                  {u}
-                </option>
-              ))}
-            </select>
-          </div>
+          {scope !== 'usuario' && (
+            <div>
+              <select
+                value={filterUsuario}
+                onChange={(e) => setFilterUsuario(e.target.value)}
+                className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 outline-none"
+              >
+                <option value="Todos">Todos los Usuarios / Solicitantes</option>
+                {uniqueUsuarios.map((u) => (
+                  <option key={u} value={u}>
+                    {u}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
 
           <div>
             <select
@@ -1601,6 +1938,91 @@ export default function SolicitudesCarnetTab() {
         </div>
       </div>
 
+      {/* Bulk action bar for managers */}
+      {canEdit && selectedRecords.length > 0 && (
+        <div className="bg-slate-900 text-white rounded-2xl px-4 py-3 shadow-md flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2.5 text-xs">
+            <span className="inline-flex items-center justify-center px-2.5 py-1 rounded-lg bg-emerald-500/20 text-emerald-300 font-extrabold border border-emerald-400/30 tabular-nums">
+              {selectedRecords.length} seleccionada{selectedRecords.length === 1 ? '' : 's'}
+            </span>
+            {selectableFilteredRecords.length > selectedRecords.length && (
+              <button
+                type="button"
+                onClick={selectAllFilteredSelectable}
+                className="text-emerald-300 hover:text-emerald-200 underline underline-offset-2 font-semibold cursor-pointer"
+              >
+                Seleccionar las {selectableFilteredRecords.length} activas del filtro
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={clearSelection}
+              className="text-slate-300 hover:text-white font-semibold cursor-pointer"
+            >
+              Limpiar selección
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={bulkProcessing}
+              onClick={() =>
+                setBulkModal({ action: 'Aprobada', note: '', syncPhotos: true })
+              }
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+            >
+              <CheckCheck className="w-3.5 h-3.5" />
+              Aceptar / Aprobar
+            </button>
+            <button
+              type="button"
+              disabled={bulkProcessing}
+              onClick={() =>
+                executeBulkCarnetAction('En revisión', '', false)
+              }
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+            >
+              <Clock className="w-3.5 h-3.5" />
+              En revisión
+            </button>
+            <button
+              type="button"
+              disabled={bulkProcessing}
+              onClick={() =>
+                setBulkModal({ action: 'Observada', note: '', syncPhotos: false })
+              }
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+            >
+              <MessageSquare className="w-3.5 h-3.5" />
+              Observar
+            </button>
+            <button
+              type="button"
+              disabled={bulkProcessing}
+              onClick={() =>
+                setBulkModal({ action: 'Completado', note: '', syncPhotos: false })
+              }
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-700 hover:bg-slate-600 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+            >
+              <CheckCircle2 className="w-3.5 h-3.5" />
+              Completar
+            </button>
+            <button
+              type="button"
+              disabled={bulkProcessing}
+              onClick={() =>
+                setBulkModal({ action: 'Cancelada', note: '', syncPhotos: false })
+              }
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-700 hover:bg-rose-600 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+            >
+              <Ban className="w-3.5 h-3.5" />
+              Cancelar
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Table */}
       <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
         {loading ? (
@@ -1624,7 +2046,20 @@ export default function SolicitudesCarnetTab() {
             <table className="min-w-full divide-y divide-slate-100">
               <thead className="bg-slate-50/80">
                 <tr>
+                  {canEdit && (
+                    <th className="pl-4 pr-2 py-3 text-left w-10">
+                      <input
+                        type="checkbox"
+                        checked={allVisibleSelectableChecked}
+                        onChange={toggleSelectVisiblePage}
+                        disabled={paginatedRecords.every((r) => isClosedCarnetEstado(r.estado_solicitud))}
+                        title="Seleccionar solicitudes activas de esta página"
+                        className="w-4 h-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 cursor-pointer disabled:opacity-40"
+                      />
+                    </th>
+                  )}
                   <th className="px-4 py-3 text-left text-[11px] font-bold text-slate-500 uppercase tracking-wider">Elemento / Carnet</th>
+                  <th className="px-4 py-3 text-left text-[11px] font-bold text-slate-500 uppercase tracking-wider">Cargo y Especialidades</th>
                   <th className="px-4 py-3 text-left text-[11px] font-bold text-slate-500 uppercase tracking-wider">Seccional / Solicitante</th>
                   <th className="px-4 py-3 text-left text-[11px] font-bold text-slate-500 uppercase tracking-wider">Tipo / Motivo</th>
                   <th className="px-4 py-3 text-left text-[11px] font-bold text-slate-500 uppercase tracking-wider">Fecha</th>
@@ -1639,9 +2074,12 @@ export default function SolicitudesCarnetTab() {
                   const isCompleted = isCompletedCarnetEstado(rec.estado_solicitud);
                   const isCancelled = isCancelledCarnetEstado(rec.estado_solicitud);
                   const isClosed = isCompleted || isCancelled;
+                  const isSelected = !isClosed && selectedIds.has(String(rec.id));
                   const showRequesterObservedActions = canCorrectOrCancelObservedInline(rec);
 
-                  const rowClasses = isCancelled
+                  const rowClasses = isSelected
+                    ? 'bg-emerald-50/70 hover:bg-emerald-50 border-l-4 border-l-emerald-600'
+                    : isCancelled
                     ? 'bg-slate-200/85 hover:bg-slate-300/75 border-l-4 border-l-slate-700'
                     : isCompleted
                     ? rowUnread
@@ -1659,6 +2097,25 @@ export default function SolicitudesCarnetTab() {
                       }}
                       className={`transition-colors ${rowClasses}`}
                     >
+                      {canEdit && (
+                        <td
+                          className="pl-4 pr-2 py-3.5 whitespace-nowrap"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={isSelected}
+                            disabled={isClosed}
+                            onChange={() => toggleSelectRecord(rec)}
+                            title={
+                              isClosed
+                                ? 'Las solicitudes finalizadas o canceladas no pueden recibir acciones en lote'
+                                : 'Seleccionar para acción en lote'
+                            }
+                            className="w-4 h-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
+                          />
+                        </td>
+                      )}
                       <td className="px-4 py-3.5 whitespace-nowrap">
                         <div className="flex items-center gap-3">
                           <div className="relative shrink-0">
@@ -1744,6 +2201,42 @@ export default function SolicitudesCarnetTab() {
                                 );
                               })()}
                           </div>
+                        </div>
+                      </td>
+
+                      <td className="px-4 py-3.5 max-w-[240px]">
+                        <div className="space-y-1">
+                          <span
+                            className={`inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold border ${
+                              rec.cargo_institucional
+                                ? 'bg-emerald-50 text-emerald-900 border-emerald-200'
+                                : 'bg-amber-50 text-amber-800 border-amber-200'
+                            }`}
+                          >
+                            {rec.cargo_institucional || 'Sin cargo asignado'}
+                          </span>
+                          {rec.especialidades && rec.especialidades.length > 0 ? (
+                            <div className="flex flex-wrap gap-1">
+                              {rec.especialidades.slice(0, 3).map((esp) => (
+                                <span
+                                  key={esp}
+                                  className="inline-flex items-center px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200 text-[10px] font-medium leading-tight"
+                                >
+                                  {esp}
+                                </span>
+                              ))}
+                              {rec.especialidades.length > 3 && (
+                                <span
+                                  className="inline-flex items-center px-1.5 py-0.5 rounded bg-slate-200 text-slate-700 text-[10px] font-bold"
+                                  title={rec.especialidades.join(', ')}
+                                >
+                                  +{rec.especialidades.length - 3}
+                                </span>
+                              )}
+                            </div>
+                          ) : (
+                            <span className="text-[10px] text-slate-400 block">Sin especialidades</span>
+                          )}
                         </div>
                       </td>
 
@@ -2104,6 +2597,29 @@ export default function SolicitudesCarnetTab() {
                 <div className="space-y-1 text-xs min-w-0">
                   <p className="text-sm font-bold text-slate-900">{detailRecord.socorrista_nombre}</p>
                   <p className="text-slate-600">Seccional: <strong>{detailRecord.seccional_nombre}</strong></p>
+                  <p className="text-slate-600">
+                    Cargo institucional:{' '}
+                    <strong className={detailRecord.cargo_institucional ? 'text-emerald-900' : 'text-amber-700'}>
+                      {detailRecord.cargo_institucional || 'Sin cargo asignado'}
+                    </strong>
+                  </p>
+                  <div className="text-slate-600">
+                    <span>Especialidades: </span>
+                    {detailRecord.especialidades && detailRecord.especialidades.length > 0 ? (
+                      <div className="flex flex-wrap gap-1 mt-1">
+                        {detailRecord.especialidades.map((esp) => (
+                          <span
+                            key={esp}
+                            className="inline-flex px-2 py-0.5 rounded-md bg-slate-100 border border-slate-200 text-[11px] font-semibold text-slate-700"
+                          >
+                            {esp}
+                          </span>
+                        ))}
+                      </div>
+                    ) : (
+                      <strong className="text-slate-400">Ninguna registrada</strong>
+                    )}
+                  </div>
                   <p className="text-slate-600">Tipo: <strong>{detailRecord.tipo_solicitud}</strong></p>
                   {detailRecord.motivo && (
                     <p className="text-slate-600">Motivo: <strong>{detailRecord.motivo}</strong></p>
@@ -2487,13 +3003,62 @@ export default function SolicitudesCarnetTab() {
                 )}
               </div>
 
+              {/* Cargo institucional y especialidades del elemento */}
+              <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-1.5 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-slate-500 font-semibold">Cargo institucional:</span>
+                  <span className="font-bold text-slate-900">
+                    {editRecord.cargo_institucional || 'Sin cargo asignado'}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-slate-500 font-semibold block mb-1">Especialidades registradas:</span>
+                  {editRecord.especialidades && editRecord.especialidades.length > 0 ? (
+                    <div className="flex flex-wrap gap-1">
+                      {editRecord.especialidades.map((esp) => (
+                        <span
+                          key={esp}
+                          className="inline-flex px-2 py-0.5 rounded-md bg-white border border-slate-200 text-[11px] font-semibold text-slate-700"
+                        >
+                          {esp}
+                        </span>
+                      ))}
+                    </div>
+                  ) : (
+                    <span className="text-[11px] text-slate-400">Sin especialidades registradas</span>
+                  )}
+                </div>
+              </div>
+
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1.5">Observaciones</label>
+                <div className="flex flex-wrap gap-1.5 mb-2">
+                  {[
+                    'Corregir cargo institucional según rango oficial',
+                    'Actualizar o corregir especialidades registradas',
+                    'Subir nueva fotografía con fondo liso y uniforme',
+                    'Corregir nombre completo según DUI',
+                  ].map((snippet) => (
+                    <button
+                      key={snippet}
+                      type="button"
+                      onClick={() => {
+                        setEditEstado('Observada');
+                        setEditObservaciones((prev) =>
+                          prev.trim() ? `${prev.trim()}\n• ${snippet}` : snippet
+                        );
+                      }}
+                      className="px-2 py-1 rounded-lg bg-orange-50 hover:bg-orange-100 text-orange-800 border border-orange-200 text-[10px] font-semibold cursor-pointer"
+                    >
+                      + {snippet}
+                    </button>
+                  ))}
+                </div>
                 <textarea
                   rows={3}
                   value={editObservaciones}
                   onChange={(e) => setEditObservaciones(e.target.value)}
-                  placeholder="Ej. Foto con fondo oscuro, solicitar nueva fotografía con camisa blanca..."
+                  placeholder="Ej. Corregir cargo institucional, especialidades o solicitar nueva fotografía..."
                   className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 outline-none"
                 />
               </div>
@@ -2676,6 +3241,145 @@ export default function SolicitudesCarnetTab() {
               >
                 <Ban className="w-3.5 h-3.5" />
                 {cancelling ? 'Cancelando...' : 'Confirmar Cancelación'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Bulk action confirmation / observation modal */}
+      {bulkModal && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              executeBulkCarnetAction(bulkModal.action, bulkModal.note, bulkModal.syncPhotos);
+            }}
+            className="bg-white rounded-3xl max-w-md w-full overflow-hidden shadow-2xl border border-slate-200"
+          >
+            <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">
+                  Acción en lote: {bulkModal.action}
+                </h3>
+                <p className="text-2xs text-slate-500">
+                  Se aplicará a {selectedRecords.length} solicitud{selectedRecords.length === 1 ? '' : 'es'} activa{selectedRecords.length === 1 ? '' : 's'}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={bulkProcessing}
+                onClick={() => setBulkModal(null)}
+                className="w-8 h-8 rounded-full flex items-center justify-center text-slate-400 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4">
+              <div className="max-h-28 overflow-y-auto rounded-xl bg-slate-50 border border-slate-200 p-2.5 space-y-1">
+                {selectedRecords.map((rec) => (
+                  <div key={String(rec.id)} className="flex items-center justify-between gap-2 text-[11px]">
+                    <span className="font-semibold text-slate-800 truncate">{rec.socorrista_nombre}</span>
+                    <span className="font-mono text-slate-500 shrink-0">{rec.carnet}</span>
+                  </div>
+                ))}
+              </div>
+
+              {(bulkModal.action === 'Observada' || bulkModal.action === 'Cancelada') && (
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                    {bulkModal.action === 'Observada'
+                      ? 'Observación para los solicitantes *'
+                      : 'Motivo de cancelación *'}
+                  </label>
+                  {bulkModal.action === 'Observada' && (
+                    <div className="flex flex-wrap gap-1.5 mb-2">
+                      {[
+                        'Corregir cargo institucional según rango oficial',
+                        'Actualizar especialidades registradas',
+                        'Subir fotografía con fondo liso y uniforme',
+                      ].map((chip) => (
+                        <button
+                          key={chip}
+                          type="button"
+                          onClick={() =>
+                            setBulkModal((prev) =>
+                              prev
+                                ? {
+                                    ...prev,
+                                    note: prev.note.trim() ? `${prev.note.trim()}\n• ${chip}` : chip,
+                                  }
+                                : prev
+                            )
+                          }
+                          className="px-2 py-1 rounded-lg bg-orange-50 hover:bg-orange-100 text-orange-800 border border-orange-200 text-[10px] font-semibold cursor-pointer"
+                        >
+                          + {chip}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  <textarea
+                    rows={3}
+                    required
+                    value={bulkModal.note}
+                    onChange={(e) =>
+                      setBulkModal((prev) => (prev ? { ...prev, note: e.target.value } : prev))
+                    }
+                    placeholder={
+                      bulkModal.action === 'Observada'
+                        ? 'Indica qué deben corregir en las solicitudes seleccionadas...'
+                        : 'Indica el motivo por el cual se cancelan las solicitudes seleccionadas...'
+                    }
+                    className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:border-emerald-500 outline-none"
+                  />
+                </div>
+              )}
+
+              {bulkModal.action === 'Aprobada' && (
+                <label className="flex items-start gap-2.5 p-3 rounded-xl bg-emerald-50/70 border border-emerald-200/70 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={bulkModal.syncPhotos}
+                    onChange={(e) =>
+                      setBulkModal((prev) =>
+                        prev ? { ...prev, syncPhotos: e.target.checked } : prev
+                      )
+                    }
+                    className="mt-0.5 rounded border-emerald-300 text-emerald-600 focus:ring-emerald-500"
+                  />
+                  <span className="text-xs text-emerald-900">
+                    Sincronizar las fotografías aprobadas con el perfil oficial de cada socorrista.
+                  </span>
+                </label>
+              )}
+
+              {(bulkModal.action === 'Completado' || bulkModal.action === 'Cancelada') && (
+                <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2">
+                  Al marcar como <strong>{bulkModal.action}</strong>, las solicitudes quedarán cerradas y solo podrán reactivarse con permiso de reactivación.
+                </p>
+              )}
+            </div>
+
+            <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-100 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={bulkProcessing}
+                onClick={() => setBulkModal(null)}
+                className="px-4 py-2 text-xs font-semibold text-slate-600 hover:text-slate-900 cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={bulkProcessing}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-900 hover:bg-black text-white text-xs font-bold shadow-xs cursor-pointer disabled:opacity-50"
+              >
+                <CheckCheck className="w-3.5 h-3.5" />
+                {bulkProcessing
+                  ? 'Aplicando...'
+                  : `Confirmar (${selectedRecords.length})`}
               </button>
             </div>
           </form>

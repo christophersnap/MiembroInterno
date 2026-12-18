@@ -1707,6 +1707,51 @@ export default function Accesos() {
     }
   };
 
+  const handleChangeRoleCarnetScope = async (
+    roleName: string,
+    nextScope: 'global' | 'seccional' | 'usuario'
+  ) => {
+    if (roleName === 'admin') return;
+    const toggleId = `${roleName}:alcance_solicitudes_carnet`;
+    setTogglingQuickPermKey(toggleId);
+    try {
+      const targetRow = rolePermissions.find((r) => r.role === roleName);
+      const currentPerms = { ...(targetRow?.permissions || {}) };
+      const updatedPerms = { ...currentPerms, alcance_solicitudes_carnet: nextScope };
+
+      const { error } = await supabase
+        .from('role_permissions')
+        .upsert({ role: roleName, permissions: updatedPerms }, { onConflict: 'role' });
+
+      if (error) throw error;
+
+      setRolePermissions((prev) => {
+        const exists = prev.some((r) => r.role === roleName);
+        if (exists) {
+          return prev.map((r) => (r.role === roleName ? { ...r, permissions: updatedPerms } : r));
+        }
+        return [...prev, { role: roleName, permissions: updatedPerms }];
+      });
+
+      await logActivity(
+        `Actualizó alcance de solicitudes de carnet para rol ${roleName}`,
+        'PermisoRol',
+        roleName,
+        { alcance_solicitudes_carnet: nextScope }
+      );
+      notifyStatus(
+        `Alcance en Solicitudes de Carnet del rol «${roleName}» actualizado a ${
+          nextScope === 'global' ? 'Global' : nextScope === 'seccional' ? 'Por Seccional' : 'Por Usuario'
+        }.`,
+        'success'
+      );
+    } catch (err: any) {
+      notifyStatus(err?.message || 'No se pudo actualizar el alcance del rol.', 'error');
+    } finally {
+      setTogglingQuickPermKey(null);
+    }
+  };
+
   const handleSaveEmailConfig = async () => {
     setSavingEmailConfig(true);
     try {
@@ -4671,6 +4716,75 @@ NOTIFY pgrst, 'reload schema';`;
                         )}
                         <span>{rName}</span>
                       </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Alcance predeterminado de visualización en Solicitudes de Carnet por rol */}
+              <div className="p-4 sm:px-5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <span className="text-xs font-semibold text-slate-900 block">
+                      Alcance predeterminado en Solicitudes de Carnet por tipo de usuario
+                    </span>
+                    <span className="text-xs text-slate-500 block mt-0.5">
+                      <strong>Por Usuario</strong> muestra únicamente las solicitudes del propio elemento; <strong>Por Seccional</strong> muestra las de todos los solicitantes de su seccional; <strong>Global</strong> muestra todas. También editable individualmente por usuario.
+                    </span>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {(rolePermissions.length > 0
+                    ? rolePermissions.map((rp) => rp.role)
+                    : ['admin', 'director', 'instructor', 'socorrista']
+                  ).map((rName) => {
+                    const row = rolePermissions.find((rp) => rp.role === rName);
+                    const perms = (row?.permissions || {}) as Record<string, any>;
+                    const effectiveScope: 'global' | 'seccional' | 'usuario' =
+                      rName === 'admin'
+                        ? 'global'
+                        : perms.alcance_solicitudes_carnet === 'global' ||
+                          perms.alcance_solicitudes_carnet === 'seccional' ||
+                          perms.alcance_solicitudes_carnet === 'usuario'
+                        ? perms.alcance_solicitudes_carnet
+                        : perms.ver_todas_seccionales
+                        ? 'global'
+                        : rName === 'socorrista'
+                        ? 'usuario'
+                        : 'seccional';
+                    const isBusy = togglingQuickPermKey === `${rName}:alcance_solicitudes_carnet`;
+                    return (
+                      <div
+                        key={`carnet-scope-${rName}`}
+                        className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-50 border border-slate-200/80"
+                      >
+                        <span className="text-xs font-bold text-slate-800 capitalize truncate">
+                          {rName}
+                        </span>
+                        <div className="inline-flex bg-slate-200/70 p-0.5 rounded-lg gap-0.5 shrink-0">
+                          {(
+                            [
+                              { value: 'usuario', label: 'Por Usuario' },
+                              { value: 'seccional', label: 'Seccional' },
+                              { value: 'global', label: 'Global' },
+                            ] as const
+                          ).map((opt) => (
+                            <button
+                              key={opt.value}
+                              type="button"
+                              disabled={isBusy || rName === 'admin'}
+                              onClick={() => handleChangeRoleCarnetScope(rName, opt.value)}
+                              className={`px-2 py-1 rounded-md text-[11px] font-semibold transition-all whitespace-nowrap ${
+                                effectiveScope === opt.value
+                                  ? 'bg-white text-slate-900 shadow-2xs'
+                                  : 'text-slate-600 hover:text-slate-900'
+                              } ${rName === 'admin' ? 'opacity-70 cursor-not-allowed' : 'cursor-pointer'}`}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
                     );
                   })}
                 </div>

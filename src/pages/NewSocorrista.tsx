@@ -31,6 +31,12 @@ import {
   validateOnlyExtraKycFields,
 } from '../utils/conoceSocorrista';
 import { filterVisibleSeccionales, isMissingSeccionalV70ColumnError } from '../utils/seccionales';
+import {
+  NACIONALIDADES_COMUNES,
+  TipoDocumentoSocorrista,
+  formatForeignDocumentInput,
+  isSalvadoreno,
+} from '../utils/socorristaDocumento';
 
 export default function NewSocorrista() {
   const navigate = useNavigate();
@@ -81,6 +87,11 @@ export default function NewSocorrista() {
     cargo_administrativo: '',
     segundo_cargo_administrativo: '',
     dui: '',
+    nacionalidad: 'El Salvador',
+    nacionalidad_otra: '',
+    tipo_documento: 'DUI' as TipoDocumentoSocorrista,
+    numero_residencia: '',
+    numero_pasaporte: '',
     tipo_sangre: 'N/A',
     email: '',
     motorista_autorizado: false,
@@ -94,6 +105,9 @@ export default function NewSocorrista() {
   });
   const [esMayorDeEdad, setEsMayorDeEdad] = useState(true);
   const [tieneCarnetMinoridad, setTieneCarnetMinoridad] = useState(false);
+  const isExtranjero = !isSalvadoreno(
+    formData.nacionalidad === 'Otra' ? formData.nacionalidad_otra || 'Extranjero' : formData.nacionalidad
+  );
   const [countryCode, setCountryCode] = useState('+503');
   const [emergenciaCountryCode1, setEmergenciaCountryCode1] = useState('+503');
   const [emergenciaCountryCode2, setEmergenciaCountryCode2] = useState('+503');
@@ -317,27 +331,97 @@ export default function NewSocorrista() {
   const handleAgeChange = (esMayor: boolean) => {
     setEsMayorDeEdad(esMayor);
     if (!esMayor) {
-      setFormData(prev => ({
-        ...prev,
-        cargo_institucional: 'Aspirante a Socorrista',
-        dui: tieneCarnetMinoridad ? prev.dui : 'Menor de edad'
-      }));
+      setFormData(prev => {
+        const ext = !isSalvadoreno(prev.nacionalidad === 'Otra' ? prev.nacionalidad_otra || 'Extranjero' : prev.nacionalidad);
+        if (ext) {
+          return {
+            ...prev,
+            cargo_institucional: 'Aspirante a Socorrista',
+          };
+        }
+        return {
+          ...prev,
+          cargo_institucional: 'Aspirante a Socorrista',
+          tipo_documento: tieneCarnetMinoridad ? 'Carnet de Minoridad' : 'Menor sin documento',
+          dui: tieneCarnetMinoridad ? prev.dui : 'Menor de edad',
+        };
+      });
     } else {
-      setFormData(prev => ({
-        ...prev,
-        cargo_institucional: prev.cargo_institucional === 'Aspirante a Socorrista' ? '' : prev.cargo_institucional,
-        dui: prev.dui === 'Menor de edad' ? '' : prev.dui
-      }));
+      setFormData(prev => {
+        const ext = !isSalvadoreno(prev.nacionalidad === 'Otra' ? prev.nacionalidad_otra || 'Extranjero' : prev.nacionalidad);
+        return {
+          ...prev,
+          cargo_institucional: prev.cargo_institucional === 'Aspirante a Socorrista' ? '' : prev.cargo_institucional,
+          tipo_documento: ext
+            ? (prev.tipo_documento === 'Carnet de Residencia' || prev.tipo_documento === 'Pasaporte'
+                ? prev.tipo_documento
+                : 'Carnet de Residencia')
+            : 'DUI',
+          dui: prev.dui === 'Menor de edad' ? '' : prev.dui,
+        };
+      });
     }
   };
 
   const handleCarnetMinoridadChange = (tiene: boolean) => {
     setTieneCarnetMinoridad(tiene);
     if (!tiene) {
-      setFormData(prev => ({ ...prev, dui: 'Menor de edad' }));
+      setFormData(prev => ({ ...prev, tipo_documento: 'Menor sin documento', dui: 'Menor de edad' }));
     } else {
-      setFormData(prev => ({ ...prev, dui: '' }));
+      setFormData(prev => ({ ...prev, tipo_documento: 'Carnet de Minoridad', dui: '' }));
     }
+  };
+
+  const handleNacionalidadChange = (nextNac: string) => {
+    const ext = !isSalvadoreno(nextNac === 'Otra' ? 'Extranjero' : nextNac);
+    setFormError(null);
+    setFormData((prev) => {
+      if (ext) {
+        const nextTipo: TipoDocumentoSocorrista =
+          prev.tipo_documento === 'Pasaporte' ? 'Pasaporte' : 'Carnet de Residencia';
+        const nextDoc =
+          nextTipo === 'Pasaporte' ? prev.numero_pasaporte : prev.numero_residencia;
+        return {
+          ...prev,
+          nacionalidad: nextNac,
+          tipo_documento: nextTipo,
+          dui: nextDoc || '',
+        };
+      }
+      const nextTipo: TipoDocumentoSocorrista = esMayorDeEdad
+        ? 'DUI'
+        : tieneCarnetMinoridad
+        ? 'Carnet de Minoridad'
+        : 'Menor sin documento';
+      return {
+        ...prev,
+        nacionalidad: nextNac,
+        nacionalidad_otra: '',
+        tipo_documento: nextTipo,
+        numero_residencia: '',
+        numero_pasaporte: '',
+        dui: nextTipo === 'Menor sin documento' ? 'Menor de edad' : '',
+      };
+    });
+    setExtraKycData((prev) => ({
+      ...prev,
+      nacionalidad: nextNac === 'El Salvador' ? 'Salvadoreña' : nextNac === 'Otra' ? '' : nextNac,
+    }));
+  };
+
+  const handleTipoDocumentoExtranjeroChange = (nextTipo: TipoDocumentoSocorrista) => {
+    setFormError(null);
+    setFormData((prev) => {
+      if (nextTipo === 'Menor sin documento') {
+        return { ...prev, tipo_documento: nextTipo, dui: 'Menor de edad' };
+      }
+      const docVal = nextTipo === 'Pasaporte' ? prev.numero_pasaporte : prev.numero_residencia;
+      return {
+        ...prev,
+        tipo_documento: nextTipo,
+        dui: docVal || '',
+      };
+    });
   };
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) => {
@@ -352,7 +436,31 @@ export default function NewSocorrista() {
       value = value.toUpperCase();
     }
 
-    if (name === 'dui' || name === 'licencia_vehiculo_numero' || name === 'licencia_moto_numero') {
+    if (name === 'dui') {
+      if (!isExtranjero && formData.tipo_documento === 'DUI') {
+        value = formatDUI(value);
+      } else {
+        value = formatForeignDocumentInput(value);
+      }
+    }
+
+    if (name === 'numero_residencia' || name === 'numero_pasaporte') {
+      value = formatForeignDocumentInput(value);
+      setFormError(null);
+      setFormData((prev) => {
+        const next = { ...prev, [name]: value };
+        if (
+          (name === 'numero_residencia' && prev.tipo_documento === 'Carnet de Residencia') ||
+          (name === 'numero_pasaporte' && prev.tipo_documento === 'Pasaporte')
+        ) {
+          next.dui = value;
+        }
+        return next;
+      });
+      return;
+    }
+
+    if (name === 'licencia_vehiculo_numero' || name === 'licencia_moto_numero') {
       value = formatDUI(value);
     }
 
@@ -736,7 +844,31 @@ export default function NewSocorrista() {
         nextId = maxIdData[0].id + 1;
       }
 
-      const { tiene_licencia_vehiculo, tiene_licencia_moto, ...restFormData } = formData;
+      const {
+        tiene_licencia_vehiculo,
+        tiene_licencia_moto,
+        nacionalidad_otra,
+        ...restFormData
+      } = formData;
+
+      const resolvedNacionalidad =
+        formData.nacionalidad === 'Otra'
+          ? (nacionalidad_otra || 'Extranjero').trim()
+          : formData.nacionalidad || 'El Salvador';
+      const resolvedTipoDoc: TipoDocumentoSocorrista = isExtranjero
+        ? formData.tipo_documento
+        : esMayorDeEdad
+        ? 'DUI'
+        : tieneCarnetMinoridad
+        ? 'Carnet de Minoridad'
+        : 'Menor sin documento';
+      const resolvedPrimaryDoc = isExtranjero
+        ? resolvedTipoDoc === 'Menor sin documento'
+          ? 'Menor de edad'
+          : resolvedTipoDoc === 'Pasaporte'
+          ? (formData.numero_pasaporte || formData.dui || '').trim()
+          : (formData.numero_residencia || formData.dui || '').trim()
+        : formData.dui.trim();
 
       const cleanEmergenciaTel1 = composePhoneWithCountry(emergenciaCountryCode1, restFormData.contacto_emergencia_telefono);
       const cleanEmergenciaTel2 = composePhoneWithCountry(emergenciaCountryCode2, restFormData.contacto_emergencia_telefono_2);
@@ -744,6 +876,11 @@ export default function NewSocorrista() {
       const insertData = {
         ...(nextId ? { id: nextId } : {}),
         ...restFormData,
+        dui: resolvedPrimaryDoc,
+        nacionalidad: resolvedNacionalidad,
+        tipo_documento: resolvedTipoDoc,
+        numero_residencia: isExtranjero && formData.numero_residencia.trim() ? formData.numero_residencia.trim() : null,
+        numero_pasaporte: isExtranjero && formData.numero_pasaporte.trim() ? formData.numero_pasaporte.trim() : null,
         primer_nombre: cleanPrimerNombre,
         segundo_nombre: cleanSegundoNombre,
         primer_apellido: cleanPrimerApellido,
@@ -777,7 +914,11 @@ export default function NewSocorrista() {
           error.message?.includes('segundo_cargo_administrativo') ||
           error.message?.includes('contacto_emergencia') ||
           error.message?.includes('cargos_secundarios') ||
-          error.message?.includes('especialidades')
+          error.message?.includes('especialidades') ||
+          error.message?.includes('nacionalidad') ||
+          error.message?.includes('tipo_documento') ||
+          error.message?.includes('numero_residencia') ||
+          error.message?.includes('numero_pasaporte')
         ) {
           const {
             segundo_cargo_administrativo,
@@ -787,6 +928,10 @@ export default function NewSocorrista() {
             contacto_emergencia_telefono_2,
             cargos_secundarios: _ignoredSec,
             especialidades: _ignoredEsp,
+            nacionalidad: _ignoredNac,
+            tipo_documento: _ignoredTipoDoc,
+            numero_residencia: _ignoredRes,
+            numero_pasaporte: _ignoredPas,
             ...fallbackData
           } = insertData;
           const { data: retryData, error: retryError } = await supabase
@@ -1332,6 +1477,42 @@ export default function NewSocorrista() {
               </div>
 
               <div className="sm:grid sm:grid-cols-3 sm:gap-4 sm:items-start sm:border-t sm:border-gray-200 sm:pt-5">
+                <label className="block text-sm font-medium text-gray-700 sm:mt-px sm:pt-2">
+                  Nacionalidad <span className="text-red-500">*</span>
+                </label>
+                <div className="mt-1 sm:mt-0 sm:col-span-2 space-y-2">
+                  <select
+                    name="nacionalidad"
+                    value={formData.nacionalidad}
+                    onChange={(e) => handleNacionalidadChange(e.target.value)}
+                    className="max-w-lg block w-full shadow-sm focus:ring-primary focus:border-primary sm:max-w-xs sm:text-sm border-gray-300 rounded-md border p-2 bg-white"
+                  >
+                    {NACIONALIDADES_COMUNES.map((nac) => (
+                      <option key={nac.value} value={nac.value}>
+                        {nac.label}
+                      </option>
+                    ))}
+                  </select>
+                  {formData.nacionalidad === 'Otra' && (
+                    <input
+                      type="text"
+                      name="nacionalidad_otra"
+                      required
+                      value={formData.nacionalidad_otra}
+                      onChange={handleChange}
+                      placeholder="Escriba el país o nacionalidad (ej. Argentina, Italia...)"
+                      className="max-w-lg block w-full shadow-sm focus:ring-primary focus:border-primary sm:max-w-xs sm:text-sm border-gray-300 rounded-md border p-2"
+                    />
+                  )}
+                  {isExtranjero && (
+                    <p className="text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-1.5 max-w-md">
+                      Elemento extranjero con residencia en El Salvador: seleccione su Carnet de Residencia o Pasaporte. Al registrarse como usuario, el sistema detectará este documento para verificar su identidad.
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              <div className="sm:grid sm:grid-cols-3 sm:gap-4 sm:items-start sm:border-t sm:border-gray-200 sm:pt-5">
                 <label className="block text-sm font-medium text-gray-700 sm:mt-px sm:pt-2">¿Es mayor de edad?</label>
                 <div className="mt-1 sm:mt-0 sm:col-span-2 flex space-x-4">
                   <button
@@ -1351,7 +1532,7 @@ export default function NewSocorrista() {
                 </div>
               </div>
 
-              {!esMayorDeEdad && (
+              {!isExtranjero && !esMayorDeEdad && (
                 <div className="sm:grid sm:grid-cols-3 sm:gap-4 sm:items-start sm:border-t sm:border-gray-200 sm:pt-5">
                   <label className="block text-sm font-medium text-gray-700 sm:mt-px sm:pt-2">¿Tiene carnet de minoridad?</label>
                   <div className="mt-1 sm:mt-0 sm:col-span-2 flex space-x-4">
@@ -1373,38 +1554,187 @@ export default function NewSocorrista() {
                 </div>
               )}
 
-              <div className="sm:grid sm:grid-cols-3 sm:gap-4 sm:items-start sm:border-t sm:border-gray-200 sm:pt-5">
-                <label className="block text-sm font-medium text-gray-700 sm:mt-px sm:pt-2">DUI / Carnet Minoridad <span className="text-red-500">*</span></label>
-                <div className="mt-1 sm:mt-0 sm:col-span-2 space-y-2.5">
-                  <input
-                    type="text"
-                    name="dui"
-                    required
-                    value={formData.dui}
-                    onChange={handleChange}
-                    placeholder={esMayorDeEdad ? "00000000-0" : "Ingrese carnet o 'Menor de edad'"}
-                    maxLength={esMayorDeEdad ? 10 : 50}
-                    disabled={!esMayorDeEdad && !tieneCarnetMinoridad}
-                    className={`max-w-lg block w-full shadow-sm focus:ring-primary focus:border-primary sm:max-w-xs sm:text-sm border-gray-300 rounded-md border p-2 ${(!esMayorDeEdad && !tieneCarnetMinoridad) ? 'bg-gray-100 cursor-not-allowed' : ''} ${duiDuplicates.length > 0 ? 'border-rose-500 ring-1 ring-rose-500 bg-rose-50/40' : ''}`}
-                  />
+              {isExtranjero ? (
+                <>
+                  <div className="sm:grid sm:grid-cols-3 sm:gap-4 sm:items-start sm:border-t sm:border-gray-200 sm:pt-5">
+                    <label className="block text-sm font-medium text-gray-700 sm:mt-px sm:pt-2">
+                      Documento principal <span className="text-red-500">*</span>
+                    </label>
+                    <div className="mt-1 sm:mt-0 sm:col-span-2 flex flex-wrap gap-2">
+                      {(
+                        [
+                          { value: 'Carnet de Residencia', label: 'Carnet de Residencia (El Salvador)' },
+                          { value: 'Pasaporte', label: 'Pasaporte' },
+                          ...(!esMayorDeEdad
+                            ? [{ value: 'Menor sin documento', label: 'Menor sin documento' }]
+                            : []),
+                        ] as { value: TipoDocumentoSocorrista; label: string }[]
+                      ).map((opt) => (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          onClick={() => handleTipoDocumentoExtranjeroChange(opt.value)}
+                          className={`px-3.5 py-2 text-xs sm:text-sm font-medium rounded-md border cursor-pointer ${
+                            formData.tipo_documento === opt.value
+                              ? 'bg-primary text-white border-primary'
+                              : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
 
-                  {checkingDui && (
-                    <p className="text-xs text-slate-500">Verificando documento en todas las seccionales...</p>
-                  )}
+                  {formData.tipo_documento !== 'Menor sin documento' && (
+                    <div className="sm:grid sm:grid-cols-3 sm:gap-4 sm:items-start sm:border-t sm:border-gray-200 sm:pt-5">
+                      <label className="block text-sm font-medium text-gray-700 sm:mt-px sm:pt-2">
+                        {formData.tipo_documento === 'Pasaporte'
+                          ? 'Número de Pasaporte'
+                          : 'Número de Carnet de Residencia'}{' '}
+                        <span className="text-red-500">*</span>
+                      </label>
+                      <div className="mt-1 sm:mt-0 sm:col-span-2 space-y-3">
+                        <input
+                          type="text"
+                          name={
+                            formData.tipo_documento === 'Pasaporte'
+                              ? 'numero_pasaporte'
+                              : 'numero_residencia'
+                          }
+                          required
+                          value={
+                            formData.tipo_documento === 'Pasaporte'
+                              ? formData.numero_pasaporte
+                              : formData.numero_residencia
+                          }
+                          onChange={handleChange}
+                          placeholder={
+                            formData.tipo_documento === 'Pasaporte'
+                              ? 'Ej. A12345678'
+                              : 'Ej. RES-00123456'
+                          }
+                          maxLength={32}
+                          className={`max-w-lg block w-full shadow-sm focus:ring-primary focus:border-primary sm:max-w-xs sm:text-sm border-gray-300 rounded-md border p-2 font-mono uppercase ${
+                            duiDuplicates.length > 0 ? 'border-rose-500 ring-1 ring-rose-500 bg-rose-50/40' : ''
+                          }`}
+                        />
 
-                  {duiDuplicates.length > 0 && (
-                    <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-300 space-y-2 max-w-xl">
-                      <div className="flex items-start gap-2">
-                        <ShieldAlert className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
                         <div>
-                          <p className="text-xs font-bold text-rose-900">
-                            Documento ya registrado en la institución (registro bloqueado)
-                          </p>
-                          <p className="text-[11px] text-rose-800">
-                            Este número de DUI o carnet de minoridad ya pertenece a un elemento existente:
-                          </p>
+                          <label className="block text-xs font-medium text-gray-500 mb-1">
+                            {formData.tipo_documento === 'Pasaporte'
+                              ? 'Número de Carnet de Residencia (opcional)'
+                              : 'Número de Pasaporte (opcional)'}
+                          </label>
+                          <input
+                            type="text"
+                            name={
+                              formData.tipo_documento === 'Pasaporte'
+                                ? 'numero_residencia'
+                                : 'numero_pasaporte'
+                            }
+                            value={
+                              formData.tipo_documento === 'Pasaporte'
+                                ? formData.numero_residencia
+                                : formData.numero_pasaporte
+                            }
+                            onChange={handleChange}
+                            placeholder={
+                              formData.tipo_documento === 'Pasaporte'
+                                ? 'Opcional: número de residencia en El Salvador'
+                                : 'Opcional: número de pasaporte'
+                            }
+                            maxLength={32}
+                            className="max-w-lg block w-full shadow-sm focus:ring-primary focus:border-primary sm:max-w-xs sm:text-sm border-gray-300 rounded-md border p-2 font-mono uppercase"
+                          />
                         </div>
+
+                        {checkingDui && (
+                          <p className="text-xs text-slate-500">Verificando documento en todas las seccionales...</p>
+                        )}
+
+                        {duiDuplicates.length > 0 && (
+                          <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-300 space-y-2 max-w-xl">
+                            <div className="flex items-start gap-2">
+                              <ShieldAlert className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                              <div>
+                                <p className="text-xs font-bold text-rose-900">
+                                  Documento ya registrado en la institución (registro bloqueado)
+                                </p>
+                                <p className="text-[11px] text-rose-800">
+                                  Este número de documento ya pertenece a un elemento existente:
+                                </p>
+                              </div>
+                            </div>
+                            {duiDuplicates.map((m: any) => {
+                              const secName = Array.isArray(m.seccionales)
+                                ? m.seccionales[0]?.nombre
+                                : m.seccionales?.nombre;
+                              return (
+                                <div
+                                  key={m.id}
+                                  className="flex items-center justify-between gap-2 bg-white px-3 py-2 rounded-lg border border-rose-200 text-xs"
+                                >
+                                  <div className="min-w-0">
+                                    <p className="font-bold text-slate-900 truncate">
+                                      {[m.primer_nombre, m.segundo_nombre, m.primer_apellido, m.segundo_apellido]
+                                        .filter(Boolean)
+                                        .join(' ')}
+                                    </p>
+                                    <p className="text-[11px] text-slate-600">
+                                      Carnet: <span className="font-mono font-semibold">{m.carnet || 'N/A'}</span> • Seccional: <strong>{secName || 'N/A'}</strong> • Estado: {m.estado}
+                                    </p>
+                                  </div>
+                                  <Link
+                                    to={`/socorristas/${m.id}`}
+                                    target="_blank"
+                                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-rose-100 hover:bg-rose-200 text-rose-900 font-semibold text-[11px] shrink-0"
+                                  >
+                                    Ver perfil
+                                    <ExternalLink className="w-3 h-3" />
+                                  </Link>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
                       </div>
+                    </div>
+                  )}
+                </>
+              ) : (
+                <div className="sm:grid sm:grid-cols-3 sm:gap-4 sm:items-start sm:border-t sm:border-gray-200 sm:pt-5">
+                  <label className="block text-sm font-medium text-gray-700 sm:mt-px sm:pt-2">DUI / Carnet Minoridad <span className="text-red-500">*</span></label>
+                  <div className="mt-1 sm:mt-0 sm:col-span-2 space-y-2.5">
+                    <input
+                      type="text"
+                      name="dui"
+                      required
+                      value={formData.dui}
+                      onChange={handleChange}
+                      placeholder={esMayorDeEdad ? "00000000-0" : "Ingrese carnet o 'Menor de edad'"}
+                      maxLength={esMayorDeEdad ? 10 : 50}
+                      disabled={!esMayorDeEdad && !tieneCarnetMinoridad}
+                      className={`max-w-lg block w-full shadow-sm focus:ring-primary focus:border-primary sm:max-w-xs sm:text-sm border-gray-300 rounded-md border p-2 ${(!esMayorDeEdad && !tieneCarnetMinoridad) ? 'bg-gray-100 cursor-not-allowed' : ''} ${duiDuplicates.length > 0 ? 'border-rose-500 ring-1 ring-rose-500 bg-rose-50/40' : ''}`}
+                    />
+
+                    {checkingDui && (
+                      <p className="text-xs text-slate-500">Verificando documento en todas las seccionales...</p>
+                    )}
+
+                    {duiDuplicates.length > 0 && (
+                      <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-300 space-y-2 max-w-xl">
+                        <div className="flex items-start gap-2">
+                          <ShieldAlert className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                          <div>
+                            <p className="text-xs font-bold text-rose-900">
+                              Documento ya registrado en la institución (registro bloqueado)
+                            </p>
+                            <p className="text-[11px] text-rose-800">
+                              Este número de DUI o carnet de minoridad ya pertenece a un elemento existente:
+                            </p>
+                          </div>
+                        </div>
                       {duiDuplicates.map((m: any) => {
                         const secName = Array.isArray(m.seccionales)
                           ? m.seccionales[0]?.nombre
@@ -1438,6 +1768,7 @@ export default function NewSocorrista() {
                   )}
                 </div>
               </div>
+              )}
 
               <div className="sm:grid sm:grid-cols-3 sm:gap-4 sm:items-start sm:border-t sm:border-gray-200 sm:pt-5">
                 <label className="block text-sm font-medium text-gray-700 sm:mt-px sm:pt-2">Dirección</label>

@@ -404,6 +404,13 @@ export default function PermisosIndividualesModal({
         ? cp.view_soporte_seccional
         : Boolean(baseRolePermissions.view_soporte_seccional);
 
+    const resolveDefaultCarnetScope = (roleName: string, permsObj: Record<string, any>): ModuleScope => {
+      const explicit = permsObj?.alcance_solicitudes_carnet;
+      if (explicit === 'global' || explicit === 'seccional' || explicit === 'usuario') return explicit;
+      if (permsObj?.ver_todas_seccionales) return 'global';
+      return roleName === 'socorrista' ? 'usuario' : 'seccional';
+    };
+
     return {
       formularios:
         rawScopes.formularios || (baseRolePermissions.ver_todos_formularios ? 'global' : 'usuario'),
@@ -415,7 +422,7 @@ export default function PermisosIndividualesModal({
         (baseRolePermissions.ver_todas_seccionales ? 'global' : 'usuario'),
       solicitudes_carnet:
         rawScopes.solicitudes_carnet ||
-        (baseRolePermissions.ver_todas_seccionales ? 'global' : 'seccional'),
+        resolveDefaultCarnetScope(user.role || 'socorrista', baseRolePermissions as any),
       soporte:
         rawScopes.soporte ||
         (effSoporteGlobal ? 'global' : effSoporteSec ? 'seccional' : 'usuario'),
@@ -581,7 +588,16 @@ export default function PermisosIndividualesModal({
       solicitudes_compra:
         srcScopes.solicitudes_compra || (srcRolePerms.ver_todas_seccionales ? 'global' : 'usuario'),
       solicitudes_carnet:
-        srcScopes.solicitudes_carnet || (srcRolePerms.ver_todas_seccionales ? 'global' : 'seccional'),
+        srcScopes.solicitudes_carnet ||
+        ((srcRolePerms as any)?.alcance_solicitudes_carnet === 'global' ||
+        (srcRolePerms as any)?.alcance_solicitudes_carnet === 'seccional' ||
+        (srcRolePerms as any)?.alcance_solicitudes_carnet === 'usuario'
+          ? (srcRolePerms as any).alcance_solicitudes_carnet
+          : srcRolePerms.ver_todas_seccionales
+          ? 'global'
+          : (source.role || 'socorrista') === 'socorrista'
+          ? 'usuario'
+          : 'seccional'),
       soporte:
         srcScopes.soporte || (srcSoporteGlobal ? 'global' : srcSoporteSec ? 'seccional' : 'usuario'),
     });
@@ -743,8 +759,8 @@ export default function PermisosIndividualesModal({
     });
   };
 
-  // Nivel rápido: Global vs Seccional vs Según Rol
-  const generalScopePreset = useMemo<'global' | 'seccional' | 'rol'>(() => {
+  // Nivel rápido: Global vs Seccional vs Por Usuario vs Según Rol
+  const generalScopePreset = useMemo<'global' | 'seccional' | 'usuario' | 'rol'>(() => {
     const isAllScopesGlobal =
       moduleScopes.formularios === 'global' &&
       moduleScopes.solicitudes_combustible === 'global' &&
@@ -761,6 +777,17 @@ export default function PermisosIndividualesModal({
       return 'global';
     }
 
+    const isAllScopesUsuario =
+      moduleScopes.formularios === 'usuario' &&
+      moduleScopes.solicitudes_combustible === 'usuario' &&
+      moduleScopes.solicitudes_compra === 'usuario' &&
+      moduleScopes.solicitudes_carnet === 'usuario' &&
+      moduleScopes.soporte === 'usuario';
+
+    if (isAllScopesUsuario && secConfig.mode !== 'all') {
+      return 'usuario';
+    }
+
     if (
       secConfig.mode === 'default' &&
       customOverrides.ver_todas_seccionales === undefined &&
@@ -773,7 +800,7 @@ export default function PermisosIndividualesModal({
     return 'seccional';
   }, [secConfig.mode, moduleScopes, createScopes, customOverrides, baseRolePermissions]);
 
-  const applyQuickGeneralScope = (preset: 'global' | 'seccional' | 'rol') => {
+  const applyQuickGeneralScope = (preset: 'global' | 'seccional' | 'usuario' | 'rol') => {
     if (preset === 'global') {
       setCustomOverrides((prev) => ({
         ...prev,
@@ -840,14 +867,44 @@ export default function PermisosIndividualesModal({
       return;
     }
 
+    if (preset === 'usuario') {
+      setCustomOverrides((prev) => ({
+        ...prev,
+        ver_todas_seccionales: false,
+        ver_todos_formularios: false,
+        view_soporte_historial: false,
+        view_soporte_seccional: false,
+      }));
+      setSecConfig({ mode: 'default', seccionales: {} });
+      setModuleScopes({
+        formularios: 'usuario',
+        solicitudes_combustible: 'usuario',
+        solicitudes_compra: 'usuario',
+        solicitudes_carnet: 'usuario',
+        soporte: 'usuario',
+      });
+      return;
+    }
+
     // Restablecer a Rol
+    const roleDefaultCarnetScope: ModuleScope =
+      (baseRolePermissions as any)?.alcance_solicitudes_carnet === 'global' ||
+      (baseRolePermissions as any)?.alcance_solicitudes_carnet === 'seccional' ||
+      (baseRolePermissions as any)?.alcance_solicitudes_carnet === 'usuario'
+        ? (baseRolePermissions as any).alcance_solicitudes_carnet
+        : baseRolePermissions.ver_todas_seccionales
+        ? 'global'
+        : selectedRole === 'socorrista'
+        ? 'usuario'
+        : 'seccional';
+
     setCustomOverrides({});
     setSecConfig({ mode: 'default', seccionales: {} });
     setModuleScopes({
       formularios: baseRolePermissions.ver_todos_formularios ? 'global' : 'usuario',
       solicitudes_combustible: baseRolePermissions.ver_todas_seccionales ? 'global' : 'usuario',
       solicitudes_compra: baseRolePermissions.ver_todas_seccionales ? 'global' : 'usuario',
-      solicitudes_carnet: baseRolePermissions.ver_todas_seccionales ? 'global' : 'seccional',
+      solicitudes_carnet: roleDefaultCarnetScope,
       soporte: baseRolePermissions.view_soporte_historial
         ? 'global'
         : baseRolePermissions.view_soporte_seccional
@@ -1190,7 +1247,7 @@ export default function PermisosIndividualesModal({
                   Nivel general del usuario
                 </p>
                 <div className="bg-white rounded-2xl border border-slate-200/80 p-3.5 space-y-2.5">
-                  <div className="bg-slate-100 p-1 rounded-xl grid grid-cols-3 gap-1">
+                  <div className="bg-slate-100 p-1 rounded-xl grid grid-cols-2 sm:grid-cols-4 gap-1">
                     <button
                       type="button"
                       onClick={() => applyQuickGeneralScope('global')}
@@ -1215,6 +1272,17 @@ export default function PermisosIndividualesModal({
                     </button>
                     <button
                       type="button"
+                      onClick={() => applyQuickGeneralScope('usuario')}
+                      className={`py-2 px-3 rounded-lg text-xs font-semibold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+                        generalScopePreset === 'usuario'
+                          ? 'bg-white text-slate-900 shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      Por Usuario
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => applyQuickGeneralScope('rol')}
                       className={`py-2 px-3 rounded-lg text-xs font-semibold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
                         generalScopePreset === 'rol'
@@ -1228,6 +1296,8 @@ export default function PermisosIndividualesModal({
                   <p className="text-xs text-slate-500 px-0.5">
                     {generalScopePreset === 'global'
                       ? 'Accede y gestiona información de todas las seccionales a nivel nacional.'
+                      : generalScopePreset === 'usuario'
+                      ? 'Solo visualiza sus propias solicitudes y registros personales (ideal para socorristas).'
                       : generalScopePreset === 'rol'
                       ? `Hereda automáticamente los permisos estándar del rol ${selectedRole}.`
                       : 'Acceso delimitado a las seccionales y módulos seleccionados abajo.'}
@@ -1762,10 +1832,19 @@ export default function PermisosIndividualesModal({
                                       : 'text-slate-600 hover:text-slate-900'
                                   }`}
                                 >
-                                  Solo propios
+                                  Por Usuario (Solo propios)
                                 </button>
                               </div>
                             </div>
+                            {mod.key === 'solicitudes_carnet' && (
+                              <p className="text-[11px] text-slate-500 leading-snug">
+                                {currentScope === 'usuario'
+                                  ? 'Alcance Por Usuario: solo verá las solicitudes de carnet realizadas por este usuario o vinculadas a su propio carnet.'
+                                  : currentScope === 'seccional'
+                                  ? 'Alcance Por Seccional: verá las solicitudes de carnet de todos los usuarios pertenecientes a las seccionales seleccionadas.'
+                                  : 'Alcance Global: verá todas las solicitudes de carnet de la institución.'}
+                              </p>
+                            )}
 
                             {/* Selección de seccionales visibles si eligió "Por Seccional" */}
                             {currentScope === 'seccional' && (

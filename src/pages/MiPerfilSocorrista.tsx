@@ -38,6 +38,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { logActivity } from '../lib/logger';
 import { formatFechaHoraSV, formatFechaSV, getElSalvadorIsoTimestamp } from '../utils/dateUtils';
 import { optimizeImageForUpload, getExtensionFromFile } from '../utils/imageOptimizer';
+import { getSocorristaDocumentoInfo } from '../utils/socorristaDocumento';
 import {
   EDITABLE_PERFIL_FIELDS,
   EDITABLE_PERFIL_FIELD_LABELS,
@@ -1238,12 +1239,26 @@ export default function MiPerfilSocorrista() {
                   value={socorrista.carnet || 'No asignado'}
                   mono
                 />
-                <InfoRow
-                  icon={<FileText className="w-4 h-4 text-slate-500" />}
-                  label="DUI"
-                  value={socorrista.dui || 'No registrado'}
-                  mono
-                />
+                {(() => {
+                  const docInfo = getSocorristaDocumentoInfo(socorrista);
+                  return (
+                    <>
+                      {docInfo.isExtranjero && (
+                        <InfoRow
+                          icon={<User className="w-4 h-4 text-sky-600" />}
+                          label="Nacionalidad"
+                          value={`${docInfo.nacionalidad} (Extranjero residente)`}
+                        />
+                      )}
+                      <InfoRow
+                        icon={<FileText className="w-4 h-4 text-slate-500" />}
+                        label={docInfo.etiquetaDocumento}
+                        value={docInfo.numeroDocumento || 'No registrado'}
+                        mono
+                      />
+                    </>
+                  );
+                })()}
                 <InfoRow
                   icon={<Calendar className="w-4 h-4 text-slate-500" />}
                   label="Fecha de nacimiento"

@@ -188,3 +188,344 @@ export async function fetchSeccionalesSafe<T extends Record<string, any> = Secci
   const filtered = includeHidden ? rows : filterVisibleSeccionales(rows);
   return { data: filtered, error };
 }
+
+export const DEPARTAMENTOS_EL_SALVADOR = [
+  'San Salvador',
+  'La Libertad',
+  'Chalatenango',
+  'Cuscatlán',
+  'Santa Ana',
+  'Ahuachapán',
+  'Sonsonate',
+  'San Miguel',
+  'Usulután',
+  'Morazán',
+  'La Unión',
+  'La Paz',
+  'Cabañas',
+  'San Vicente',
+] as const;
+
+export type DepartamentoElSalvador = (typeof DEPARTAMENTOS_EL_SALVADOR)[number];
+
+function normalizeGeoText(raw?: string | null): string {
+  return String(raw || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+const DEPARTAMENTO_HINTS_BY_CANONICAL: Record<DepartamentoElSalvador, string[]> = {
+  'San Salvador': [
+    'san salvador',
+    'soyapango',
+    'mejicanos',
+    'apopa',
+    'ilopango',
+    'ciudad delgado',
+    'delgado',
+    'cuscatancingo',
+    'ayutuxtepeque',
+    'san marcos',
+    'san martin',
+    'tonacatepeque',
+    'aguilares',
+    'nejapa',
+    'guazapa',
+    'el paisnal',
+    'panchimalco',
+    'rosario de mora',
+    'santiago texacuangos',
+    'santo tomas',
+    'san bartolo',
+    'altavista',
+    'zacamil',
+    'escalon',
+    'santa anita',
+    'centro historico',
+  ],
+  'La Libertad': [
+    'la libertad',
+    'santa tecla',
+    'antiguo cuscatlan',
+    'nuevo cuscatlan',
+    'colon',
+    'lourdes',
+    'quezaltepeque',
+    'san juan opico',
+    'opico',
+    'zaragoza',
+    'ciudad arce',
+    'san jose villanueva',
+    'huizucar',
+    'tamanique',
+    'teotepeque',
+    'chiltiupan',
+    'comasagua',
+    'jayaque',
+    'jicalapa',
+    'sacacoyo',
+    'san matias',
+    'san pablo tacachico',
+    'talnique',
+    'tepecoyo',
+  ],
+  Chalatenango: [
+    'chalatenango',
+    'nueva concepcion',
+    'tejutla',
+    'la palma',
+    'san ignacio',
+    'el paraiso',
+    'agua caliente',
+    'amayo',
+    'la reina',
+    'dulce nombre de maria',
+    'concepcion quezaltepeque',
+    'san rafael',
+    'san miguel de mercedes',
+  ],
+  'Cuscatlán': [
+    'cuscatlan',
+    'cojutepeque',
+    'suchitoto',
+    'san pedro perulapan',
+    'san bartolome perulapia',
+    'san jose guayabal',
+    'san rafael cedros',
+    'monte san juan',
+    'santa cruz michapa',
+    'tenancingo',
+    'oratorio de concepcion',
+    'candelaria',
+  ],
+  'Santa Ana': [
+    'santa ana',
+    'metapan',
+    'chalchuapa',
+    'coatepeque',
+    'el congo',
+    'texistepeque',
+    'candelaria de la frontera',
+    'san sebastian salitrillo',
+    'santiago de la frontera',
+    'masahuat',
+    'el porvenir',
+  ],
+  'Ahuachapán': [
+    'ahuachapan',
+    'atiquizaya',
+    'jujutla',
+    'cara sucia',
+    'san francisco menendez',
+    'tacuba',
+    'apaneca',
+    'concepcion de ataco',
+    'ataco',
+    'turin',
+    'el refugio',
+    'guaymango',
+    'san lorenzo',
+    'san pedro puxtla',
+  ],
+  Sonsonate: [
+    'sonsonate',
+    'acajutla',
+    'izalco',
+    'armenia',
+    'juayua',
+    'nahuizalco',
+    'sonzacate',
+    'san antonio del monte',
+    'san julian',
+    'santa catarina masahuat',
+    'santa isabel ishuatan',
+    'salcoatitan',
+    'santo domingo de guzman',
+    'caluco',
+    'cuisnahuat',
+    'nahulingo',
+  ],
+  'San Miguel': [
+    'san miguel',
+    'chinameca',
+    'ciudad barrios',
+    'el transito',
+    'lolotique',
+    'moncagua',
+    'nueva guadalupe',
+    'chapeltique',
+    'chirilagua',
+    'comacaran',
+    'sesori',
+    'san rafael oriente',
+    'san jorge',
+    'quelep',
+    'quelepa',
+    'uluzapa',
+    'uluzuapa',
+  ],
+  'Usulután': [
+    'usulutan',
+    'berlin',
+    'jiquilisco',
+    'santiago de maria',
+    'jucuapa',
+    'puerto el triunfo',
+    'alegria',
+    'mercedes umana',
+    'santa elena',
+    'santa maria',
+    'concepcion batres',
+    'ereguayquin',
+    'ozatlan',
+    'tecapan',
+    'triunfo',
+    'san agustin',
+    'san buenaventura',
+    'san dionisio',
+    'estanzuelas',
+    'nueva granada',
+  ],
+  'Morazán': [
+    'morazan',
+    'san francisco gotera',
+    'gotera',
+    'perquin',
+    'jocoro',
+    'corinto',
+    'osicala',
+    'sociedad',
+    'delicias de concepcion',
+    'cacaopera',
+    'chilanga',
+    'el divisadero',
+    'guatajiagua',
+    'jocoaitique',
+    'meanguera',
+    'torola',
+    'yamabal',
+  ],
+  'La Unión': [
+    'la union',
+    'santa rosa de lima',
+    'anamoros',
+    'intipuca',
+    'conchagua',
+    'el carmen',
+    'pasaquina',
+    'poloros',
+    'san alejo',
+    'lislique',
+    'nueva esparta',
+    'meanguera del golfo',
+    'yayantique',
+    'yucuaiquin',
+  ],
+  'La Paz': [
+    'la paz',
+    'zacatecoluca',
+    'olocuilta',
+    'san luis talpa',
+    'santiago nonualco',
+    'san pedro nonualco',
+    'san juan nonualco',
+    'san pedro masahuat',
+    'san luis la herradura',
+    'la herradura',
+    'el rosario',
+    'cuyultitan',
+    'san antonio masahuat',
+    'san francisco chinameca',
+    'san juan talpa',
+    'san juan tepezontes',
+    'san miguel tepezontes',
+    'san rafael obrajuello',
+    'san rafael obrajuelo',
+    'santa maria ostuma',
+    'tapalhuaca',
+  ],
+  'Cabañas': [
+    'cabanas',
+    'ilobasco',
+    'sensuntepeque',
+    'victoria',
+    'guacotecti',
+    'san isidro',
+    'tejutepeque',
+    'jutiapa',
+    'dolores',
+    'cinquera',
+  ],
+  'San Vicente': [
+    'san vicente',
+    'tecoluca',
+    'apastepeque',
+    'san sebastian',
+    'san ildefonso',
+    'san esteban catarina',
+    'san lorenzo',
+    'santa clara',
+    'santo domingo',
+    'tepetitan',
+    'verapaz',
+    'guadalupe',
+    'san cayetano istepeque',
+  ],
+};
+
+/**
+ * Detecta el departamento canónico de El Salvador (de los 14 departamentos del filtro)
+ * a partir del campo `departamento` (incluso si incluye nuevos municipios/distritos como
+ * "San Salvador Centro", "La Libertad Sur", "Santa Ana Oeste", etc.) y opcionalmente
+ * de pistas adicionales como nombre o dirección de la seccional.
+ */
+export function resolveDepartamentoElSalvador(
+  rawDepartamento?: string | null,
+  extraHints?: (string | null | undefined)[]
+): DepartamentoElSalvador | null {
+  const candidates = [rawDepartamento, ...(extraHints || [])]
+    .map((c) => normalizeGeoText(c))
+    .filter(Boolean);
+
+  if (candidates.length === 0) return null;
+
+  // 1. Priorizar coincidencia exacta o prefijo directo con el nombre de uno de los 14 departamentos
+  //    (ej. "San Salvador Centro" -> "San Salvador", "La Libertad Costa" -> "La Libertad")
+  for (const text of candidates) {
+    for (const dep of DEPARTAMENTOS_EL_SALVADOR) {
+      const normDep = normalizeGeoText(dep);
+      if (
+        text === normDep ||
+        text.startsWith(`${normDep} `) ||
+        text.includes(` ${normDep} `) ||
+        text.endsWith(` ${normDep}`)
+      ) {
+        return dep;
+      }
+    }
+  }
+
+  // 2. Coincidencia por municipios / distritos conocidos
+  for (const text of candidates) {
+    for (const dep of DEPARTAMENTOS_EL_SALVADOR) {
+      const hints = DEPARTAMENTO_HINTS_BY_CANONICAL[dep];
+      for (const hint of hints) {
+        if (
+          text === hint ||
+          text.startsWith(`${hint} `) ||
+          text.includes(` ${hint} `) ||
+          text.endsWith(` ${hint}`)
+        ) {
+          return dep;
+        }
+      }
+    }
+  }
+
+  return null;
+}
+

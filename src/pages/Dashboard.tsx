@@ -394,6 +394,33 @@ export default function Dashboard() {
             });
           }
 
+          // Ordenar méritos por fecha más reciente del acontecimiento / misión (no por fecha de entrada)
+          const parseMeritoDateMs = (raw: unknown): number => {
+            if (!raw) return 0;
+            const str = String(raw).trim();
+            if (!str) return 0;
+            const isoMatch = /^(\d{4})-(\d{2})-(\d{2})/.exec(str);
+            if (isoMatch) {
+              return new Date(Number(isoMatch[1]), Number(isoMatch[2]) - 1, Number(isoMatch[3])).getTime();
+            }
+            const dmyMatch = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(str);
+            if (dmyMatch) {
+              return new Date(Number(dmyMatch[3]), Number(dmyMatch[2]) - 1, Number(dmyMatch[1])).getTime();
+            }
+            const parsed = new Date(str).getTime();
+            return Number.isNaN(parsed) ? 0 : parsed;
+          };
+
+          listMeritos = [...listMeritos].sort((a: any, b: any) => {
+            const eventA = parseMeritoDateMs(a.fecha_evento || a.fecha_merito || a.fecha_otorgamiento);
+            const eventB = parseMeritoDateMs(b.fecha_evento || b.fecha_merito || b.fecha_otorgamiento);
+            if (eventB !== eventA) return eventB - eventA;
+            const createdA = parseMeritoDateMs(a.created_at);
+            const createdB = parseMeritoDateMs(b.created_at);
+            if (createdB !== createdA) return createdB - createdA;
+            return Number(b.id || 0) - Number(a.id || 0);
+          });
+
           // Enriquecer fotos de elementos asignados desde la lista en vivo de socorristas
           const socById = new Map<number, any>();
           const socByCarnet = new Map<string, any>();
@@ -1770,7 +1797,7 @@ export default function Dashboard() {
                     {sec.title || 'Méritos y Condecoraciones Institucionales'}
                   </h3>
                   <span className="px-2 py-0.5 rounded-full text-3xs font-extrabold uppercase bg-amber-50 text-amber-800 border border-amber-200">
-                    Último mérito agregado
+                    Misión / acontecimiento más reciente
                   </span>
                 </div>
                 <p className="text-xs text-gray-500 font-medium">

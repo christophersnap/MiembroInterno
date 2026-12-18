@@ -34,8 +34,10 @@ import {
 } from '../utils/phoneFormat';
 import {
   buildSocorristaFullName,
+  DEPARTAMENTOS_EL_SALVADOR,
   formatCarnetMask,
   isMissingSeccionalV70ColumnError,
+  resolveDepartamentoElSalvador,
 } from '../utils/seccionales';
 import SpreadsheetBulkImportModal, {
   downloadSpreadsheetTemplate,
@@ -549,7 +551,10 @@ export default function Seccionales() {
       estado: seccional.estado || 'Activa',
       oculta: Boolean(seccional.oculta),
       correo: seccional.correo || '',
-      departamento: seccional.departamento || '',
+      departamento:
+        resolveDepartamentoElSalvador(seccional.departamento, [seccional.nombre, seccional.direccion]) ||
+        seccional.departamento ||
+        '',
       zona: seccional.zona || 'Central',
       google_maps_url: seccional.google_maps_url || '',
       waze_url: seccional.waze_url || '',
@@ -740,13 +745,35 @@ export default function Seccionales() {
 
   const hiddenCount = seccionales.filter((s) => Boolean(s.oculta)).length;
 
+  const getCanonicalDepartamento = (s: any): string =>
+    resolveDepartamentoElSalvador(s?.departamento, [s?.nombre, s?.direccion]) ||
+    String(s?.departamento || '').trim();
+
+  const departmentCounts = DEPARTAMENTOS_EL_SALVADOR.reduce<Record<string, number>>((acc, dep) => {
+    acc[dep] = 0;
+    return acc;
+  }, {});
+  seccionales.forEach((s) => {
+    if (!canEdit && Boolean(s.oculta)) return;
+    if (canEdit && !showHidden && Boolean(s.oculta)) return;
+    if (filterZona && s.zona !== filterZona) return;
+    const dep = getCanonicalDepartamento(s);
+    if (dep && dep in departmentCounts) {
+      departmentCounts[dep] += 1;
+    }
+  });
+
   const filteredSeccionales = seccionales.filter((s) => {
     if (!canEdit && Boolean(s.oculta)) return false;
     if (canEdit && !showHidden && Boolean(s.oculta)) return false;
     if (filterZona && s.zona !== filterZona) return false;
-    if (filterDepartamento && s.departamento !== filterDepartamento) return false;
+    if (filterDepartamento) {
+      const detectedDep = getCanonicalDepartamento(s);
+      if (detectedDep !== filterDepartamento) return false;
+    }
     if (searchQuery.trim()) {
       const q = searchQuery.trim().toLowerCase();
+      const detectedDep = getCanonicalDepartamento(s);
       const haystack = [
         s.nombre,
         s.director,
@@ -754,6 +781,7 @@ export default function Seccionales() {
         s.subdirector,
         s.subdirector_carnet,
         s.departamento,
+        detectedDep,
         s.zona,
         s.correo,
       ]
@@ -854,6 +882,7 @@ export default function Seccionales() {
       label: 'Departamento',
       aliases: ['depto'],
       example: 'Santa Ana',
+      transform: (v) => (v ? resolveDepartamentoElSalvador(v) || v : ''),
     },
     {
       key: 'direccion',
@@ -1120,20 +1149,12 @@ export default function Seccionales() {
               className="block w-full border-slate-200 bg-slate-50 focus:bg-white rounded-xl focus:ring-2 focus:ring-primary/20 focus:border-primary text-sm border px-3 py-2 outline-none"
             >
               <option value="">Todos los Departamentos</option>
-              <option value="San Salvador">San Salvador</option>
-              <option value="La Libertad">La Libertad</option>
-              <option value="Chalatenango">Chalatenango</option>
-              <option value="Cuscatlán">Cuscatlán</option>
-              <option value="Santa Ana">Santa Ana</option>
-              <option value="Ahuachapán">Ahuachapán</option>
-              <option value="Sonsonate">Sonsonate</option>
-              <option value="San Miguel">San Miguel</option>
-              <option value="Usulután">Usulután</option>
-              <option value="Morazán">Morazán</option>
-              <option value="La Unión">La Unión</option>
-              <option value="La Paz">La Paz</option>
-              <option value="Cabañas">Cabañas</option>
-              <option value="San Vicente">San Vicente</option>
+              {DEPARTAMENTOS_EL_SALVADOR.map((dep) => (
+                <option key={dep} value={dep}>
+                  {dep}
+                  {departmentCounts[dep] > 0 ? ` (${departmentCounts[dep]})` : ''}
+                </option>
+              ))}
             </select>
           </div>
 
@@ -1231,20 +1252,11 @@ export default function Seccionales() {
                       className="block w-full text-sm border-slate-300 rounded-xl border px-3 py-2 focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none"
                     >
                       <option value="">Seleccione Departamento</option>
-                      <option value="San Salvador">San Salvador</option>
-                      <option value="La Libertad">La Libertad</option>
-                      <option value="Chalatenango">Chalatenango</option>
-                      <option value="Cuscatlán">Cuscatlán</option>
-                      <option value="Santa Ana">Santa Ana</option>
-                      <option value="Ahuachapán">Ahuachapán</option>
-                      <option value="Sonsonate">Sonsonate</option>
-                      <option value="San Miguel">San Miguel</option>
-                      <option value="Usulután">Usulután</option>
-                      <option value="Morazán">Morazán</option>
-                      <option value="La Unión">La Unión</option>
-                      <option value="La Paz">La Paz</option>
-                      <option value="Cabañas">Cabañas</option>
-                      <option value="San Vicente">San Vicente</option>
+                      {DEPARTAMENTOS_EL_SALVADOR.map((dep) => (
+                        <option key={dep} value={dep}>
+                          {dep}
+                        </option>
+                      ))}
                     </select>
                   </div>
                   <div className="sm:col-span-6">

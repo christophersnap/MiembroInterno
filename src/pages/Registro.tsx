@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import {
   Shield,
@@ -32,18 +32,29 @@ interface VerifiedCarnetInfo {
   seccional_id: number | null;
   seccional_nombre: string;
   tiene_dui: boolean;
+  tipo_documento?: string;
+  es_extranjero?: boolean;
   estado_socorrista: string;
+}
+
+interface DetectedDocInfo {
+  encontrado: boolean;
+  tiene_documento: boolean;
+  tipo_documento: string;
+  etiqueta_documento: string;
+  es_extranjero: boolean;
 }
 
 export default function Registro() {
   const { logos } = useSettings();
 
-  // Paso 1: Verificación por carnet + fecha de nacimiento + últimos 4 dígitos del DUI (si tiene)
+  // Paso 1: Verificación por carnet + fecha de nacimiento + últimos 4 caracteres del documento (DUI / Residencia / Pasaporte)
   const [step, setStep] = useState<1 | 2>(1);
   const [carnet, setCarnet] = useState('');
   const [fechaNacimiento, setFechaNacimiento] = useState('');
   const [duiUltimos4, setDuiUltimos4] = useState('');
   const [duiRequiredHint, setDuiRequiredHint] = useState(false);
+  const [detectedDoc, setDetectedDoc] = useState<DetectedDocInfo | null>(null);
   const [verifying, setVerifying] = useState(false);
   const [verifiedInfo, setVerifiedInfo] = useState<VerifiedCarnetInfo | null>(null);
 
@@ -73,6 +84,47 @@ export default function Registro() {
   const soloTexto = (val: string) =>
     val.replace(/[^a-zA-ZáéíóúÁÉÍÓÚñÑüÜ\s]/g, '').toUpperCase();
 
+  // Auto-detectar tipo de documento del carnet (DUI, Carnet de Minoridad, Carnet de Residencia o Pasaporte)
+  useEffect(() => {
+    const cleanCarnet = normalizeCarnetInput(carnet);
+    if (!/^CVS-\d{4}-[A-Z0-9]{2}$/.test(cleanCarnet)) {
+      setDetectedDoc(null);
+      return;
+    }
+
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      try {
+        const { data, error: rpcErr } = await supabase.rpc('consultar_tipo_documento_por_carnet', {
+          p_carnet: cleanCarnet,
+        });
+        if (cancelled || rpcErr || !data?.ok || !data?.encontrado) return;
+        setDetectedDoc({
+          encontrado: true,
+          tiene_documento: Boolean(data.tiene_documento),
+          tipo_documento: String(data.tipo_documento || 'DUI'),
+          etiqueta_documento: String(data.etiqueta_documento || data.tipo_documento || 'DUI'),
+          es_extranjero: Boolean(data.es_extranjero),
+        });
+      } catch {
+        // Silencioso si aún no se ejecuta la migración 80
+      }
+    }, 320);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [carnet]);
+
+  const isForeignOrAlphaDoc = Boolean(
+    detectedDoc?.es_extranjero ||
+      detectedDoc?.tipo_documento === 'Carnet de Residencia' ||
+      detectedDoc?.tipo_documento === 'Pasaporte' ||
+      detectedDoc?.tipo_documento === 'Carnet de Minoridad'
+  );
+  const activeDocLabel = detectedDoc?.etiqueta_documento || 'DUI';
+
   const handleCarnetChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     setCarnet(normalizeCarnetInput(e.target.value));
     setError(null);
@@ -81,7 +133,9 @@ export default function Registro() {
   };
 
   const handleDui4Change = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const raw = e.target.value.replace(/\D/g, '').slice(0, 4);
+    const raw = isForeignOrAlphaDoc
+      ? e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 4)
+      : e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 4);
     setDuiUltimos4(raw);
     setError(null);
   };
@@ -111,7 +165,9 @@ export default function Registro() {
       return;
     }
     if (duiUltimos4.trim() !== '' && duiUltimos4.trim().length !== 4) {
-      setError('Si ingresas los últimos dígitos de tu DUI, deben ser exactamente 4 números.');
+      setError(
+        `Si ingresas los últimos caracteres de tu ${activeDocLabel}, deben ser exactamente 4 caracteres.`
+      );
       return;
     }
 
@@ -127,13 +183,22 @@ export default function Registro() {
         const msg = String(rpcErr.message || '').toLowerCase();
         if (msg.includes('could not find the function') || msg.includes('does not exist') || rpcErr.code === 'PGRST202') {
           throw new Error(
-            'El servicio de verificación por carnet aún no está activado en la base de datos. Solicita al administrador ejecutar la Migración SQL 64.'
+            'El servicio de verificación por carnet aún no está activado en la base de datos. Solicita al administrador ejecutar la Migración SQL 80.'
           );
         }
         throw rpcErr;
       }
 
       if (!data?.ok) {
+        if (data?.tipo_documento || data?.es_extranjero) {
+          setDetectedDoc({
+            encontrado: true,
+            tiene_documento: true,
+            tipo_documento: String(data.tipo_documento || 'DUI'),
+            etiqueta_documento: String(data.etiqueta_documento || data.tipo_documento || 'DUI'),
+            es_extranjero: Boolean(data.es_extranjero),
+          });
+        }
         if (data?.code === 'ELEMENTO_INACTIVO') {
           const estadoActual = String(data?.estado_socorrista || 'Inactivo').trim();
           setInactiveNotice({
@@ -145,7 +210,7 @@ export default function Registro() {
           });
           return;
         }
-        if (data?.code === 'DUI_REQUERIDO') {
+        if (data?.code === 'DUI_REQUERIDO' || data?.code === 'DOCUMENTO_REQUERIDO') {
           setDuiRequiredHint(true);
         }
         setError(data?.error || 'No se pudo validar tu número de carnet.');
@@ -170,6 +235,8 @@ export default function Registro() {
         seccional_id: data.seccional_id ? Number(data.seccional_id) : null,
         seccional_nombre: String(data.seccional_nombre || 'Cruz Verde Salvadoreña'),
         tiene_dui: Boolean(data.tiene_dui),
+        tipo_documento: data.tipo_documento ? String(data.tipo_documento) : undefined,
+        es_extranjero: Boolean(data.es_extranjero),
         estado_socorrista: estadoSocorrista,
       });
       setCarnet(String(data.carnet || cleanCarnet));
@@ -592,7 +659,7 @@ export default function Registro() {
                 <div>
                   <p className="font-semibold text-slate-800">Comprobación de identidad institucional</p>
                   <p className="mt-0.5 leading-relaxed">
-                    Ingresa tu número de carnet, fecha de nacimiento y los últimos 4 dígitos de tu DUI (si ya tienes DUI registrado) para validar que perteneces a la institución.
+                    Ingresa tu número de carnet, fecha de nacimiento y los últimos 4 caracteres de tu documento registrado (DUI, Carnet de Residencia o Pasaporte) para validar que perteneces a la institución.
                   </p>
                 </div>
               </div>
@@ -613,6 +680,21 @@ export default function Registro() {
                     className="w-full pl-9 pr-3 py-2.5 text-sm font-mono uppercase bg-white border border-slate-300 rounded-xl focus:border-primary focus:ring-2 focus:ring-primary/15 outline-none"
                   />
                 </div>
+                {detectedDoc?.encontrado && detectedDoc.tiene_documento && (
+                  <p
+                    className={`mt-1.5 text-[11px] font-semibold inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border ${
+                      detectedDoc.es_extranjero
+                        ? 'bg-sky-50 text-sky-900 border-sky-200'
+                        : 'bg-emerald-50 text-emerald-900 border-emerald-200'
+                    }`}
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      Documento detectado para este carnet: <strong>{detectedDoc.etiqueta_documento}</strong>
+                      {detectedDoc.es_extranjero ? ' (Extranjero residente)' : ''}
+                    </span>
+                  </p>
+                )}
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -638,9 +720,13 @@ export default function Registro() {
 
                 <div>
                   <label htmlFor="duiUltimos4" className="block text-xs font-semibold text-slate-700 mb-1.5">
-                    Últimos 4 dígitos del DUI{' '}
+                    {isForeignOrAlphaDoc
+                      ? `Últimos 4 caracteres (${activeDocLabel})`
+                      : 'Últimos 4 dígitos del DUI'}{' '}
                     <span className="text-slate-400 font-normal">
-                      {duiRequiredHint ? '(Requerido)' : '(Si tienes DUI)'}
+                      {duiRequiredHint || detectedDoc?.tiene_documento
+                        ? '(Requerido)'
+                        : '(Si tienes documento)'}
                     </span>
                   </label>
                   <div className="relative">
@@ -648,12 +734,12 @@ export default function Registro() {
                     <input
                       id="duiUltimos4"
                       type="text"
-                      inputMode="numeric"
+                      inputMode={isForeignOrAlphaDoc ? 'text' : 'numeric'}
                       maxLength={4}
                       value={duiUltimos4}
                       onChange={handleDui4Change}
-                      placeholder="Ej. 4821"
-                      className={`w-full pl-9 pr-3 py-2.5 text-sm font-mono bg-white border rounded-xl focus:ring-2 outline-none tabular-nums ${
+                      placeholder={isForeignOrAlphaDoc ? 'Ej. 7K42' : 'Ej. 4821'}
+                      className={`w-full pl-9 pr-3 py-2.5 text-sm font-mono uppercase bg-white border rounded-xl focus:ring-2 outline-none tabular-nums ${
                         duiRequiredHint
                           ? 'border-amber-500 focus:border-amber-600 focus:ring-amber-500/20'
                           : 'border-slate-300 focus:border-primary focus:ring-primary/15'
@@ -661,7 +747,9 @@ export default function Registro() {
                     />
                   </div>
                   <p className="mt-1 text-[11px] text-slate-500">
-                    Si aún no cuentas con DUI (ej. juvenil), puedes dejar este campo vacío.
+                    {isForeignOrAlphaDoc
+                      ? `Ingresa los últimos 4 caracteres de tu ${activeDocLabel} (sin guiones ni espacios).`
+                      : 'Si eres menor sin documento registrado, puedes dejar este campo vacío.'}
                   </p>
                 </div>
               </div>
