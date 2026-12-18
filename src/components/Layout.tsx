@@ -1118,7 +1118,9 @@ export default function Layout() {
         <main className="flex-1 w-full overflow-x-hidden">
           <div
             className={`py-5 sm:py-7 w-full mx-auto ${
-              location.pathname === '/socorristas' || location.pathname === '/actividad'
+              location.pathname === '/solicitudes'
+                ? 'max-w-none px-3 sm:px-5 lg:px-6'
+                : location.pathname === '/socorristas' || location.pathname === '/actividad'
                 ? 'max-w-[1920px] px-3 sm:px-5 lg:px-6'
                 : 'max-w-7xl px-4 sm:px-6 md:px-8'
             }`}

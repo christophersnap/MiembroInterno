@@ -1139,7 +1139,11 @@ export default function Solicitudes() {
   );
 
   return (
-    <div className="space-y-6 max-w-7xl mx-auto pb-12">
+    <div
+      className={`space-y-6 pb-12 ${
+        activeMainTab === 'carnet' ? 'w-full max-w-none' : 'max-w-7xl mx-auto'
+      }`}
+    >
       
       {/* Encabezado Principal */}
       <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   IdCard,
   Search,
@@ -196,6 +196,9 @@ export default function SolicitudesCarnetTab() {
   const [records, setRecords] = useState<SolicitudCarnetRecord[]>([]);
   const [seccionales, setSeccionales] = useState<{ id: number; nombre: string }[]>([]);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const hasLoadedRef = useRef(false);
+  const seccionalesCacheRef = useRef<{ id: number; nombre: string }[]>([]);
   const [exporting, setExporting] = useState(false);
   const [feedbackError, setFeedbackError] = useState<string | null>(null);
   const [feedbackSuccess, setFeedbackSuccess] = useState<string | null>(null);
@@ -276,15 +279,23 @@ export default function SolicitudesCarnetTab() {
   const [cancelMotivo, setCancelMotivo] = useState('');
   const [cancelling, setCancelling] = useState(false);
 
+  const notifySolicitudesUpdatedLocal = () => {
+    window.dispatchEvent(
+      new CustomEvent('solicitudes_updated', { detail: { origin: 'carnet_tab_local' } })
+    );
+  };
+
   const allowedSecKey = allowedSeccionalIds.join(',');
   useEffect(() => {
-    loadData();
+    loadData({ silent: hasLoadedRef.current });
   }, [scope, allowedSecKey, effectiveSeccionalId, userSeccionalNombre]);
 
-  // Refrescar automáticamente cuando se genera un carnet o se actualiza una solicitud en otra vista
+  // Refrescar en segundo plano únicamente cuando otra vista (ej. Generar Carnet o Corrección) emite el evento
   useEffect(() => {
-    const onUpdated = () => {
-      loadData();
+    const onUpdated = (ev: Event) => {
+      const detail = (ev as CustomEvent)?.detail;
+      if (detail?.origin === 'carnet_tab_local') return;
+      loadData({ silent: true });
     };
     window.addEventListener('solicitudes_updated', onUpdated);
     return () => window.removeEventListener('solicitudes_updated', onUpdated);
@@ -316,71 +327,103 @@ export default function SolicitudesCarnetTab() {
     };
   }, [detailRecord?.id, detailRecord?.foto_url, detailRecord?.socorrista_foto_actual]);
 
-  const loadData = async () => {
-    setLoading(true);
+  const loadData = async (options?: { silent?: boolean }) => {
+    const isSilent = Boolean(options?.silent && hasLoadedRef.current);
+    if (isSilent) {
+      setRefreshing(true);
+    } else {
+      setLoading(true);
+    }
     setFeedbackError(null);
     try {
-      const { data: secData } = await fetchSeccionalesSafe<{ id: number; nombre: string }>({
-        columns: 'id, nombre, oculta',
-        fallbackColumns: 'id, nombre',
-      });
-      const secList = secData || [];
+      // Ejecutar en paralelo seccionales (si aún no está en caché), solicitudes_carnet y respaldos en configuracion
+      const [secResult, dbResult, cfgResult] = await Promise.all([
+        seccionalesCacheRef.current.length > 0
+          ? Promise.resolve({ data: seccionalesCacheRef.current })
+          : fetchSeccionalesSafe<{ id: number; nombre: string }>({
+              columns: 'id, nombre, oculta',
+              fallbackColumns: 'id, nombre',
+            }),
+        (async () => {
+          try {
+            let { data, error } = await supabase
+              .from('solicitudes_carnet')
+              .select(`
+                *,
+                socorristas (
+                  id,
+                  carnet,
+                  primer_nombre,
+                  segundo_nombre,
+                  primer_apellido,
+                  segundo_apellido,
+                  cargo_institucional,
+                  especialidades,
+                  cargos_secundarios,
+                  foto_url,
+                  seccional_id,
+                  seccionales (id, nombre)
+                )
+              `)
+              .order('fecha_solicitud', { ascending: false });
+
+            if (error) {
+              const fallbackRes = await supabase
+                .from('solicitudes_carnet')
+                .select(`
+                  *,
+                  socorristas (
+                    id,
+                    carnet,
+                    primer_nombre,
+                    segundo_nombre,
+                    primer_apellido,
+                    segundo_apellido,
+                    cargo_institucional,
+                    foto_url,
+                    seccional_id,
+                    seccionales (id, nombre)
+                  )
+                `)
+                .order('fecha_solicitud', { ascending: false });
+              if (!fallbackRes.error) {
+                data = fallbackRes.data as any;
+                error = null;
+              }
+            }
+            return { data: error ? null : data, error };
+          } catch (err) {
+            console.warn('Error cargando solicitudes_carnet de DB:', err);
+            return { data: null, error: err };
+          }
+        })(),
+        (async () => {
+          try {
+            const { data: cfgRows } = await supabase
+              .from('configuracion')
+              .select('clave, valor')
+              .like('clave', 'solicitud_carnet_%');
+            return cfgRows || [];
+          } catch {
+            return [];
+          }
+        })(),
+      ]);
+
+      const secList = secResult?.data || [];
+      if (secList.length > 0) {
+        seccionalesCacheRef.current = secList;
+      }
       setSeccionales(secList);
       const secNameById = new Map<number, string>();
       secList.forEach((s: any) => secNameById.set(s.id, s.nombre));
 
-      // 1. Query DB solicitudes_carnet with socorristas join
+      // 1. Mapear solicitudes_carnet de DB
       let dbItems: SolicitudCarnetRecord[] = [];
       const socLookup = new Map<number, any>();
 
-      try {
-        let { data, error } = await supabase
-          .from('solicitudes_carnet')
-          .select(`
-            *,
-            socorristas (
-              id,
-              carnet,
-              primer_nombre,
-              segundo_nombre,
-              primer_apellido,
-              segundo_apellido,
-              cargo_institucional,
-              especialidades,
-              cargos_secundarios,
-              foto_url,
-              seccional_id,
-              seccionales (id, nombre)
-            )
-          `)
-          .order('fecha_solicitud', { ascending: false });
-
-        if (error) {
-          const fallbackRes = await supabase
-            .from('solicitudes_carnet')
-            .select(`
-              *,
-              socorristas (
-                id,
-                carnet,
-                primer_nombre,
-                segundo_nombre,
-                primer_apellido,
-                segundo_apellido,
-                cargo_institucional,
-                foto_url,
-                seccional_id,
-                seccionales (id, nombre)
-              )
-            `)
-            .order('fecha_solicitud', { ascending: false });
-          if (!fallbackRes.error) {
-            data = fallbackRes.data as any;
-            error = null;
-          }
-        }
-
-        if (!error && data) {
+      if (dbResult.data) {
+        const data = dbResult.data;
           dbItems = data.map((row: any) => {
             const soc = Array.isArray(row.socorristas) ? row.socorristas[0] : row.socorristas;
             if (soc?.id) socLookup.set(Number(soc.id), soc);
@@ -440,21 +483,13 @@ export default function SolicitudesCarnetTab() {
               source: 'db',
             };
           });
-        }
-      } catch (err) {
-        console.warn('Error cargando solicitudes_carnet de DB:', err);
       }
 
       // 2. Fallback configuracion entries (`solicitud_carnet_%`)
       let configItems: SolicitudCarnetRecord[] = [];
-      try {
-        const { data: cfgRows } = await supabase
-          .from('configuracion')
-          .select('clave, valor')
-          .like('clave', 'solicitud_carnet_%');
-
-        if (cfgRows) {
-          configItems = cfgRows
+      const cfgRows = cfgResult;
+      if (cfgRows && cfgRows.length > 0) {
+        configItems = cfgRows
             .map((r: any) => {
               try {
                 const parsed = JSON.parse(r.valor);
@@ -506,9 +541,8 @@ export default function SolicitudesCarnetTab() {
                 return null;
               }
             })
-            .filter(Boolean) as SolicitudCarnetRecord[];
-        }
-      } catch {}
+          .filter(Boolean) as SolicitudCarnetRecord[];
+      }
 
       // Fetch missing socorrista rows (for configItems or rows where join didn't hydrate)
       const allMissingSocIds = Array.from(
@@ -629,6 +663,7 @@ export default function SolicitudesCarnetTab() {
         return Boolean(emailMatch || nameMatch || socMatch || carnetMatch);
       });
 
+      hasLoadedRef.current = true;
       setRecords(scoped);
       setSelectedIds((prev) => {
         if (prev.size === 0) return prev;
@@ -647,6 +682,7 @@ export default function SolicitudesCarnetTab() {
       console.error('Error loading solicitudes de carnet:', err);
     } finally {
       setLoading(false);
+      setRefreshing(false);
     }
   };
 
@@ -905,13 +941,13 @@ export default function SolicitudesCarnetTab() {
         );
       }
 
-      await logActivity('Canceló solicitud de carnet', 'SolicitudCarnet', String(cancelTarget.id), {
+      void logActivity('Canceló solicitud de carnet', 'SolicitudCarnet', String(cancelTarget.id), {
         socorrista: cancelTarget.socorrista_nombre,
         carnet: cancelTarget.carnet,
         motivo_cancelacion: cancelMotivo.trim() || null,
       });
 
-      window.dispatchEvent(new Event('solicitudes_updated'));
+      notifySolicitudesUpdatedLocal();
       setFeedbackSuccess(
         `La solicitud de ${cancelTarget.socorrista_nombre} fue cancelada y cerrada correctamente.`
       );
@@ -928,97 +964,107 @@ export default function SolicitudesCarnetTab() {
   const handleQuickAccept = async (rec: SolicitudCarnetRecord) => {
     if (!canEdit) return;
     markRecordAsRead(rec);
+    const revisadoPor = userName || user?.email || 'Administración';
+    const fechaRev = getElSalvadorIsoTimestamp();
+    const prevSnapshot = { ...rec };
+
+    // Actualización optimista instantánea en la tabla (sin recargar la página ni desmontar la tabla)
     setSavingQuickActionId(rec.id);
     setFeedbackError(null);
-    setFeedbackSuccess(null);
-    try {
-      const revisadoPor = userName || user?.email || 'Administración';
-      const fechaRev = getElSalvadorIsoTimestamp();
-
-      if (rec.source === 'db') {
-        const { error } = await supabase
-          .from('solicitudes_carnet')
-          .update({
-            estado_solicitud: 'Aprobada',
-            revisado_por: revisadoPor,
-            fecha_revision: fechaRev,
-            updated_at: fechaRev,
-          })
-          .eq('id', rec.id);
-
-        if (error) {
-          const { error: fallbackErr } = await supabase
-            .from('solicitudes_carnet')
-            .update({ estado_solicitud: 'Aprobada' })
-            .eq('id', rec.id);
-          if (fallbackErr) throw fallbackErr;
-        }
-      } else if (rec.config_clave) {
-        const { data: existing } = await supabase
-          .from('configuracion')
-          .select('valor')
-          .eq('clave', rec.config_clave)
-          .maybeSingle();
-        const currentObj = existing?.valor ? JSON.parse(existing.valor) : {};
-        await supabase
-          .from('configuracion')
-          .update({
-            valor: JSON.stringify({
-              ...currentObj,
+    setRecords((prev) =>
+      prev.map((r) =>
+        r.id === rec.id
+          ? {
+              ...r,
               estado_solicitud: 'Aprobada',
               revisado_por: revisadoPor,
               fecha_revision: fechaRev,
-            }),
-          })
-          .eq('clave', rec.config_clave);
-      }
-
-      // Sincronizar fotografía aprobada con el perfil si existe
-      if (rec.foto_url && rec.socorrista_id) {
-        await supabase
-          .from('socorristas')
-          .update({ foto_url: rec.foto_url })
-          .eq('id', rec.socorrista_id);
-      }
-
-      setRecords((prev) =>
-        prev.map((r) =>
-          r.id === rec.id
-            ? {
-                ...r,
-                estado_solicitud: 'Aprobada',
-                revisado_por: revisadoPor,
-                fecha_revision: fechaRev,
-                socorrista_foto_actual: rec.foto_url || r.socorrista_foto_actual,
-              }
-            : r
-        )
+              socorrista_foto_actual: rec.foto_url || r.socorrista_foto_actual,
+            }
+          : r
+      )
+    );
+    if (detailRecord?.id === rec.id) {
+      setDetailRecord((prev) =>
+        prev
+          ? {
+              ...prev,
+              estado_solicitud: 'Aprobada',
+              revisado_por: revisadoPor,
+              fecha_revision: fechaRev,
+            }
+          : null
       );
-      if (detailRecord?.id === rec.id) {
-        setDetailRecord((prev) =>
-          prev
-            ? {
-                ...prev,
+    }
+
+    try {
+      const updateSolicitudPromise = (async () => {
+        if (rec.source === 'db') {
+          const { error } = await supabase
+            .from('solicitudes_carnet')
+            .update({
+              estado_solicitud: 'Aprobada',
+              revisado_por: revisadoPor,
+              fecha_revision: fechaRev,
+              updated_at: fechaRev,
+            })
+            .eq('id', rec.id);
+
+          if (error) {
+            const { error: fallbackErr } = await supabase
+              .from('solicitudes_carnet')
+              .update({ estado_solicitud: 'Aprobada' })
+              .eq('id', rec.id);
+            if (fallbackErr) throw fallbackErr;
+          }
+        } else if (rec.config_clave) {
+          const { data: existing } = await supabase
+            .from('configuracion')
+            .select('valor')
+            .eq('clave', rec.config_clave)
+            .maybeSingle();
+          const currentObj = existing?.valor ? JSON.parse(existing.valor) : {};
+          await supabase
+            .from('configuracion')
+            .update({
+              valor: JSON.stringify({
+                ...currentObj,
                 estado_solicitud: 'Aprobada',
                 revisado_por: revisadoPor,
                 fecha_revision: fechaRev,
-              }
-            : null
-        );
-      }
+              }),
+            })
+            .eq('clave', rec.config_clave);
+        }
+      })();
 
-      await logActivity('Aceptó solicitud de carnet para emisión', 'SolicitudCarnet', String(rec.id), {
+      const syncPhotoPromise =
+        rec.foto_url && rec.socorrista_id
+          ? supabase
+              .from('socorristas')
+              .update({ foto_url: rec.foto_url })
+              .eq('id', rec.socorrista_id)
+          : Promise.resolve();
+
+      await Promise.all([updateSolicitudPromise, syncPhotoPromise]);
+
+      void logActivity('Aceptó solicitud de carnet para emisión', 'SolicitudCarnet', String(rec.id), {
         socorrista: rec.socorrista_nombre,
         carnet: rec.carnet,
         estado: 'Aprobada',
       });
 
-      window.dispatchEvent(new Event('solicitudes_updated'));
+      notifySolicitudesUpdatedLocal();
       setFeedbackSuccess(
         `Solicitud de ${rec.socorrista_nombre} aceptada. Ahora está disponible en Generar Carnet.`
       );
     } catch (err: any) {
       console.error('Error aceptando solicitud de carnet:', err);
+      // Revertir solo esta fila si la escritura falló
+      setRecords((prev) => prev.map((r) => (r.id === rec.id ? prevSnapshot : r)));
+      if (detailRecord?.id === rec.id) {
+        setDetailRecord(prevSnapshot);
+      }
       setFeedbackError('No se pudo aceptar la solicitud: ' + (err?.message || 'Error de red'));
     } finally {
       setSavingQuickActionId(null);
@@ -1119,14 +1165,14 @@ export default function SolicitudesCarnetTab() {
           setDetailRecord((prev) => (prev ? { ...prev, foto_url: uploadedUrl } : null));
         }
 
-        await logActivity('Recortó/editó fotografía de solicitud de carnet', 'SolicitudCarnet', String(target.id), {
+        void logActivity('Recortó/editó fotografía de solicitud de carnet', 'SolicitudCarnet', String(target.id), {
           socorrista: target.socorrista_nombre,
           carnet: target.carnet,
           fondo_reemplazado: Boolean(meta?.backgroundReplaced),
           evaluacion: meta?.analysis?.status || null,
         });
 
-        window.dispatchEvent(new Event('solicitudes_updated'));
+        notifySolicitudesUpdatedLocal();
         setFeedbackSuccess(
           `Fotografía de ${target.socorrista_nombre} recortada y guardada correctamente.`
         );
@@ -1260,9 +1306,9 @@ export default function SolicitudesCarnetTab() {
           .eq('clave', editRecord.config_clave);
       }
 
-      // Sincronizar foto al perfil si se marcó o al aceptar la solicitud
+      // Sincronizar foto al perfil en segundo plano si se marcó o al aceptar la solicitud
       if ((applyFotoToProfile || isAcceptedCarnetEstado(savedEstado)) && updatedFotoUrl && editRecord.socorrista_id) {
-        await supabase
+        void supabase
           .from('socorristas')
           .update({ foto_url: updatedFotoUrl })
           .eq('id', editRecord.socorrista_id);
@@ -1287,7 +1333,7 @@ export default function SolicitudesCarnetTab() {
         )
       );
 
-      await logActivity(`Actualizó solicitud de carnet a ${savedEstado}`, 'SolicitudCarnet', String(editRecord.id), {
+      void logActivity(`Actualizó solicitud de carnet a ${savedEstado}`, 'SolicitudCarnet', String(editRecord.id), {
         socorrista: editRecord.socorrista_nombre,
         carnet: editRecord.carnet,
         estado: savedEstado,
@@ -1295,7 +1341,7 @@ export default function SolicitudesCarnetTab() {
         foto_actualizada: Boolean(editReplacementFile),
       });
 
-      window.dispatchEvent(new Event('solicitudes_updated'));
+      notifySolicitudesUpdatedLocal();
       if (isAcceptedCarnetEstado(savedEstado)) {
         setFeedbackSuccess(
           `Solicitud de ${editRecord.socorrista_nombre} aceptada. Ya está visible en Generar Carnet.`
@@ -1384,13 +1430,13 @@ export default function SolicitudesCarnetTab() {
 
     const revisadoPor = userName || user?.email || 'Administración';
     const fechaRev = getElSalvadorIsoTimestamp();
-    let okCount = 0;
+    const succeededMap = new Map<string, string>();
     let failCount = 0;
 
     try {
-      for (const rec of selectedRecords) {
-        try {
-          if (action === 'Cancelada') {
+      if (action === 'Cancelada') {
+        const cancelResults = await Promise.allSettled(
+          selectedRecords.map(async (rec) => {
             const res = await cancelCarnetSolicitudSafe({
               solicitudId: rec.id,
               source: rec.source,
@@ -1399,92 +1445,159 @@ export default function SolicitudesCarnetTab() {
               cancelado_por: revisadoPor,
             });
             if (!res.ok) throw new Error(res.error || 'Error al cancelar');
-            okCount += 1;
-            continue;
+            return String(rec.id);
+          })
+        );
+        cancelResults.forEach((r) => {
+          if (r.status === 'fulfilled') succeededMap.set(r.value, 'Cancelada');
+          else failCount += 1;
+        });
+      } else {
+        const dbRecs = selectedRecords.filter((r) => r.source === 'db');
+        const configRecs = selectedRecords.filter((r) => r.source !== 'db' && r.config_clave);
+
+        // 1. Actualización en un solo lote SQL (.in('id', ...)) para registros en tabla DB
+        if (dbRecs.length > 0) {
+          const dbIds = dbRecs.map((r) => r.id);
+          let savedEstado: string = action;
+          const payload: Record<string, any> = {
+            estado_solicitud: action,
+            revisado_por: revisadoPor,
+            fecha_revision: fechaRev,
+            updated_at: fechaRev,
+          };
+          if (cleanNote) payload.observaciones = cleanNote;
+          if (action === 'Completado') {
+            payload.fecha_completado = fechaRev;
+            payload.completado_por = revisadoPor;
           }
 
-          let savedEstado: string = action;
-          if (rec.source === 'db') {
-            const payload: Record<string, any> = {
+          let { error } = await supabase
+            .from('solicitudes_carnet')
+            .update(payload)
+            .in('id', dbIds);
+
+          if (error) {
+            const basePayload: Record<string, any> = {
               estado_solicitud: action,
               revisado_por: revisadoPor,
               fecha_revision: fechaRev,
-              updated_at: fechaRev,
             };
-            if (cleanNote) payload.observaciones = cleanNote;
-            if (action === 'Completado') {
-              payload.fecha_completado = fechaRev;
-              payload.completado_por = revisadoPor;
-            }
-            let { error } = await supabase
+            if (cleanNote) basePayload.observaciones = cleanNote;
+            const retry1 = await supabase
               .from('solicitudes_carnet')
-              .update(payload)
-              .eq('id', rec.id);
+              .update(basePayload)
+              .in('id', dbIds);
+            error = retry1.error;
 
-            if (error) {
-              const basePayload: Record<string, any> = {
-                estado_solicitud: action,
-                revisado_por: revisadoPor,
-                fecha_revision: fechaRev,
-              };
-              if (cleanNote) basePayload.observaciones = cleanNote;
-              const retry1 = await supabase
+            if (error && action === 'Completado') {
+              savedEstado = 'Completada';
+              const retry2 = await supabase
                 .from('solicitudes_carnet')
-                .update(basePayload)
-                .eq('id', rec.id);
-              error = retry1.error;
-
-              if (error && action === 'Completado') {
-                savedEstado = 'Completada';
-                const retry2 = await supabase
-                  .from('solicitudes_carnet')
-                  .update({ ...basePayload, estado_solicitud: 'Completada' })
-                  .eq('id', rec.id);
-                error = retry2.error;
-              }
-              if (error) {
-                const retryMin = await supabase
-                  .from('solicitudes_carnet')
-                  .update({ estado_solicitud: savedEstado })
-                  .eq('id', rec.id);
-                if (retryMin.error) throw retryMin.error;
-              }
+                .update({ ...basePayload, estado_solicitud: 'Completada' })
+                .in('id', dbIds);
+              error = retry2.error;
             }
-          } else if (rec.config_clave) {
-            const { data: existing } = await supabase
-              .from('configuracion')
-              .select('valor')
-              .eq('clave', rec.config_clave)
-              .maybeSingle();
-            const currentObj = existing?.valor ? JSON.parse(existing.valor) : {};
-            await supabase
-              .from('configuracion')
-              .update({
-                valor: JSON.stringify({
-                  ...currentObj,
-                  estado_solicitud: savedEstado,
-                  observaciones: cleanNote || currentObj.observaciones || null,
-                  revisado_por: revisadoPor,
-                  fecha_revision: fechaRev,
-                }),
-              })
-              .eq('clave', rec.config_clave);
+            if (error) {
+              const retryMin = await supabase
+                .from('solicitudes_carnet')
+                .update({ estado_solicitud: savedEstado })
+                .in('id', dbIds);
+              error = retryMin.error;
+            }
           }
 
-          if (syncPhotos && isAcceptedCarnetEstado(savedEstado) && rec.foto_url && rec.socorrista_id) {
-            await supabase
-              .from('socorristas')
-              .update({ foto_url: rec.foto_url })
-              .eq('id', rec.socorrista_id);
+          if (!error) {
+            dbRecs.forEach((r) => succeededMap.set(String(r.id), savedEstado));
+          } else {
+            console.error('Error en actualización masiva DB solicitudes_carnet:', error);
+            failCount += dbRecs.length;
           }
-          okCount += 1;
-        } catch (itemErr) {
-          console.error('Error en acción por lote de solicitud carnet:', rec.id, itemErr);
-          failCount += 1;
+        }
+
+        // 2. Registros de respaldo en configuracion en paralelo
+        if (configRecs.length > 0) {
+          const cfgResults = await Promise.allSettled(
+            configRecs.map(async (rec) => {
+              const { data: existing } = await supabase
+                .from('configuracion')
+                .select('valor')
+                .eq('clave', rec.config_clave!)
+                .maybeSingle();
+              const currentObj = existing?.valor ? JSON.parse(existing.valor) : {};
+              const { error } = await supabase
+                .from('configuracion')
+                .update({
+                  valor: JSON.stringify({
+                    ...currentObj,
+                    estado_solicitud: action,
+                    observaciones: cleanNote || currentObj.observaciones || null,
+                    revisado_por: revisadoPor,
+                    fecha_revision: fechaRev,
+                  }),
+                })
+                .eq('clave', rec.config_clave!);
+              if (error) throw error;
+              return String(rec.id);
+            })
+          );
+          cfgResults.forEach((r) => {
+            if (r.status === 'fulfilled') succeededMap.set(r.value, action);
+            else failCount += 1;
+          });
+        }
+
+        // 3. Sincronizar fotos aprobadas en paralelo sin bloquear la actualización visual
+        if (syncPhotos && isAcceptedCarnetEstado(action)) {
+          const toSync = selectedRecords.filter(
+            (r) => succeededMap.has(String(r.id)) && r.foto_url && r.socorrista_id
+          );
+          if (toSync.length > 0) {
+            void Promise.allSettled(
+              toSync.map((r) =>
+                supabase
+                  .from('socorristas')
+                  .update({ foto_url: r.foto_url })
+                  .eq('id', r.socorrista_id)
+              )
+            );
+          }
         }
       }
 
-      await logActivity(
+      const okCount = succeededMap.size;
+
+      // Actualizar en memoria solo las filas afectadas (sin desmontar ni recargar toda la tabla)
+      if (okCount > 0) {
+        setRecords((prev) =>
+          prev.map((r) => {
+            const nextEstado = succeededMap.get(String(r.id));
+            if (!nextEstado) return r;
+            if (nextEstado === 'Cancelada') {
+              return {
+                ...r,
+                estado_solicitud: 'Cancelada',
+                motivo_cancelacion: cleanNote || r.motivo_cancelacion,
+                cancelado_por: revisadoPor,
+                fecha_cancelacion: fechaRev,
+              };
+            }
+            return {
+              ...r,
+              estado_solicitud: nextEstado,
+              observaciones: cleanNote || r.observaciones,
+              revisado_por: revisadoPor,
+              fecha_revision: fechaRev,
+              socorrista_foto_actual:
+                syncPhotos && isAcceptedCarnetEstado(nextEstado) && r.foto_url
+                  ? r.foto_url
+                  : r.socorrista_foto_actual,
+            };
+          })
+        );
+      }
+
+      void logActivity(
         `Aplicó acción en lote (${action}) a ${okCount} solicitudes de carnet`,
         'SolicitudCarnet',
         `LOTE_${okCount}`,
@@ -1498,8 +1611,7 @@ export default function SolicitudesCarnetTab() {
 
       setBulkModal(null);
       clearSelection();
-      window.dispatchEvent(new Event('solicitudes_updated'));
-      await loadData();
+      notifySolicitudesUpdatedLocal();
 
       if (okCount > 0) {
         setFeedbackSuccess(
@@ -1695,11 +1807,12 @@ export default function SolicitudesCarnetTab() {
           )}
           <button
             type="button"
-            onClick={loadData}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
+            onClick={() => loadData({ silent: true })}
+            disabled={loading || refreshing}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer disabled:opacity-60"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-            Actualizar
+            <RefreshCw className={`w-3.5 h-3.5 ${loading || refreshing ? 'animate-spin' : ''}`} />
+            {refreshing ? 'Actualizando...' : 'Actualizar'}
           </button>
 
           <button
@@ -2259,7 +2372,7 @@ export default function SolicitudesCarnetTab() {
                         </div>
                       </td>
 
-                      <td className="px-4 py-3.5">
+                      <td className="px-4 py-3.5 max-w-[260px] xl:max-w-[320px]">
                         <div className="flex items-center gap-1.5 flex-wrap">
                           <span
                             className={`text-xs ${
@@ -2278,24 +2391,64 @@ export default function SolicitudesCarnetTab() {
                             </span>
                           )}
                         </div>
-                        {rec.motivo && <span className="text-[11px] text-slate-500 block">{rec.motivo}</span>}
-                        {rec.observaciones && (
-                          <span className="text-[11px] text-orange-700 inline-flex items-center gap-1 mt-0.5 max-w-xs truncate">
-                            <MessageSquare className="w-3 h-3 shrink-0" />
-                            {rec.observaciones}
+                        {rec.motivo && (
+                          <span
+                            className="text-[11px] text-slate-500 block truncate max-w-[230px] xl:max-w-[290px]"
+                            title={rec.motivo}
+                          >
+                            {rec.motivo}
                           </span>
+                        )}
+                        {rec.observaciones && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              markRecordAsRead(rec);
+                              setDetailRecord(rec);
+                            }}
+                            title={rec.observaciones}
+                            className="mt-0.5 flex items-center gap-1 text-[11px] text-orange-700 hover:text-orange-900 max-w-[230px] xl:max-w-[290px] w-full text-left cursor-pointer"
+                          >
+                            <MessageSquare className="w-3 h-3 shrink-0" />
+                            <span className="truncate block min-w-0 flex-1">
+                              {rec.observaciones}
+                            </span>
+                          </button>
                         )}
                         {rec.nota_correccion && !rec.observaciones && !isClosed && (
-                          <span className="text-[11px] text-emerald-700 inline-flex items-center gap-1 mt-0.5 max-w-xs truncate">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              markRecordAsRead(rec);
+                              setDetailRecord(rec);
+                            }}
+                            title={`Corrección: ${rec.nota_correccion}`}
+                            className="mt-0.5 flex items-center gap-1 text-[11px] text-emerald-700 hover:text-emerald-900 max-w-[230px] xl:max-w-[290px] w-full text-left cursor-pointer"
+                          >
                             <CheckCircle2 className="w-3 h-3 shrink-0" />
-                            Corrección: {rec.nota_correccion}
-                          </span>
+                            <span className="truncate block min-w-0 flex-1">
+                              Corrección: {rec.nota_correccion}
+                            </span>
+                          </button>
                         )}
                         {isCancelled && rec.motivo_cancelacion && (
-                          <span className="text-[11px] text-slate-600 inline-flex items-center gap-1 mt-0.5 max-w-xs truncate">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              markRecordAsRead(rec);
+                              setDetailRecord(rec);
+                            }}
+                            title={rec.motivo_cancelacion}
+                            className="mt-0.5 flex items-center gap-1 text-[11px] text-slate-600 hover:text-slate-900 max-w-[230px] xl:max-w-[290px] w-full text-left cursor-pointer"
+                          >
                             <Ban className="w-3 h-3 shrink-0" />
-                            {rec.motivo_cancelacion}
-                          </span>
+                            <span className="truncate block min-w-0 flex-1">
+                              {rec.motivo_cancelacion}
+                            </span>
+                          </button>
                         )}
                       </td>
 
@@ -3399,7 +3552,7 @@ export default function SolicitudesCarnetTab() {
         onSuccess={async (msg) => {
           setFeedbackSuccess(msg);
           setFeedbackError(null);
-          await loadData();
+          await loadData({ silent: true });
           setTimeout(() => setFeedbackSuccess(null), 6000);
         }}
       />
