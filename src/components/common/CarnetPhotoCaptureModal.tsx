@@ -22,8 +22,17 @@ import {
   SlidersHorizontal,
   ScanFace,
   Check,
+  Sun,
+  Contrast,
+  Sparkles,
 } from 'lucide-react';
-import { getCroppedImgResult } from '../../utils/cropImage';
+import {
+  getCroppedImgResult,
+  buildCssPhotoFilter,
+  DEFAULT_PHOTO_ADJUSTMENTS,
+  hasActivePhotoAdjustments,
+  PhotoLightingAdjustments,
+} from '../../utils/cropImage';
 import {
   analyzeCarnetPhoto,
   loadImageSafelyAsDataUrl,
@@ -157,6 +166,9 @@ export default function CarnetPhotoCaptureModal({
   const [croppedAreaPixels, setCroppedAreaPixels] = useState<any>(null);
   const [processingCrop, setProcessingCrop] = useState(false);
   const [modalError, setModalError] = useState<string | null>(null);
+  const [photoAdjustments, setPhotoAdjustments] = useState<PhotoLightingAdjustments>(
+    DEFAULT_PHOTO_ADJUSTMENTS
+  );
 
   // Local Zero-Token Photo Quality Analysis state
   const [analysis, setAnalysis] = useState<CarnetPhotoAnalysis | null>(null);
@@ -363,6 +375,7 @@ export default function CarnetPhotoCaptureModal({
     setCrop({ x: 0, y: 0 });
     setZoom(1);
     setCroppedAreaPixels(null);
+    setPhotoAdjustments(DEFAULT_PHOTO_ADJUSTMENTS);
     setStep('crop');
   }, []);
 
@@ -376,6 +389,7 @@ export default function CarnetPhotoCaptureModal({
       setLoadingInitialImage(false);
       setBgReplaced(false);
       setAnalysis(null);
+      setPhotoAdjustments(DEFAULT_PHOTO_ADJUSTMENTS);
       setCameraError(null);
       setCameraErrorKind(null);
       setModalError(null);
@@ -449,6 +463,7 @@ export default function CarnetPhotoCaptureModal({
         const result = await analyzeCarnetPhoto(imageSrc, croppedAreaPixels, {
           skipSolidBackgroundCheck: isCustomBgActive,
           customBackgroundLabel: customBg?.label,
+          photoAdjustments,
         });
         if (!cancelled) {
           setAnalysis(result);
@@ -464,7 +479,17 @@ export default function CarnetPhotoCaptureModal({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [isOpen, step, imageSrc, croppedAreaPixels, isCustomBgActive, customBg?.label]);
+  }, [
+    isOpen,
+    step,
+    imageSrc,
+    croppedAreaPixels,
+    isCustomBgActive,
+    customBg?.label,
+    photoAdjustments.brightness,
+    photoAdjustments.contrast,
+    photoAdjustments.illumination,
+  ]);
 
   useEffect(() => {
     if (!isOpen || !navigator.mediaDevices?.addEventListener) return;
@@ -596,7 +621,8 @@ export default function CarnetPhotoCaptureModal({
         croppedAreaPixels,
         0,
         900,
-        preserveTransparency
+        preserveTransparency,
+        photoAdjustments
       );
       if (!cropped || !cropped.blob || cropped.blob.size < 100) {
         throw new Error('El recorte generó una imagen vacía.');
@@ -1171,6 +1197,11 @@ export default function CarnetPhotoCaptureModal({
                       onCropChange={setCrop}
                       onCropComplete={onCropComplete}
                       onZoomChange={setZoom}
+                      style={{
+                        mediaStyle: {
+                          filter: buildCssPhotoFilter(photoAdjustments),
+                        },
+                      }}
                     />
                     {replacingBg && (
                       <div className="absolute inset-0 bg-slate-950/65 backdrop-blur-[2px] flex flex-col items-center justify-center gap-2 text-white z-20">
@@ -1206,6 +1237,134 @@ export default function CarnetPhotoCaptureModal({
                     >
                       Centrar
                     </button>
+                  </div>
+
+                  {/* Ajustes de Brillo, Contraste e Iluminación */}
+                  <div className="bg-white px-4 py-3.5 rounded-2xl border border-slate-200 space-y-3">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <div className="flex items-center gap-2">
+                        <Sun className="w-4 h-4 text-amber-500 shrink-0" />
+                        <h4 className="text-xs font-bold text-slate-900">
+                          Brillo, Contraste e Iluminación
+                        </h4>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPhotoAdjustments({
+                              brightness: 106,
+                              contrast: 106,
+                              illumination: 16,
+                            })
+                          }
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-[11px] font-semibold transition-colors cursor-pointer"
+                          title="Aplicar mejora automática de iluminación"
+                        >
+                          <Sparkles className="w-3 h-3" />
+                          Auto-iluminar
+                        </button>
+                        {hasActivePhotoAdjustments(photoAdjustments) && (
+                          <button
+                            type="button"
+                            onClick={() => setPhotoAdjustments(DEFAULT_PHOTO_ADJUSTMENTS)}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-semibold transition-colors cursor-pointer"
+                            title="Restablecer ajustes de luz"
+                          >
+                            <Undo2 className="w-3 h-3" />
+                            Restablecer
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      {/* Brillo */}
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="font-semibold text-slate-700 inline-flex items-center gap-1">
+                            <Sun className="w-3 h-3 text-amber-500" />
+                            Brillo
+                          </span>
+                          <span className="font-mono tabular-nums text-slate-600">
+                            {photoAdjustments.brightness}%
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={60}
+                          max={150}
+                          step={1}
+                          value={photoAdjustments.brightness}
+                          aria-label="Brillo de fotografía"
+                          onChange={(e) =>
+                            setPhotoAdjustments((prev) => ({
+                              ...prev,
+                              brightness: Number(e.target.value),
+                            }))
+                          }
+                          className="w-full h-1.5 bg-slate-200 rounded-lg appearance-none cursor-pointer accent-amber-500"
+                        />
+                      </div>
+
+                      {/* Contraste */}
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="font-semibold text-slate-700 inline-flex items-center gap-1">
+                            <Contrast className="w-3 h-3 text-slate-600" />
+                            Contraste
+                          </span>
+                          <span className="font-mono tabular-nums text-slate-600">
+                            {photoAdjustments.contrast}%
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={60}
+                          max={150}
+                          step={1}
+                          value={photoAdjustments.contrast}
+                          aria-label="Contraste de fotografía"
+                          onChange={(e) =>
+                            setPhotoAdjustments((prev) => ({
+                              ...prev,
+                              contrast: Number(e.target.value),
+                            }))
+                          }
+                          className="w-full h-1.5 bg-slate-200 rounded-lg appearance-none cursor-pointer accent-slate-700"
+                        />
+                      </div>
+
+                      {/* Iluminación (sombras / exposición) */}
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="font-semibold text-slate-700 inline-flex items-center gap-1">
+                            <Sparkles className="w-3 h-3 text-emerald-600" />
+                            Iluminación
+                          </span>
+                          <span className="font-mono tabular-nums text-slate-600">
+                            {photoAdjustments.illumination > 0
+                              ? `+${photoAdjustments.illumination}`
+                              : photoAdjustments.illumination}
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={-40}
+                          max={40}
+                          step={1}
+                          value={photoAdjustments.illumination}
+                          aria-label="Iluminación de fotografía"
+                          onChange={(e) =>
+                            setPhotoAdjustments((prev) => ({
+                              ...prev,
+                              illumination: Number(e.target.value),
+                            }))
+                          }
+                          className="w-full h-1.5 bg-slate-200 rounded-lg appearance-none cursor-pointer accent-emerald-600"
+                        />
+                      </div>
+                    </div>
                   </div>
                 </div>
 

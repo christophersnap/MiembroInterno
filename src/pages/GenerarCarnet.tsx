@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Search, Upload, Save, Image as ImageIcon, Settings, Trash2, CheckCircle2, Plus, Type as TypeIcon, XCircle, Eye, Sliders, Shield, ChevronDown, ChevronUp, Check, Crop, AlertCircle, X } from 'lucide-react';
+import { Search, Upload, Save, Image as ImageIcon, Settings, Trash2, CheckCircle2, Plus, Type as TypeIcon, XCircle, Eye, Sliders, Shield, ChevronDown, ChevronUp, Check, Crop, AlertCircle, X, Printer, PackageCheck, Clock } from 'lucide-react';
 import * as QRCode from 'qrcode';
 import { supabase } from '../lib/supabase';
 import { logActivity } from '../lib/logger';
@@ -52,6 +52,71 @@ interface CarnetEspecialidadItem {
 
 const DEFAULT_CARNET_LAYOUT_CONFIG_KEY = 'carnet_default_layout_config';
 const MAX_CARNET_ESPECIALIDADES = 4;
+
+const CARNET_QUEUE_ACTIVE_STATUSES = ['Aprobada', 'Aceptada', 'En impresión', 'Lista para entrega'] as const;
+
+const GENERATE_CARNET_STATUS_OPTIONS = [
+  {
+    value: 'En impresión',
+    label: 'En impresión',
+    description: 'Carnet generado y enviado a impresión física.',
+    recommended: true,
+    badgeClass: 'bg-violet-50 text-violet-700 border-violet-200',
+  },
+  {
+    value: 'Lista para entrega',
+    label: 'Lista para entrega',
+    description: 'Carnet impreso y listo para entregar al elemento.',
+    recommended: false,
+    badgeClass: 'bg-teal-50 text-teal-700 border-teal-200',
+  },
+  {
+    value: 'Completado',
+    label: 'Completado',
+    description: 'Proceso finalizado y solicitud cerrada.',
+    recommended: false,
+    badgeClass: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+  },
+  {
+    value: 'Aprobada',
+    label: 'Aprobada',
+    description: 'Mantener solicitud aprobada en cola de generación.',
+    recommended: false,
+    badgeClass: 'bg-indigo-50 text-indigo-700 border-indigo-200',
+  },
+  {
+    value: 'En revisión',
+    label: 'En revisión',
+    description: 'Regresar la solicitud a estado En revisión.',
+    recommended: false,
+    badgeClass: 'bg-sky-50 text-sky-700 border-sky-200',
+  },
+  {
+    value: 'Observada',
+    label: 'Observada',
+    description: 'Marcar solicitud con observación pendiente de corrección.',
+    recommended: false,
+    badgeClass: 'bg-amber-50 text-amber-700 border-amber-200',
+  },
+  {
+    value: '__KEEP__',
+    label: 'No cambiar estado',
+    description: 'Guardar el carnet y conservar el estado actual de la solicitud.',
+    recommended: false,
+    badgeClass: 'bg-slate-100 text-slate-700 border-slate-200',
+  },
+] as const;
+
+const getQueueStatusBadge = (estado?: string | null) => {
+  const clean = String(estado || 'Aprobada').trim();
+  if (clean === 'En impresión') {
+    return { label: 'En impresión', className: 'bg-violet-50 text-violet-700 border-violet-200' };
+  }
+  if (clean === 'Lista para entrega') {
+    return { label: 'Lista para entrega', className: 'bg-teal-50 text-teal-700 border-teal-200' };
+  }
+  return { label: 'Aceptada', className: 'bg-indigo-50 text-indigo-700 border-indigo-200' };
+};
 
 export const VERIFICATION_FIELD_DEFINITIONS = [
   { id: 'foto', label: 'Fotografía Oficial' },
@@ -258,6 +323,10 @@ export default function GenerarCarnet() {
   const [showPresetModal, setShowPresetModal] = useState(false);
   const [showTemplateModal, setShowTemplateModal] = useState(false);
   const [showFontModal, setShowFontModal] = useState(false);
+  const [showGenerateStatusModal, setShowGenerateStatusModal] = useState(false);
+  const [generateTargetStatus, setGenerateTargetStatus] = useState<string>('En impresión');
+  const [generateStatusNote, setGenerateStatusNote] = useState<string>('');
+  const [filterQueueStatus, setFilterQueueStatus] = useState<string>('Todos');
 
   useEffect(() => {
     fetchData();
@@ -272,13 +341,13 @@ export default function GenerarCarnet() {
   const fetchData = async () => {
     setLoading(true);
     try {
-      // 1. Consultar EXCLUSIVAMENTE solicitudes ACEPTADAS ('Aprobada' / 'Aceptada')
+      // 1. Consultar solicitudes habilitadas en cola de emisión ('Aprobada', 'Aceptada', 'En impresión', 'Lista para entrega')
       const solicitudesMap: Record<number, any> = {};
       try {
         const { data: solData } = await supabase
           .from('solicitudes_carnet')
           .select('id, socorrista_id, fecha_solicitud, estado_solicitud, tipo_solicitud, foto_url, motivo, observaciones, revisado_por, fecha_revision')
-          .in('estado_solicitud', ['Aprobada', 'Aceptada'])
+          .in('estado_solicitud', [...CARNET_QUEUE_ACTIVE_STATUSES])
           .order('fecha_solicitud', { ascending: false });
 
         if (solData) {
@@ -291,7 +360,7 @@ export default function GenerarCarnet() {
         }
       } catch (e) {}
 
-      // Fallback: consultar solicitudes aceptadas guardadas en configuracion
+      // Fallback: consultar solicitudes habilitadas guardadas en configuracion
       try {
         const { data: backupSols } = await supabase
           .from('configuracion')
@@ -303,8 +372,10 @@ export default function GenerarCarnet() {
             try {
               const sol = JSON.parse(row.valor);
               const sid = Number(sol?.socorrista_id || 0);
-              const isAccepted = sol?.estado_solicitud === 'Aprobada' || sol?.estado_solicitud === 'Aceptada';
-              if (sid && isAccepted && !solicitudesMap[sid]) {
+              const isEligible = (CARNET_QUEUE_ACTIVE_STATUSES as readonly string[]).includes(
+                String(sol?.estado_solicitud || '')
+              );
+              if (sid && isEligible && !solicitudesMap[sid]) {
                 solicitudesMap[sid] = { ...sol, backup_key: row.clave };
               }
             } catch (err) {}
@@ -1765,7 +1836,14 @@ export default function GenerarCarnet() {
     }
   };
 
-  const handleSaveCarnet = async () => {
+  const handleOpenGenerateStatusModal = () => {
+    if (!canvasRef.current || !selectedSocorrista || saving) return;
+    setGenerateTargetStatus('En impresión');
+    setGenerateStatusNote('');
+    setShowGenerateStatusModal(true);
+  };
+
+  const handleSaveCarnet = async (chosenEstado: string = 'En impresión', chosenNota: string = '') => {
     if (!canvasRef.current || !selectedSocorrista) return;
     
     setSaving(true);
@@ -1878,73 +1956,93 @@ export default function GenerarCarnet() {
         console.error('Error saving to historial_carnet:', historyError);
       }
 
-      // Marcar la solicitud de carnet aceptada como 'Completado' (con respaldo seguro a 'Completada' si falta Migración 53)
+      // Actualizar estado de la solicitud según lo elegido por el operador en el modal
       const nowIso = getElSalvadorIsoTimestamp();
-      const completedBy = userName || 'Administración';
-      try {
-        const buildTargetQuery = (payload: Record<string, any>) => {
-          const base = supabase.from('solicitudes_carnet').update(payload);
-          if (selectedSocorrista.solicitud?.id && !selectedSocorrista.solicitud?.backup_key) {
-            return base.eq('id', selectedSocorrista.solicitud.id);
-          }
-          return base
-            .eq('socorrista_id', selectedSocorrista.id)
-            .in('estado_solicitud', ['Aprobada', 'Aceptada', 'En impresión', 'Lista para entrega']);
-        };
+      const updatedBy = userName || 'Administración';
+      const keepCurrentStatus = chosenEstado === '__KEEP__';
+      const cleanNote = chosenNota.trim();
+      const appliedEstado = keepCurrentStatus
+        ? selectedSocorrista.solicitud?.estado_solicitud || 'Aprobada'
+        : chosenEstado || 'En impresión';
+      const isCompletedEstado = appliedEstado === 'Completado' || appliedEstado === 'Completada';
 
-        let { error: solErr } = await buildTargetQuery({
-          estado_solicitud: 'Completado',
-          revisado_por: completedBy,
-          fecha_revision: nowIso,
-          fecha_completado: nowIso,
-          completado_por: completedBy,
-          updated_at: nowIso,
-        });
-
-        if (solErr) {
-          const retry1 = await buildTargetQuery({
-            estado_solicitud: 'Completado',
-            revisado_por: completedBy,
-            fecha_revision: nowIso,
-          });
-          solErr = retry1.error;
-        }
-
-        if (solErr) {
-          // Si la restricción CHECK previa en BD aún no incluye 'Completado', usar 'Completada'
-          await buildTargetQuery({
-            estado_solicitud: 'Completada',
-            revisado_por: completedBy,
-            fecha_revision: nowIso,
-          });
-        }
-      } catch (e) {
-        console.warn('Could not update solicitud to Completado', e);
-      }
-
-      if (selectedSocorrista.solicitud?.backup_key) {
+      if (!keepCurrentStatus) {
         try {
-          const { data: existingCfg } = await supabase
-            .from('configuracion')
-            .select('valor')
-            .eq('clave', selectedSocorrista.solicitud.backup_key)
-            .maybeSingle();
-          if (existingCfg?.valor) {
-            const parsedCfg = JSON.parse(existingCfg.valor);
-            await supabase
-              .from('configuracion')
-              .update({
-                valor: JSON.stringify({
-                  ...parsedCfg,
-                  estado_solicitud: 'Completado',
-                  revisado_por: completedBy,
-                  fecha_revision: nowIso,
+          const buildTargetQuery = (payload: Record<string, any>) => {
+            const base = supabase.from('solicitudes_carnet').update(payload);
+            if (selectedSocorrista.solicitud?.id && !selectedSocorrista.solicitud?.backup_key) {
+              return base.eq('id', selectedSocorrista.solicitud.id);
+            }
+            return base
+              .eq('socorrista_id', selectedSocorrista.id)
+              .in('estado_solicitud', [...CARNET_QUEUE_ACTIVE_STATUSES]);
+          };
+
+          const fullPayload: Record<string, any> = {
+            estado_solicitud: appliedEstado,
+            revisado_por: updatedBy,
+            fecha_revision: nowIso,
+            updated_at: nowIso,
+            ...(cleanNote ? { observaciones: cleanNote } : {}),
+            ...(isCompletedEstado
+              ? {
                   fecha_completado: nowIso,
-                }),
-              })
-              .eq('clave', selectedSocorrista.solicitud.backup_key);
+                  completado_por: updatedBy,
+                }
+              : {}),
+          };
+
+          let { error: solErr } = await buildTargetQuery(fullPayload);
+
+          if (solErr) {
+            const minimalPayload: Record<string, any> = {
+              estado_solicitud: appliedEstado,
+              revisado_por: updatedBy,
+              fecha_revision: nowIso,
+              ...(cleanNote ? { observaciones: cleanNote } : {}),
+            };
+            const retry1 = await buildTargetQuery(minimalPayload);
+            solErr = retry1.error;
           }
-        } catch (e) {}
+
+          if (solErr && appliedEstado === 'Completado') {
+            // Respaldo seguro a 'Completada' si una instancia previa de BD no tuviera 'Completado'
+            await buildTargetQuery({
+              estado_solicitud: 'Completada',
+              revisado_por: updatedBy,
+              fecha_revision: nowIso,
+              ...(cleanNote ? { observaciones: cleanNote } : {}),
+            });
+          }
+        } catch (e) {
+          console.warn('Could not update solicitud status:', appliedEstado, e);
+        }
+
+        if (selectedSocorrista.solicitud?.backup_key) {
+          try {
+            const { data: existingCfg } = await supabase
+              .from('configuracion')
+              .select('valor')
+              .eq('clave', selectedSocorrista.solicitud.backup_key)
+              .maybeSingle();
+            if (existingCfg?.valor) {
+              const parsedCfg = JSON.parse(existingCfg.valor);
+              await supabase
+                .from('configuracion')
+                .update({
+                  valor: JSON.stringify({
+                    ...parsedCfg,
+                    estado_solicitud: appliedEstado,
+                    revisado_por: updatedBy,
+                    fecha_revision: nowIso,
+                    ...(cleanNote ? { observaciones: cleanNote } : {}),
+                    ...(isCompletedEstado ? { fecha_completado: nowIso } : {}),
+                  }),
+                })
+                .eq('clave', selectedSocorrista.solicitud.backup_key);
+            }
+          } catch (e) {}
+        }
       }
 
       // Guardar todos los ajustes específicos para este socorrista (incluyendo cargos y especialidades)
@@ -1976,16 +2074,42 @@ export default function GenerarCarnet() {
         numero_emision: emisionRes.numeroEmision,
         emision_etiqueta: emisionLabel,
         generado_at: emisionRes.generadoAt,
-        solicitud_estado: 'Completado',
+        solicitud_estado: keepCurrentStatus ? `Sin cambio (${appliedEstado})` : appliedEstado,
+        ...(cleanNote ? { observaciones: cleanNote } : {}),
       });
 
+      setShowGenerateStatusModal(false);
       window.dispatchEvent(new Event('solicitudes_updated'));
+
+      const statusFeedbackText = keepCurrentStatus
+        ? `La solicitud conservó su estado actual (${appliedEstado}).`
+        : `Estado de solicitud actualizado a "${appliedEstado}".`;
+
       setSaveFeedback({
         type: 'success',
-        text: `${emisionLabel} de ${selectedSocorrista.primer_nombre} ${selectedSocorrista.primer_apellido} generado correctamente y registrado en el historial.`,
+        text: `${emisionLabel} de ${selectedSocorrista.primer_nombre} ${selectedSocorrista.primer_apellido} generado correctamente. ${statusFeedbackText}`,
       });
-      setSelectedSocorrista(null);
-      fetchData(); // Refresh accepted queue
+
+      const remainsInQueue = (CARNET_QUEUE_ACTIVE_STATUSES as readonly string[]).includes(appliedEstado);
+      if (remainsInQueue) {
+        const updatedSoc = {
+          ...selectedSocorrista,
+          carnet_generado_url: publicUrl,
+          ...(approvedPhotoUrl ? { foto_url: approvedPhotoUrl } : {}),
+          solicitud: selectedSocorrista.solicitud
+            ? {
+                ...selectedSocorrista.solicitud,
+                estado_solicitud: appliedEstado,
+                ...(cleanNote ? { observaciones: cleanNote } : {}),
+              }
+            : null,
+        };
+        setSelectedSocorrista(updatedSoc);
+        setSocorristas((prev) => prev.map((s) => (s.id === updatedSoc.id ? updatedSoc : s)));
+      } else {
+        setSelectedSocorrista(null);
+      }
+      fetchData(); // Refresh queue
     } catch (error: any) {
       console.error('Error saving carnet:', error);
       setSaveFeedback({
@@ -2064,7 +2188,14 @@ export default function GenerarCarnet() {
     const matchesPhoto = filterHasPhoto === 'Todos' || 
       (filterHasPhoto === 'Con Foto' ? hasEffectivePhoto : !hasEffectivePhoto);
 
-    return matchesSearch && matchesSeccional && matchesPhoto;
+    const est = String(s.solicitud?.estado_solicitud || 'Aprobada');
+    const matchesQueueStatus =
+      filterQueueStatus === 'Todos' ||
+      (filterQueueStatus === 'Aprobada'
+        ? est === 'Aprobada' || est === 'Aceptada'
+        : est === filterQueueStatus);
+
+    return matchesSearch && matchesSeccional && matchesPhoto && matchesQueueStatus;
   }).sort((a, b) => {
     if (sortOrder === 'alphabetical') {
       return (a.primer_nombre + a.primer_apellido).localeCompare(b.primer_nombre + b.primer_apellido);
@@ -2079,11 +2210,11 @@ export default function GenerarCarnet() {
         <div>
           <h1 className="text-2xl font-semibold text-gray-900">Generador de Carnet</h1>
           <p className="text-xs text-slate-500 mt-0.5">
-            Solo se muestran socorristas con solicitud de carnet aceptada. Al generar el carnet, la solicitud pasa automáticamente a Completado.
+            Solo se muestran socorristas con solicitud aprobada o en proceso de emisión. Al generar el carnet podrás elegir el nuevo estado (por ejemplo, En impresión).
           </p>
         </div>
         <div className="text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 px-3 py-1.5 rounded-xl tabular-nums">
-          {socorristas.length} {socorristas.length === 1 ? 'solicitud aceptada lista' : 'solicitudes aceptadas listas'}
+          {socorristas.length} {socorristas.length === 1 ? 'solicitud en cola' : 'solicitudes en cola'}
         </div>
       </div>
 
@@ -2247,13 +2378,26 @@ export default function GenerarCarnet() {
               />
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 mb-4">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mb-4">
+              <div>
+                <label className="block text-xs font-medium text-gray-700 mb-1">Estado</label>
+                <select
+                  value={filterQueueStatus}
+                  onChange={(e) => setFilterQueueStatus(e.target.value)}
+                  className="block w-full pl-2 pr-6 py-1.5 text-xs border-gray-300 focus:outline-none focus:ring-primary focus:border-primary rounded-md border"
+                >
+                  <option value="Todos">Todos</option>
+                  <option value="Aprobada">Aceptadas</option>
+                  <option value="En impresión">En impresión</option>
+                  <option value="Lista para entrega">Lista entrega</option>
+                </select>
+              </div>
               <div>
                 <label className="block text-xs font-medium text-gray-700 mb-1">Seccional</label>
                 <select
                   value={filterSeccional}
                   onChange={(e) => setFilterSeccional(e.target.value)}
-                  className="block w-full pl-2 pr-8 py-1.5 text-xs border-gray-300 focus:outline-none focus:ring-primary focus:border-primary rounded-md border"
+                  className="block w-full pl-2 pr-6 py-1.5 text-xs border-gray-300 focus:outline-none focus:ring-primary focus:border-primary rounded-md border"
                 >
                   <option value="Todas">Todas</option>
                   {uniqueSeccionales.map((sec: any) => (
@@ -2266,7 +2410,7 @@ export default function GenerarCarnet() {
                 <select
                   value={filterHasPhoto}
                   onChange={(e) => setFilterHasPhoto(e.target.value)}
-                  className="block w-full pl-2 pr-8 py-1.5 text-xs border-gray-300 focus:outline-none focus:ring-primary focus:border-primary rounded-md border"
+                  className="block w-full pl-2 pr-6 py-1.5 text-xs border-gray-300 focus:outline-none focus:ring-primary focus:border-primary rounded-md border"
                 >
                   <option value="Todos">Todos</option>
                   <option value="Con Foto">Con Foto</option>
@@ -2278,7 +2422,7 @@ export default function GenerarCarnet() {
                 <select
                   value={sortOrder}
                   onChange={(e) => setSortOrder(e.target.value as any)}
-                  className="block w-full pl-2 pr-8 py-1.5 text-xs border-gray-300 focus:outline-none focus:ring-primary focus:border-primary rounded-md border"
+                  className="block w-full pl-2 pr-6 py-1.5 text-xs border-gray-300 focus:outline-none focus:ring-primary focus:border-primary rounded-md border"
                 >
                   <option value="alphabetical">Alfabético</option>
                   <option value="carnet">N° Carnet</option>
@@ -2288,11 +2432,12 @@ export default function GenerarCarnet() {
             
             <div className="max-h-64 overflow-y-auto border border-gray-200 rounded-md">
               {loading ? (
-                <p className="p-6 text-sm text-gray-500 text-center">Cargando solicitudes aceptadas...</p>
+                <p className="p-6 text-sm text-gray-500 text-center">Cargando solicitudes en cola...</p>
               ) : filteredSocorristas.length > 0 ? (
                 <ul className="divide-y divide-gray-200">
                   {filteredSocorristas.map((socorrista) => {
                     const thumbSrc = socorrista.solicitud?.foto_url || socorrista.foto_url;
+                    const statusBadge = getQueueStatusBadge(socorrista.solicitud?.estado_solicitud);
                     return (
                       <li 
                         key={socorrista.id} 
@@ -2316,8 +2461,8 @@ export default function GenerarCarnet() {
                             <p className="text-sm font-medium text-gray-900 truncate">
                               {socorrista.primer_nombre} {socorrista.primer_apellido}
                             </p>
-                            <span className="text-[11px] font-semibold text-indigo-700 shrink-0">
-                              Aceptada
+                            <span className={`px-2 py-0.5 rounded-md border text-[10px] font-semibold shrink-0 ${statusBadge.className}`}>
+                              {statusBadge.label}
                             </span>
                           </div>
                           <div className="flex items-center gap-2 mt-0.5 text-xs text-gray-500">
@@ -2340,7 +2485,7 @@ export default function GenerarCarnet() {
                   <p className="text-xs text-gray-500">
                     {socorristas.length === 0
                       ? 'Acepta una solicitud en Solicitudes → Carnet para habilitar la generación del carnet aquí.'
-                      : 'Prueba limpiando la búsqueda o seleccionando otra seccional.'}
+                      : 'Prueba limpiando la búsqueda o cambiando los filtros.'}
                   </p>
                 </div>
               )}
@@ -2352,10 +2497,10 @@ export default function GenerarCarnet() {
               <div className="flex items-center justify-between pb-2 border-b border-emerald-200/70">
                 <div>
                   <h3 className="text-xs font-bold text-emerald-950">
-                    Solicitud Aceptada · {selectedSocorrista.solicitud.tipo_solicitud || 'Carnet'}
+                    Solicitud ({selectedSocorrista.solicitud.estado_solicitud || 'Aprobada'}) · {selectedSocorrista.solicitud.tipo_solicitud || 'Carnet'}
                   </h3>
                   <p className="text-[11px] text-emerald-800/80">
-                    Solicitud aprobada · Al guardar el carnet cambiará a Completado
+                    Al pulsar Generar Carnet podrás elegir el nuevo estado (En impresión, Lista para entrega, Completado, etc.)
                   </p>
                 </div>
                 <span className="text-[11px] text-emerald-800 font-mono tabular-nums">
@@ -3596,14 +3741,15 @@ export default function GenerarCarnet() {
         <div className="lg:col-span-7 space-y-6 lg:sticky lg:top-6 self-start">
           <div className="bg-white shadow rounded-lg p-6 flex flex-col items-center">
             <div className="flex items-center justify-between w-full mb-4">
-              <h2 className="text-lg font-medium text-gray-900">5. Vista Previa y Guardar</h2>
+              <h2 className="text-lg font-medium text-gray-900">5. Vista Previa y Generar</h2>
               <button
-                onClick={handleSaveCarnet}
+                type="button"
+                onClick={handleOpenGenerateStatusModal}
                 disabled={!templateImage || !selectedSocorrista || !selectedSocorrista.foto_url || saving}
-                className="inline-flex items-center px-4 py-2 border border-transparent shadow-sm text-sm font-medium rounded-md text-white bg-primary hover:bg-primary-hover focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-primary disabled:opacity-50"
+                className="inline-flex items-center px-4 py-2 border border-transparent shadow-sm text-sm font-semibold rounded-lg text-white bg-primary hover:bg-primary-hover focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-primary disabled:opacity-50 cursor-pointer"
               >
                 <Save className="-ml-1 mr-2 h-5 w-5" />
-                {saving ? 'Guardando...' : 'Guardar en Perfil'}
+                {saving ? 'Generando...' : 'Generar Carnet'}
               </button>
             </div>
             
@@ -3753,6 +3899,150 @@ export default function GenerarCarnet() {
                   <li className="p-4 text-sm text-gray-500 text-center">No hay fuentes guardadas</li>
                 )}
               </ul>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showGenerateStatusModal && selectedSocorrista && (
+        <div
+          className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4"
+          onClick={() => {
+            if (!saving) setShowGenerateStatusModal(false);
+          }}
+        >
+          <div
+            className="bg-white rounded-2xl shadow-2xl w-full max-w-lg border border-slate-200 overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-4 border-b border-slate-100 bg-slate-50/80 flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                  <Printer className="w-4.5 h-4.5 text-emerald-700" />
+                  Confirmar generación y estado de solicitud
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Elige el estado al que pasará la solicitud de carnet al guardar esta emisión.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => setShowGenerateStatusModal(false)}
+                className="p-1 text-slate-400 hover:text-slate-700 rounded-lg hover:bg-slate-200/60 transition-colors disabled:opacity-50 cursor-pointer"
+                aria-label="Cerrar"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 max-h-[75vh] overflow-y-auto">
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-3 flex-wrap">
+                <div className="min-w-0">
+                  <p className="text-sm font-bold text-slate-900 truncate">
+                    {selectedSocorrista.primer_nombre} {selectedSocorrista.primer_apellido}
+                  </p>
+                  <p className="text-xs text-slate-500">
+                    Carnet <span className="font-mono font-semibold text-slate-700">{selectedSocorrista.carnet}</span>
+                    {selectedSocorrista.seccional_nombre ? ` · ${selectedSocorrista.seccional_nombre}` : ''}
+                  </p>
+                </div>
+                {selectedSocorrista.solicitud?.estado_solicitud && (
+                  <div className="text-right">
+                    <span className="block text-[10px] uppercase tracking-wider font-semibold text-slate-400">
+                      Estado actual
+                    </span>
+                    <span className="inline-flex items-center mt-0.5 px-2 py-0.5 rounded-md border text-[11px] font-semibold bg-white border-slate-200 text-slate-700">
+                      {selectedSocorrista.solicitud.estado_solicitud}
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              <div className="space-y-2">
+                <label className="block text-xs font-bold uppercase tracking-wider text-slate-500">
+                  ¿A qué estado deseas cambiar la solicitud?
+                </label>
+                <div className="space-y-2">
+                  {GENERATE_CARNET_STATUS_OPTIONS.map((opt) => {
+                    const isSelected = generateTargetStatus === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        disabled={saving}
+                        onClick={() => setGenerateTargetStatus(opt.value)}
+                        className={`w-full text-left p-3 rounded-xl border transition-all flex items-start gap-3 cursor-pointer ${
+                          isSelected
+                            ? 'border-emerald-600 bg-emerald-50/60 ring-2 ring-emerald-500/20'
+                            : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50/70'
+                        }`}
+                      >
+                        <div
+                          className={`mt-0.5 w-4 h-4 rounded-full border-2 flex items-center justify-center shrink-0 ${
+                            isSelected ? 'border-emerald-600 bg-emerald-600' : 'border-slate-300 bg-white'
+                          }`}
+                        >
+                          {isSelected && <span className="w-1.5 h-1.5 rounded-full bg-white" />}
+                        </div>
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-sm font-bold text-slate-900">{opt.label}</span>
+                            {opt.recommended && (
+                              <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-violet-100 text-violet-800 border border-violet-200">
+                                Sugerido
+                              </span>
+                            )}
+                            {opt.value === 'Lista para entrega' && (
+                              <PackageCheck className="w-3.5 h-3.5 text-teal-600" />
+                            )}
+                            {opt.value === 'En revisión' && (
+                              <Clock className="w-3.5 h-3.5 text-sky-600" />
+                            )}
+                          </div>
+                          <p className="text-xs text-slate-500 mt-0.5">{opt.description}</p>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {generateTargetStatus !== '__KEEP__' && (
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Nota u observación {generateTargetStatus === 'Observada' ? '(recomendada)' : '(opcional)'}
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={generateStatusNote}
+                    onChange={(e) => setGenerateStatusNote(e.target.value)}
+                    disabled={saving}
+                    placeholder="Ej: Enviado a lote de impresión #12, listo para retirar en sede central..."
+                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"
+                  />
+                </div>
+              )}
+            </div>
+
+            <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2.5">
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => setShowGenerateStatusModal(false)}
+                className="px-4 py-2 rounded-xl border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50 cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => handleSaveCarnet(generateTargetStatus, generateStatusNote)}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold shadow-xs disabled:opacity-50 cursor-pointer"
+              >
+                <Save className="w-4 h-4" />
+                {saving ? 'Generando carnet...' : 'Confirmar y Generar Carnet'}
+              </button>
             </div>
           </div>
         </div>

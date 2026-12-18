@@ -27,6 +27,7 @@ import {
   Lock,
   Wrench,
   RotateCcw,
+  ArrowUpDown,
 } from 'lucide-react';
 import { supabase } from '../../lib/supabase';
 import { useAuth } from '../../contexts/AuthContext';
@@ -240,8 +241,13 @@ export default function SolicitudesCarnetTab() {
   const [filterEstado, setFilterEstado] = useState('Activas');
   const [filterSeccional, setFilterSeccional] = useState('Todas');
   const [filterUsuario, setFilterUsuario] = useState('Todos');
-  const [periodMode, setPeriodMode] = useState<'todos' | 'mes' | 'semana'>('todos');
+  const [periodMode, setPeriodMode] = useState<'todos' | 'mes' | 'semana' | 'rango'>('todos');
   const [selectedMonth, setSelectedMonth] = useState(() => getElSalvadorMonthString());
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
+  const [sortBy, setSortBy] = useState<
+    'ultimos' | 'antiguos' | 'pendientes_primero' | 'estado' | 'nombre_az' | 'seccional_az'
+  >('ultimos');
   const [selectedWeek, setSelectedWeek] = useState(() => {
     const now = new Date();
     const jan4 = new Date(now.getFullYear(), 0, 4);
@@ -695,7 +701,53 @@ export default function SolicitudesCarnetTab() {
 
   const filteredRecords = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
-    return records.filter((r) => {
+
+    const getRecordDateYmd = (raw: string): string => {
+      if (!raw) return '';
+      const d = new Date(raw);
+      if (isNaN(d.getTime())) return String(raw).slice(0, 10);
+      try {
+        return new Intl.DateTimeFormat('en-CA', {
+          timeZone: 'America/El_Salvador',
+          year: 'numeric',
+          month: '2-digit',
+          day: '2-digit',
+        }).format(d);
+      } catch {
+        return d.toISOString().slice(0, 10);
+      }
+    };
+
+    const getEstadoPriority = (estado: string): number => {
+      switch (estado) {
+        case 'Pendiente':
+          return 1;
+        case 'Observada':
+          return 2;
+        case 'En revisión':
+          return 3;
+        case 'Aprobada':
+        case 'Aceptada':
+          return 4;
+        case 'En impresión':
+          return 5;
+        case 'Lista para entrega':
+          return 6;
+        case 'Completado':
+        case 'Completada':
+        case 'Finalizada':
+          return 7;
+        case 'Rechazada':
+          return 8;
+        case 'Cancelada':
+        case 'Cancelado':
+          return 9;
+        default:
+          return 10;
+      }
+    };
+
+    const filtered = records.filter((r) => {
       const matchesSearch =
         !q ||
         r.socorrista_nombre.toLowerCase().includes(q) ||
@@ -734,18 +786,79 @@ export default function SolicitudesCarnetTab() {
         if (!isNaN(d.getTime())) {
           matchesPeriod = d >= weekRange.start && d <= weekRange.end;
         }
+      } else if (periodMode === 'rango' && (dateFrom || dateTo)) {
+        const ymd = getRecordDateYmd(r.fecha_solicitud);
+        if (ymd) {
+          if (dateFrom && ymd < dateFrom) matchesPeriod = false;
+          if (dateTo && ymd > dateTo) matchesPeriod = false;
+        }
       }
 
       return matchesSearch && matchesEstado && matchesSeccional && matchesUsuario && matchesPeriod;
     });
-  }, [records, searchTerm, filterEstado, filterSeccional, filterUsuario, periodMode, selectedMonth, weekRange]);
+
+    const getTimeMs = (iso: string) => {
+      const t = new Date(iso).getTime();
+      return Number.isFinite(t) ? t : 0;
+    };
+
+    return [...filtered].sort((a, b) => {
+      if (sortBy === 'antiguos') {
+        return getTimeMs(a.fecha_solicitud) - getTimeMs(b.fecha_solicitud);
+      }
+      if (sortBy === 'pendientes_primero') {
+        const pa = getEstadoPriority(a.estado_solicitud);
+        const pb = getEstadoPriority(b.estado_solicitud);
+        if (pa !== pb) return pa - pb;
+        return getTimeMs(b.fecha_solicitud) - getTimeMs(a.fecha_solicitud);
+      }
+      if (sortBy === 'estado') {
+        const cmp = (a.estado_solicitud || '').localeCompare(b.estado_solicitud || '', 'es');
+        if (cmp !== 0) return cmp;
+        return getTimeMs(b.fecha_solicitud) - getTimeMs(a.fecha_solicitud);
+      }
+      if (sortBy === 'nombre_az') {
+        return (a.socorrista_nombre || '').localeCompare(b.socorrista_nombre || '', 'es');
+      }
+      if (sortBy === 'seccional_az') {
+        const cmp = (a.seccional_nombre || '').localeCompare(b.seccional_nombre || '', 'es');
+        if (cmp !== 0) return cmp;
+        return getTimeMs(b.fecha_solicitud) - getTimeMs(a.fecha_solicitud);
+      }
+      // 'ultimos' (más recientes primero)
+      return getTimeMs(b.fecha_solicitud) - getTimeMs(a.fecha_solicitud);
+    });
+  }, [
+    records,
+    searchTerm,
+    filterEstado,
+    filterSeccional,
+    filterUsuario,
+    periodMode,
+    selectedMonth,
+    weekRange,
+    dateFrom,
+    dateTo,
+    sortBy,
+  ]);
 
   const CARNET_PAGE_SIZE = 10;
   const [currentPage, setCurrentPage] = useState(1);
 
   useEffect(() => {
     setCurrentPage(1);
-  }, [searchTerm, filterEstado, filterSeccional, filterUsuario, periodMode, selectedMonth, selectedWeek]);
+  }, [
+    searchTerm,
+    filterEstado,
+    filterSeccional,
+    filterUsuario,
+    periodMode,
+    selectedMonth,
+    selectedWeek,
+    dateFrom,
+    dateTo,
+    sortBy,
+  ]);
 
   const paginatedRecords = useMemo(() => {
     const totalPages = Math.max(1, Math.ceil(filteredRecords.length / CARNET_PAGE_SIZE));
@@ -1679,7 +1792,13 @@ export default function SolicitudesCarnetTab() {
       XLSX.utils.book_append_sheet(wb, ws, 'Solicitudes Carnet');
 
       const periodSuffix =
-        periodMode === 'mes' ? `_${selectedMonth}` : periodMode === 'semana' ? `_${selectedWeek}` : '_historico';
+        periodMode === 'mes'
+          ? `_${selectedMonth}`
+          : periodMode === 'semana'
+          ? `_${selectedWeek}`
+          : periodMode === 'rango' && (dateFrom || dateTo)
+          ? `_${dateFrom || 'inicio'}_a_${dateTo || 'hoy'}`
+          : '_historico';
       XLSX.writeFile(wb, `solicitudes_carnet${periodSuffix}.xlsx`);
     } catch (err) {
       console.error('Error exporting Excel:', err);
@@ -1699,8 +1818,11 @@ export default function SolicitudesCarnetTab() {
         return 'bg-orange-50 text-orange-800 border-orange-300';
       case 'Aprobada':
       case 'Aceptada':
-      case 'Lista para entrega':
         return 'bg-indigo-50 text-indigo-800 border-indigo-200';
+      case 'En impresión':
+        return 'bg-violet-50 text-violet-800 border-violet-300';
+      case 'Lista para entrega':
+        return 'bg-teal-50 text-teal-800 border-teal-300';
       case 'Completado':
       case 'Completada':
       case 'Finalizada':
@@ -1717,10 +1839,13 @@ export default function SolicitudesCarnetTab() {
 
   const resetFilters = () => {
     setSearchTerm('');
-    setFilterEstado('Todos');
+    setFilterEstado('Activas');
     setFilterSeccional('Todas');
     setFilterUsuario('Todos');
     setPeriodMode('todos');
+    setDateFrom('');
+    setDateTo('');
+    setSortBy('ultimos');
   };
 
   return (
@@ -2002,52 +2127,116 @@ export default function SolicitudesCarnetTab() {
           </div>
         </div>
 
-        {/* Period Filter */}
-        <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center gap-3">
-          <span className="text-xs font-semibold text-slate-600 inline-flex items-center gap-1.5">
-            <Calendar className="w-3.5 h-3.5 text-slate-400" />
-            Periodo:
-          </span>
+        {/* Period Filter + Sort Controls */}
+        <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <span className="text-xs font-semibold text-slate-600 inline-flex items-center gap-1.5">
+              <Calendar className="w-3.5 h-3.5 text-slate-400" />
+              Periodo:
+            </span>
 
-          <div className="inline-flex bg-slate-100 p-0.5 rounded-xl border border-slate-200/70 text-xs font-semibold">
-            {(['todos', 'mes', 'semana'] as const).map((m) => (
-              <button
-                key={m}
-                type="button"
-                onClick={() => setPeriodMode(m)}
-                className={`px-3 py-1 rounded-lg transition-all cursor-pointer capitalize ${
-                  periodMode === m ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-500 hover:text-slate-900'
-                }`}
-              >
-                {m === 'todos' ? 'Todo el historial' : m === 'mes' ? 'Por Mes' : 'Por Semana'}
-              </button>
-            ))}
-          </div>
+            <div className="inline-flex flex-wrap bg-slate-100 p-0.5 rounded-xl border border-slate-200/70 text-xs font-semibold">
+              {(['todos', 'mes', 'semana', 'rango'] as const).map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => setPeriodMode(m)}
+                  className={`px-3 py-1 rounded-lg transition-all cursor-pointer ${
+                    periodMode === m ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-500 hover:text-slate-900'
+                  }`}
+                >
+                  {m === 'todos'
+                    ? 'Todo el historial'
+                    : m === 'mes'
+                    ? 'Por Mes'
+                    : m === 'semana'
+                    ? 'Por Semana'
+                    : 'Rango de Fechas'}
+                </button>
+              ))}
+            </div>
 
-          {periodMode === 'mes' && (
-            <input
-              type="month"
-              value={selectedMonth}
-              onChange={(e) => setSelectedMonth(e.target.value)}
-              className="px-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:bg-white outline-none"
-            />
-          )}
-
-          {periodMode === 'semana' && (
-            <div className="flex items-center gap-2 flex-wrap">
+            {periodMode === 'mes' && (
               <input
-                type="week"
-                value={selectedWeek}
-                onChange={(e) => setSelectedWeek(e.target.value)}
+                type="month"
+                value={selectedMonth}
+                onChange={(e) => setSelectedMonth(e.target.value)}
                 className="px-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:bg-white outline-none"
               />
-              {weekRange && (
-                <span className="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200/70 text-[11px] font-semibold">
-                  {weekRange.label}
-                </span>
-              )}
-            </div>
-          )}
+            )}
+
+            {periodMode === 'semana' && (
+              <div className="flex items-center gap-2 flex-wrap">
+                <input
+                  type="week"
+                  value={selectedWeek}
+                  onChange={(e) => setSelectedWeek(e.target.value)}
+                  className="px-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:bg-white outline-none"
+                />
+                {weekRange && (
+                  <span className="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200/70 text-[11px] font-semibold">
+                    {weekRange.label}
+                  </span>
+                )}
+              </div>
+            )}
+
+            {periodMode === 'rango' && (
+              <div className="flex items-center gap-2 flex-wrap">
+                <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-600">
+                  <span>Desde</span>
+                  <input
+                    type="date"
+                    value={dateFrom}
+                    max={dateTo || undefined}
+                    onChange={(e) => setDateFrom(e.target.value)}
+                    className="px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:bg-white outline-none font-normal text-slate-800"
+                  />
+                </label>
+                <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-600">
+                  <span>Hasta</span>
+                  <input
+                    type="date"
+                    value={dateTo}
+                    min={dateFrom || undefined}
+                    onChange={(e) => setDateTo(e.target.value)}
+                    className="px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:bg-white outline-none font-normal text-slate-800"
+                  />
+                </label>
+                {(dateFrom || dateTo) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDateFrom('');
+                      setDateTo('');
+                    }}
+                    className="text-[11px] font-semibold text-slate-500 hover:text-slate-800 cursor-pointer"
+                  >
+                    Limpiar fechas
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-semibold text-slate-600 inline-flex items-center gap-1.5 whitespace-nowrap">
+              <ArrowUpDown className="w-3.5 h-3.5 text-emerald-600" />
+              Ordenar por:
+            </span>
+            <select
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value as any)}
+              className="px-3 py-1.5 text-xs font-semibold bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 outline-none text-slate-800 cursor-pointer"
+            >
+              <option value="ultimos">Últimos solicitados (más recientes)</option>
+              <option value="antiguos">Fecha (más antiguos primero)</option>
+              <option value="pendientes_primero">Solicitudes pendientes primero</option>
+              <option value="estado">Por estado (A–Z)</option>
+              <option value="nombre_az">Elemento / Nombre (A–Z)</option>
+              <option value="seccional_az">Seccional (A–Z)</option>
+            </select>
+          </div>
         </div>
       </div>
 
@@ -2171,12 +2360,62 @@ export default function SolicitudesCarnetTab() {
                       />
                     </th>
                   )}
-                  <th className="px-4 py-3 text-left text-[11px] font-bold text-slate-500 uppercase tracking-wider">Elemento / Carnet</th>
+                  <th className="px-4 py-3 text-left text-[11px] font-bold text-slate-500 uppercase tracking-wider">
+                    <button
+                      type="button"
+                      onClick={() => setSortBy(sortBy === 'nombre_az' ? 'ultimos' : 'nombre_az')}
+                      className="inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer uppercase"
+                      title="Ordenar por nombre del elemento"
+                    >
+                      Elemento / Carnet
+                      <ArrowUpDown className={`w-3 h-3 ${sortBy === 'nombre_az' ? 'text-emerald-600' : 'text-slate-400'}`} />
+                    </button>
+                  </th>
                   <th className="px-4 py-3 text-left text-[11px] font-bold text-slate-500 uppercase tracking-wider">Cargo y Especialidades</th>
-                  <th className="px-4 py-3 text-left text-[11px] font-bold text-slate-500 uppercase tracking-wider">Seccional / Solicitante</th>
+                  <th className="px-4 py-3 text-left text-[11px] font-bold text-slate-500 uppercase tracking-wider">
+                    <button
+                      type="button"
+                      onClick={() => setSortBy(sortBy === 'seccional_az' ? 'ultimos' : 'seccional_az')}
+                      className="inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer uppercase"
+                      title="Ordenar por seccional"
+                    >
+                      Seccional / Solicitante
+                      <ArrowUpDown className={`w-3 h-3 ${sortBy === 'seccional_az' ? 'text-emerald-600' : 'text-slate-400'}`} />
+                    </button>
+                  </th>
                   <th className="px-4 py-3 text-left text-[11px] font-bold text-slate-500 uppercase tracking-wider">Tipo / Motivo</th>
-                  <th className="px-4 py-3 text-left text-[11px] font-bold text-slate-500 uppercase tracking-wider">Fecha</th>
-                  <th className="px-4 py-3 text-left text-[11px] font-bold text-slate-500 uppercase tracking-wider">Estado</th>
+                  <th className="px-4 py-3 text-left text-[11px] font-bold text-slate-500 uppercase tracking-wider">
+                    <button
+                      type="button"
+                      onClick={() => setSortBy(sortBy === 'ultimos' ? 'antiguos' : 'ultimos')}
+                      className="inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer uppercase"
+                      title="Alternar entre más recientes y más antiguos"
+                    >
+                      Fecha
+                      <ArrowUpDown
+                        className={`w-3 h-3 ${
+                          sortBy === 'ultimos' || sortBy === 'antiguos' ? 'text-emerald-600' : 'text-slate-400'
+                        }`}
+                      />
+                    </button>
+                  </th>
+                  <th className="px-4 py-3 text-left text-[11px] font-bold text-slate-500 uppercase tracking-wider">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSortBy(sortBy === 'pendientes_primero' ? 'estado' : 'pendientes_primero')
+                      }
+                      className="inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer uppercase"
+                      title="Ordenar poniendo solicitudes pendientes primero"
+                    >
+                      Estado
+                      <ArrowUpDown
+                        className={`w-3 h-3 ${
+                          sortBy === 'pendientes_primero' || sortBy === 'estado' ? 'text-emerald-600' : 'text-slate-400'
+                        }`}
+                      />
+                    </button>
+                  </th>
                   <th className="px-4 py-3 text-right text-[11px] font-bold text-slate-500 uppercase tracking-wider">Acciones</th>
                 </tr>
               </thead>

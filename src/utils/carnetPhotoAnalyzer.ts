@@ -1,5 +1,9 @@
 import { supabase } from '../lib/supabase';
-import { createImage } from './cropImage';
+import {
+  createImage,
+  applyPhotoAdjustmentsToCanvas,
+  PhotoLightingAdjustments,
+} from './cropImage';
 
 export type PhotoCheckStatus = 'pass' | 'warn' | 'fail';
 
@@ -201,6 +205,8 @@ export interface AnalyzeCarnetPhotoOptions {
   skipSolidBackgroundCheck?: boolean;
   /** Etiqueta del fondo personalizado para mostrar en el resultado de evaluación */
   customBackgroundLabel?: string;
+  /** Ajustes de brillo, contraste e iluminación aplicados desde el recortador */
+  photoAdjustments?: PhotoLightingAdjustments | null;
 }
 
 /**
@@ -238,6 +244,9 @@ export async function analyzeCarnetPhoto(
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, w, h);
   ctx.drawImage(img, srcX, srcY, srcW, srcH, 0, 0, w, h);
+  if (options?.photoAdjustments) {
+    applyPhotoAdjustmentsToCanvas(ctx, w, h, options.photoAdjustments);
+  }
 
   const imageData = ctx.getImageData(0, 0, w, h);
   const data = imageData.data;
