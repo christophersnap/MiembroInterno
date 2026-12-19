@@ -22,7 +22,7 @@ import { uploadCarnetPhotoWithFallback } from '../utils/solicitudesCarnet';
 import { loadImageSafelyAsDataUrl } from '../utils/carnetPhotoAnalyzer';
 import { formatFechaSV, getElSalvadorIsoTimestamp } from '../utils/dateUtils';
 import { formatNumeroEmisionLabel, registrarEmisionCarnet } from '../lib/carnetHistorial';
-import { appendCarnetHistorialEntry } from '../utils/solicitudHistorial';
+import { appendCarnetHistorialEntry, resolveCarnetActor } from '../utils/solicitudHistorial';
 import {
   CarnetGuidelinesOverlay,
   CarnetGuidelinesState,
@@ -1995,7 +1995,11 @@ export default function GenerarCarnet() {
 
       // Actualizar estado de la solicitud según lo elegido por el operador en el modal
       const nowIso = getElSalvadorIsoTimestamp();
-      const updatedBy = userName || 'Administración';
+      const updatedBy = resolveCarnetActor({
+        role,
+        userName,
+        fallback: 'Admin',
+      }).nombre;
       const keepCurrentStatus = chosenEstado === '__KEEP__';
       const cleanNote = chosenNota.trim();
       const appliedEstado = keepCurrentStatus

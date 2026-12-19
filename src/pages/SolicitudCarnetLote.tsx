@@ -45,6 +45,7 @@ import {
   getCachedSolicitudCarnetAccesoConfig,
   loadSolicitudCarnetAccesoConfig,
 } from '../utils/solicitudCarnetAcceso';
+import { resolveCarnetActor } from '../utils/solicitudHistorial';
 
 interface StagedPhoto {
   file: File;
@@ -485,6 +486,13 @@ export default function SolicitudCarnetLote() {
           );
         }
 
+        const loteActor = resolveCarnetActor({
+          role,
+          userName,
+          userEmail: user?.email,
+          fallback: 'Usuario del Sistema',
+        });
+
         const res = await createCarnetSolicitudSafe({
           socorrista_id: s.id,
           carnet: s.carnet,
@@ -495,8 +503,8 @@ export default function SolicitudCarnetLote() {
           motivo: ['Cambio', 'Reposición'].includes(tipoSolicitud) ? motivo : null,
           detalles_motivo: motivo === 'Otro' ? detallesMotivo.trim() : null,
           foto_url: fotoUrl,
-          solicitado_por: userName || user?.email || 'Usuario del Sistema',
-          solicitado_por_email: user?.email || null,
+          solicitado_por: loteActor.nombre,
+          solicitado_por_email: loteActor.email,
           lote_id: loteId,
           es_lote: true,
         });

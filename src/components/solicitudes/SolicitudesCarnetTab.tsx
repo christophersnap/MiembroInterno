@@ -72,7 +72,10 @@ import {
   appendCarnetHistorialEntry,
   buildCarnetSolicitudTimeline,
   extractCarnetObservacionesHistorial,
+  isLikelyAdminIdentity,
   normalizeSolicitudHistorial,
+  resolveCarnetActor,
+  sanitizeCarnetActorName,
 } from '../../utils/solicitudHistorial';
 
 export interface SolicitudCarnetRecord {
@@ -210,6 +213,83 @@ export default function SolicitudesCarnetTab() {
   const canReactivate = isAdmin || Boolean(permissions?.reactivar_solicitudes);
   const effectiveSeccionalId = directorSeccionalId || userSeccionalId;
   const { isCarnetUnread, markCarnetAsRead, markManyAsRead } = useSolicitudReadTracker(user?.id);
+
+  // Identidad pública del actor para solicitudes de carnet: si es admin, SIEMPRE 'Admin' y sin correo
+  const currentCarnetActor = useMemo(
+    () =>
+      resolveCarnetActor({
+        role,
+        userName,
+        userEmail: user?.email,
+        fallback: isAdmin ? 'Admin' : 'Solicitante',
+      }),
+    [role, userName, user?.email, isAdmin]
+  );
+
+  const currentCarnetReviewer = useMemo(
+    () =>
+      resolveCarnetActor({
+        role,
+        userName,
+        userEmail: user?.email,
+        fallback: 'Admin',
+      }),
+    [role, userName, user?.email]
+  );
+
+  // Conjunto de identificadores conocidos de usuarios admin para anonimizar registros históricos existentes
+  const [remoteAdminTokens, setRemoteAdminTokens] = useState<string[]>([]);
+  const adminTokens = useMemo(() => {
+    const set = new Set<string>(remoteAdminTokens);
+    if (isAdmin) {
+      if (user?.id) set.add(user.id.trim().toLowerCase());
+      if (user?.email) set.add(user.email.trim().toLowerCase());
+      if (userName) set.add(userName.trim().toLowerCase());
+      const metaNames = [
+        user?.user_metadata?.nombre_usuario,
+        user?.user_metadata?.nombre_completo,
+        user?.user_metadata?.full_name,
+      ];
+      metaNames.forEach((m) => {
+        if (typeof m === 'string' && m.trim()) set.add(m.trim().toLowerCase());
+      });
+    }
+    return set;
+  }, [remoteAdminTokens, isAdmin, user?.id, user?.email, user?.user_metadata, userName]);
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const { data } = await supabase
+          .from('user_roles')
+          .select('id, email, nombre_usuario, nombre_completo, role')
+          .in('role', ['admin', 'superadmin']);
+        if (!active || !Array.isArray(data)) return;
+        const collected: string[] = [];
+        data.forEach((row: any) => {
+          [row?.id, row?.email, row?.nombre_usuario, row?.nombre_completo].forEach((val) => {
+            if (typeof val === 'string' && val.trim()) {
+              collected.push(val.trim().toLowerCase());
+            }
+          });
+        });
+        setRemoteAdminTokens(collected);
+      } catch {
+        // Silencioso si RLS restringe user_roles para no-admins; las funciones SQL y sanitizador local cubren igual
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const formatSolicitadoPorDisplay = (rec: Pick<SolicitudCarnetRecord, 'solicitado_por' | 'solicitado_por_email'>) =>
+    sanitizeCarnetActorName(rec.solicitado_por, rec.solicitado_por_email, {
+      isAdminEvent: false,
+      fallback: 'Solicitante',
+      adminTokens,
+    });
 
   const [records, setRecords] = useState<SolicitudCarnetRecord[]>([]);
   const [seccionales, setSeccionales] = useState<{ id: number; nombre: string }[]>([]);
@@ -750,9 +830,11 @@ export default function SolicitudesCarnetTab() {
   };
 
   const uniqueUsuarios = useMemo(() => {
-    const names = Array.from(new Set(records.map((r) => r.solicitado_por).filter(Boolean)));
+    const names = Array.from(
+      new Set(records.map((r) => formatSolicitadoPorDisplay(r)).filter(Boolean))
+    );
     return names.sort((a, b) => a.localeCompare(b));
-  }, [records]);
+  }, [records, adminTokens]);
 
   const weekRange = useMemo(() => (periodMode === 'semana' ? getWeekDateRange(selectedWeek) : null), [periodMode, selectedWeek]);
 
@@ -816,7 +898,7 @@ export default function SolicitudesCarnetTab() {
         (r.observaciones || '').toLowerCase().includes(q) ||
         (r.ultima_observacion || '').toLowerCase().includes(q) ||
         (r.nota_correccion || '').toLowerCase().includes(q) ||
-        r.solicitado_por.toLowerCase().includes(q);
+        formatSolicitadoPorDisplay(r).toLowerCase().includes(q);
 
       let matchesEstado = true;
       if (filterEstado === 'Activas') {
@@ -831,7 +913,7 @@ export default function SolicitudesCarnetTab() {
         matchesEstado = r.estado_solicitud === filterEstado;
       }
       const matchesSeccional = filterSeccional === 'Todas' || r.seccional_nombre === filterSeccional;
-      const matchesUsuario = filterUsuario === 'Todos' || r.solicitado_por === filterUsuario;
+      const matchesUsuario = filterUsuario === 'Todos' || formatSolicitadoPorDisplay(r) === filterUsuario;
 
       let matchesPeriod = true;
       if (periodMode === 'mes' && selectedMonth) {
@@ -1078,7 +1160,7 @@ export default function SolicitudesCarnetTab() {
     setFeedbackError(null);
     setFeedbackSuccess(null);
     try {
-      const actor = userName || user?.email || 'Solicitante';
+      const actor = currentCarnetActor.nombre;
       const res = await cancelCarnetSolicitudSafe({
         solicitudId: cancelTarget.id,
         source: cancelTarget.source,
@@ -1094,16 +1176,20 @@ export default function SolicitudesCarnetTab() {
 
       markRecordAsRead(cancelTarget);
 
-      const nextHistCancel = appendCarnetHistorialEntry(cancelTarget, {
-        estado_anterior: cancelTarget.estado_solicitud,
-        estado_nuevo: 'Cancelada',
-        fecha: res.updatedAt,
-        usuario_nombre: actor,
-        usuario_email: user?.email || null,
-        usuario_id: user?.id || null,
-        tipo_evento: 'cancelacion',
-        comentario: cancelMotivo.trim() || 'Solicitud cancelada',
-      });
+      const nextHistCancel = appendCarnetHistorialEntry(
+        cancelTarget,
+        {
+          estado_anterior: cancelTarget.estado_solicitud,
+          estado_nuevo: 'Cancelada',
+          fecha: res.updatedAt,
+          usuario_nombre: actor,
+          usuario_email: currentCarnetActor.email,
+          usuario_id: user?.id || null,
+          tipo_evento: 'cancelacion',
+          comentario: cancelMotivo.trim() || 'Solicitud cancelada',
+        },
+        adminTokens
+      );
 
       setRecords((prev) =>
         prev.map((r) =>
@@ -1158,19 +1244,23 @@ export default function SolicitudesCarnetTab() {
   const handleQuickAccept = async (rec: SolicitudCarnetRecord) => {
     if (!canEdit) return;
     markRecordAsRead(rec);
-    const revisadoPor = userName || user?.email || 'Administración';
+    const revisadoPor = currentCarnetReviewer.nombre;
     const fechaRev = getElSalvadorIsoTimestamp();
     const prevSnapshot = { ...rec };
-    const nextHistorial = appendCarnetHistorialEntry(rec, {
-      estado_anterior: rec.estado_solicitud,
-      estado_nuevo: 'Aprobada',
-      fecha: fechaRev,
-      usuario_nombre: revisadoPor,
-      usuario_email: user?.email || null,
-      usuario_id: user?.id || null,
-      tipo_evento: 'cambio_estado',
-      comentario: 'Solicitud aprobada para generación de carnet',
-    });
+    const nextHistorial = appendCarnetHistorialEntry(
+      rec,
+      {
+        estado_anterior: rec.estado_solicitud,
+        estado_nuevo: 'Aprobada',
+        fecha: fechaRev,
+        usuario_nombre: revisadoPor,
+        usuario_email: currentCarnetReviewer.email,
+        usuario_id: user?.id || null,
+        tipo_evento: 'cambio_estado',
+        comentario: 'Solicitud aprobada para generación de carnet',
+      },
+      adminTokens
+    );
 
     // Actualización optimista instantánea en la tabla (sin recargar la página ni desmontar la tabla)
     setSavingQuickActionId(rec.id);
@@ -1308,7 +1398,7 @@ export default function SolicitudesCarnetTab() {
           `${target.carnet || `SOC_${target.socorrista_id}`}_recorte`
         );
         const nowIso = getElSalvadorIsoTimestamp();
-        const revisadoPor = userName || user?.email || 'Administración';
+        const revisadoPor = currentCarnetReviewer.nombre;
 
         if (target.source === 'db') {
           const fullPayload: any = {
@@ -1420,7 +1510,7 @@ export default function SolicitudesCarnetTab() {
     setFeedbackError(null);
     setFeedbackSuccess(null);
     try {
-      const revisadoPor = userName || user?.email || 'Administración';
+      const revisadoPor = currentCarnetReviewer.nombre;
       const fechaRev = getElSalvadorIsoTimestamp();
 
       let updatedFotoUrl = editRecord.foto_url;
@@ -1439,22 +1529,26 @@ export default function SolicitudesCarnetTab() {
       const isObservadaTarget = editEstado === 'Observada';
 
       const nextHistorial = shouldAppendHistory
-        ? appendCarnetHistorialEntry(editRecord, {
-            estado_anterior: editRecord.estado_solicitud,
-            estado_nuevo: editEstado,
-            fecha: fechaRev,
-            usuario_nombre: revisadoPor,
-            usuario_email: user?.email || null,
-            usuario_id: user?.id || null,
-            tipo_evento: isObservadaTarget
-              ? 'observacion'
-              : editEstado === 'Cancelada'
-              ? 'cancelacion'
-              : 'cambio_estado',
-            observacion: isObservadaTarget ? cleanObs : null,
-            comentario: cleanObs || (isObservadaTarget ? 'Solicitud marcada como Observada' : null),
-          })
-        : buildCarnetSolicitudTimeline(editRecord);
+        ? appendCarnetHistorialEntry(
+            editRecord,
+            {
+              estado_anterior: editRecord.estado_solicitud,
+              estado_nuevo: editEstado,
+              fecha: fechaRev,
+              usuario_nombre: revisadoPor,
+              usuario_email: currentCarnetReviewer.email,
+              usuario_id: user?.id || null,
+              tipo_evento: isObservadaTarget
+                ? 'observacion'
+                : editEstado === 'Cancelada'
+                ? 'cancelacion'
+                : 'cambio_estado',
+              observacion: isObservadaTarget ? cleanObs : null,
+              comentario: cleanObs || (isObservadaTarget ? 'Solicitud marcada como Observada' : null),
+            },
+            adminTokens
+          )
+        : buildCarnetSolicitudTimeline(editRecord, adminTokens);
 
       if (editRecord.source === 'db') {
         const auditPayload: any = {
@@ -1721,7 +1815,7 @@ export default function SolicitudesCarnetTab() {
     setFeedbackError(null);
     setFeedbackSuccess(null);
 
-    const revisadoPor = userName || user?.email || 'Administración';
+    const revisadoPor = currentCarnetReviewer.nombre;
     const fechaRev = getElSalvadorIsoTimestamp();
     const succeededMap = new Map<string, string>();
     let failCount = 0;
@@ -1818,17 +1912,21 @@ export default function SolicitudesCarnetTab() {
                 .eq('clave', rec.config_clave!)
                 .maybeSingle();
               const currentObj = existing?.valor ? JSON.parse(existing.valor) : {};
-              const nextHistCfg = appendCarnetHistorialEntry(rec, {
-                estado_anterior: rec.estado_solicitud,
-                estado_nuevo: action,
-                fecha: fechaRev,
-                usuario_nombre: revisadoPor,
-                usuario_email: user?.email || null,
-                usuario_id: user?.id || null,
-                tipo_evento: action === 'Observada' ? 'observacion' : 'cambio_estado',
-                observacion: action === 'Observada' ? cleanNote || null : null,
-                comentario: cleanNote || `Acción en lote: ${action}`,
-              });
+              const nextHistCfg = appendCarnetHistorialEntry(
+                rec,
+                {
+                  estado_anterior: rec.estado_solicitud,
+                  estado_nuevo: action,
+                  fecha: fechaRev,
+                  usuario_nombre: revisadoPor,
+                  usuario_email: currentCarnetReviewer.email,
+                  usuario_id: user?.id || null,
+                  tipo_evento: action === 'Observada' ? 'observacion' : 'cambio_estado',
+                  observacion: action === 'Observada' ? cleanNote || null : null,
+                  comentario: cleanNote || `Acción en lote: ${action}`,
+                },
+                adminTokens
+              );
               const { error } = await supabase
                 .from('configuracion')
                 .update({
@@ -1887,22 +1985,26 @@ export default function SolicitudesCarnetTab() {
           prev.map((r) => {
             const nextEstado = succeededMap.get(String(r.id));
             if (!nextEstado) return r;
-            const appendedHist = appendCarnetHistorialEntry(r, {
-              estado_anterior: r.estado_solicitud,
-              estado_nuevo: nextEstado,
-              fecha: fechaRev,
-              usuario_nombre: revisadoPor,
-              usuario_email: user?.email || null,
-              usuario_id: user?.id || null,
-              tipo_evento:
-                nextEstado === 'Observada'
-                  ? 'observacion'
-                  : nextEstado === 'Cancelada'
-                  ? 'cancelacion'
-                  : 'cambio_estado',
-              observacion: nextEstado === 'Observada' ? cleanNote || null : null,
-              comentario: cleanNote || `Acción en lote: ${nextEstado}`,
-            });
+            const appendedHist = appendCarnetHistorialEntry(
+              r,
+              {
+                estado_anterior: r.estado_solicitud,
+                estado_nuevo: nextEstado,
+                fecha: fechaRev,
+                usuario_nombre: revisadoPor,
+                usuario_email: currentCarnetReviewer.email,
+                usuario_id: user?.id || null,
+                tipo_evento:
+                  nextEstado === 'Observada'
+                    ? 'observacion'
+                    : nextEstado === 'Cancelada'
+                    ? 'cancelacion'
+                    : 'cambio_estado',
+                observacion: nextEstado === 'Observada' ? cleanNote || null : null,
+                comentario: cleanNote || `Acción en lote: ${nextEstado}`,
+              },
+              adminTokens
+            );
             if (nextEstado === 'Cancelada') {
               return {
                 ...r,
@@ -1976,7 +2078,11 @@ export default function SolicitudesCarnetTab() {
     try {
       const XLSX = await import('xlsx');
       const rows = filteredRecords.map((r) => {
-        const obsHist = extractCarnetObservacionesHistorial(r);
+        const obsHist = extractCarnetObservacionesHistorial(r, adminTokens);
+        const solicitanteLabel = formatSolicitadoPorDisplay(r);
+        const solicitanteIsAdmin =
+          solicitanteLabel === 'Admin' ||
+          isLikelyAdminIdentity(r.solicitado_por, r.solicitado_por_email, { adminTokens });
         return {
           'ID Solicitud': String(r.id),
           'Fecha Solicitud Original': formatFechaSV(r.fecha_solicitud_original || r.fecha_solicitud),
@@ -1996,8 +2102,8 @@ export default function SolicitudesCarnetTab() {
           'Historial Observaciones': obsHist.map((o) => o.texto).join(' | '),
           'Nota Corrección': r.nota_correccion || '',
           'Motivo Cancelación': r.motivo_cancelacion || '',
-          'Solicitado Por': r.solicitado_por,
-          'Correo Solicitante': r.solicitado_por_email || '',
+          'Solicitado Por': solicitanteLabel,
+          'Correo Solicitante': solicitanteIsAdmin ? '' : r.solicitado_por_email || '',
           'Fecha Revisión': r.fecha_revision ? formatFechaSV(r.fecha_revision) : '',
           'Fotografía Adjunta': r.foto_url || r.socorrista_foto_actual ? 'Sí' : 'No',
         };
@@ -2841,7 +2947,7 @@ export default function SolicitudesCarnetTab() {
                         </div>
                         <div className="text-[11px] text-slate-500 flex items-center gap-1 mt-0.5">
                           <User className="w-3 h-3 text-slate-400 shrink-0" />
-                          {rec.solicitado_por}
+                          {formatSolicitadoPorDisplay(rec)}
                         </div>
                       </td>
 
@@ -3469,7 +3575,7 @@ export default function SolicitudesCarnetTab() {
               <div className="grid grid-cols-2 gap-3 text-xs bg-slate-50 p-3 rounded-xl border border-slate-100">
                 <div>
                   <span className="text-slate-400 block">Solicitado por</span>
-                  <span className="font-semibold text-slate-800">{detailRecord.solicitado_por}</span>
+                  <span className="font-semibold text-slate-800">{formatSolicitadoPorDisplay(detailRecord)}</span>
                 </div>
                 <div>
                   <span className="text-slate-400 block">Fecha solicitud original</span>
@@ -3497,8 +3603,8 @@ export default function SolicitudesCarnetTab() {
 
               {/* Resumen de observaciones históricas (permite saber qué observación tuvo aunque ya haya sido corregida) */}
               {(() => {
-                const obsHistory = extractCarnetObservacionesHistorial(detailRecord);
-                const fullTimeline = buildCarnetSolicitudTimeline(detailRecord);
+                const obsHistory = extractCarnetObservacionesHistorial(detailRecord, adminTokens);
+                const fullTimeline = buildCarnetSolicitudTimeline(detailRecord, adminTokens);
                 return (
                   <div className="space-y-3">
                     {obsHistory.length > 0 && (
@@ -3619,9 +3725,6 @@ export default function SolicitudesCarnetTab() {
                                 <div className="text-[11px] text-slate-600 inline-flex items-center gap-1.5 flex-wrap">
                                   <User className="w-3 h-3 text-slate-400 shrink-0" />
                                   <span className="font-semibold text-slate-800">{entry.usuario_nombre}</span>
-                                  {entry.usuario_email && entry.usuario_email !== entry.usuario_nombre && (
-                                    <span className="text-[10px] text-slate-400">({entry.usuario_email})</span>
-                                  )}
                                 </div>
 
                                 {entry.observacion_resuelta && (
@@ -3657,7 +3760,12 @@ export default function SolicitudesCarnetTab() {
                   {detailRecord.reactivacion_solicitada && (
                     <div className="rounded-xl bg-amber-50 border border-amber-200 p-2.5 text-xs text-amber-900 space-y-1">
                       <p className="font-bold">
-                        Reactivación solicitada por {detailRecord.reactivacion_solicitada_por || 'Usuario'}
+                        Reactivación solicitada por{' '}
+                        {sanitizeCarnetActorName(detailRecord.reactivacion_solicitada_por, null, {
+                          isAdminEvent: false,
+                          fallback: 'Usuario',
+                          adminTokens,
+                        })}
                       </p>
                       {detailRecord.reactivacion_motivo && (
                         <p className="italic">“{detailRecord.reactivacion_motivo}”</p>
@@ -3907,7 +4015,7 @@ export default function SolicitudesCarnetTab() {
               </div>
 
               {(() => {
-                const editObsHist = extractCarnetObservacionesHistorial(editRecord);
+                const editObsHist = extractCarnetObservacionesHistorial(editRecord, adminTokens);
                 if (editObsHist.length === 0 && !editRecord.nota_correccion) return null;
                 return (
                   <div className="p-3 rounded-2xl bg-amber-50/75 border border-amber-200 space-y-2 text-xs">
@@ -4272,8 +4380,8 @@ export default function SolicitudesCarnetTab() {
         target={reactivacionModal?.target || null}
         actor={{
           id: user?.id || null,
-          nombre: userName || user?.email || 'Usuario',
-          email: user?.email || null,
+          nombre: currentCarnetActor.nombre,
+          email: currentCarnetActor.email,
         }}
         onClose={() => setReactivacionModal(null)}
         onSuccess={async (msg) => {

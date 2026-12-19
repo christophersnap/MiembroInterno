@@ -41,6 +41,7 @@ import {
   getCachedSolicitudCarnetAccesoConfig,
   loadSolicitudCarnetAccesoConfig,
 } from '../utils/solicitudCarnetAcceso';
+import { resolveCarnetActor } from '../utils/solicitudHistorial';
 
 export default function SolicitudCarnet() {
   const { user, userName, role, permissions, loading: authLoading } = useAuth();
@@ -378,6 +379,15 @@ export default function SolicitudCarnet() {
         .filter((p) => Boolean(p && String(p).trim()))
         .join(' ');
 
+      const actorIdentity = user
+        ? resolveCarnetActor({
+            role,
+            userName,
+            userEmail: user.email,
+            fallback: nombreElemento,
+          })
+        : { nombre: nombreElemento, email: null };
+
       const commonInput = {
         socorrista_id: socorrista.id,
         carnet: socorrista.carnet || carnet,
@@ -388,8 +398,8 @@ export default function SolicitudCarnet() {
         motivo: ['Cambio', 'Reposición'].includes(tipoSolicitud) ? motivo : null,
         detalles_motivo: motivo === 'Otro' ? detallesMotivo : null,
         foto_url: fotoUrl,
-        solicitado_por: userName || nombreElemento,
-        solicitado_por_email: user?.email || null,
+        solicitado_por: actorIdentity.nombre,
+        solicitado_por_email: actorIdentity.email,
         es_lote: false,
       };
 

@@ -22,7 +22,7 @@ import {
   validateSocorristaNameForCarnet,
   correctObservedCarnetSolicitudSafe,
 } from '../../utils/solicitudesCarnet';
-import type { SolicitudEstadoHistorialEntry } from '../../utils/solicitudHistorial';
+import { resolveCarnetActor, type SolicitudEstadoHistorialEntry } from '../../utils/solicitudHistorial';
 import type { SolicitudCarnetRecord } from './SolicitudesCarnetTab';
 
 interface CorregirSolicitudCarnetModalProps {
@@ -65,7 +65,7 @@ export default function CorregirSolicitudCarnetModal({
   onClose,
   onCorrected,
 }: CorregirSolicitudCarnetModalProps) {
-  const { user, userName } = useAuth();
+  const { user, userName, role } = useAuth();
   const [primerNombre, setPrimerNombre] = useState('');
   const [segundoNombre, setSegundoNombre] = useState('');
   const [primerApellido, setPrimerApellido] = useState('');
@@ -268,6 +268,13 @@ export default function CorregirSolicitudCarnetModal({
         );
       }
 
+      const actorIdentity = resolveCarnetActor({
+        role,
+        userName,
+        userEmail: user?.email,
+        fallback: record.solicitado_por || 'Solicitante',
+      });
+
       const result = await correctObservedCarnetSolicitudSafe({
         solicitudId: record.id,
         source: record.source,
@@ -294,8 +301,8 @@ export default function CorregirSolicitudCarnetModal({
         previous_fecha_revision: record.fecha_revision,
         previous_historial: record.historial_estados,
         solicitado_por: record.solicitado_por,
-        actor_nombre: userName || user?.email || record.solicitado_por,
-        actor_email: user?.email || record.solicitado_por_email || null,
+        actor_nombre: actorIdentity.nombre,
+        actor_email: actorIdentity.email,
         name_changed: nameChanged,
         photo_changed: photoChanged,
       });

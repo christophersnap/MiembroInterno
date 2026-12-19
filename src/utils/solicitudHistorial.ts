@@ -382,6 +382,97 @@ export function isMissingAuditColumnError(err: any): boolean {
   );
 }
 
+export function isAdminRole(role?: string | null): boolean {
+  const r = String(role || '').trim().toLowerCase();
+  return r === 'admin' || r === 'superadmin' || r === 'super_admin';
+}
+
+export function resolveCarnetActor(params: {
+  role?: string | null;
+  userName?: string | null;
+  userEmail?: string | null;
+  fallback?: string;
+}): { nombre: string; email: string | null } {
+  if (isAdminRole(params.role)) {
+    return { nombre: 'Admin', email: null };
+  }
+  const cleanName = String(params.userName || '').trim();
+  const cleanEmail = String(params.userEmail || '').trim() || null;
+  return {
+    nombre: cleanName || params.fallback || 'Usuario',
+    email: cleanEmail,
+  };
+}
+
+const ADMIN_GENERIC_LABELS = new Set([
+  'admin',
+  'administrador',
+  'administracion',
+  'administración',
+  'superadmin',
+  'super admin',
+  'super_admin',
+  'administrador del sistema',
+]);
+
+export function isLikelyAdminIdentity(
+  rawName?: string | null,
+  rawEmail?: string | null,
+  opts?: {
+    usuarioId?: string | null;
+    isAdminEvent?: boolean;
+    adminTokens?: Set<string>;
+  }
+): boolean {
+  const name = String(rawName || '').trim();
+  const email = String(rawEmail || '').trim();
+  const nameLower = name.toLowerCase();
+  const emailLower = email.toLowerCase();
+  const uidLower = String(opts?.usuarioId || '').trim().toLowerCase();
+  const tokens = opts?.adminTokens;
+
+  if (tokens && tokens.size > 0) {
+    if (uidLower && tokens.has(uidLower)) return true;
+    if (emailLower && tokens.has(emailLower)) return true;
+    if (nameLower && tokens.has(nameLower)) return true;
+  }
+
+  if (nameLower && ADMIN_GENERIC_LABELS.has(nameLower)) return true;
+  if (emailLower && (emailLower.startsWith('admin@') || emailLower.includes('.admin@'))) return true;
+  if (nameLower && (nameLower.startsWith('admin@') || nameLower.includes('.admin@'))) return true;
+
+  // En eventos de revisión/gestión administrativa, si por historial legado quedó un correo en lugar de nombre, mostrar siempre 'Admin'
+  if (opts?.isAdminEvent && (name.includes('@') || (!name && Boolean(email)))) {
+    return true;
+  }
+
+  return false;
+}
+
+export function sanitizeCarnetActorName(
+  rawName?: string | null,
+  rawEmail?: string | null,
+  opts?: {
+    usuarioId?: string | null;
+    isAdminEvent?: boolean;
+    fallback?: string;
+    adminTokens?: Set<string>;
+  }
+): string {
+  const name = String(rawName || '').trim();
+  if (isLikelyAdminIdentity(name, rawEmail, opts)) {
+    return 'Admin';
+  }
+  if (!name) {
+    return opts?.fallback || 'Admin';
+  }
+  // Nunca mostrar un correo electrónico crudo como nombre visible en historial de carnet
+  if (name.includes('@')) {
+    return opts?.fallback || 'Admin';
+  }
+  return name;
+}
+
 export interface CarnetSolicitudTimelineSource {
   estado_solicitud?: string | null;
   fecha_solicitud?: string | null;
@@ -403,11 +494,53 @@ export interface CarnetSolicitudTimelineSource {
   es_lote?: boolean;
 }
 
+function isAdministrativeCarnetEvent(entry: {
+  tipo_evento?: string | null;
+  estado_nuevo?: string | null;
+}): boolean {
+  const tipo = String(entry.tipo_evento || '').toLowerCase();
+  if (tipo === 'observacion' || tipo === 'cambio_estado' || tipo === 'reactivacion') return true;
+  const est = String(entry.estado_nuevo || '').toLowerCase();
+  return (
+    est === 'observada' ||
+    est === 'en revisión' ||
+    est === 'aprobada' ||
+    est === 'aceptada' ||
+    est === 'en impresión' ||
+    est === 'lista para entrega' ||
+    est === 'completado' ||
+    est === 'completada' ||
+    est === 'finalizada' ||
+    est === 'rechazada'
+  );
+}
+
 export function buildCarnetSolicitudTimeline(
-  solicitud: CarnetSolicitudTimelineSource
+  solicitud: CarnetSolicitudTimelineSource,
+  adminTokens?: Set<string>
 ): SolicitudEstadoHistorialEntry[] {
+  const sanitizeEntry = (entry: SolicitudEstadoHistorialEntry): SolicitudEstadoHistorialEntry => {
+    const isAdminEvt = isAdministrativeCarnetEvent(entry);
+    const isAdminActor = isLikelyAdminIdentity(entry.usuario_nombre, entry.usuario_email, {
+      usuarioId: entry.usuario_id,
+      isAdminEvent: isAdminEvt,
+      adminTokens,
+    });
+    const safeName = sanitizeCarnetActorName(entry.usuario_nombre, entry.usuario_email, {
+      usuarioId: entry.usuario_id,
+      isAdminEvent: isAdminEvt,
+      fallback: isAdminEvt ? 'Admin' : 'Solicitante',
+      adminTokens,
+    });
+    return {
+      ...entry,
+      usuario_nombre: safeName,
+      usuario_email: isAdminActor || safeName === 'Admin' ? null : entry.usuario_email || null,
+    };
+  };
+
   const existing = normalizeSolicitudHistorial(solicitud.historial_estados);
-  if (existing.length > 0) return existing;
+  if (existing.length > 0) return existing.map(sanitizeEntry);
 
   const originalDate =
     solicitud.fecha_solicitud_original ||
@@ -436,7 +569,7 @@ export function buildCarnetSolicitudTimeline(
       estado_anterior: 'Pendiente',
       estado_nuevo: 'Observada',
       fecha: solicitud.ultima_observacion_at || solicitud.fecha_correccion || originalDate,
-      usuario_nombre: (solicitud.ultima_observacion_por || 'Administración').trim(),
+      usuario_nombre: (solicitud.ultima_observacion_por || 'Admin').trim(),
       tipo_evento: 'observacion',
       observacion: prevObs,
       observacion_resuelta: null,
@@ -466,7 +599,7 @@ export function buildCarnetSolicitudTimeline(
       estado_anterior: 'Pendiente',
       estado_nuevo: 'Observada',
       fecha: solicitud.fecha_revision || solicitud.ultima_observacion_at || originalDate,
-      usuario_nombre: (solicitud.revisado_por || solicitud.ultima_observacion_por || 'Administración').trim(),
+      usuario_nombre: (solicitud.revisado_por || solicitud.ultima_observacion_por || 'Admin').trim(),
       tipo_evento: 'observacion',
       observacion: activeObs,
       observacion_resuelta: null,
@@ -489,7 +622,7 @@ export function buildCarnetSolicitudTimeline(
       estado_anterior: 'Pendiente',
       estado_nuevo: currentEstado,
       fecha: solicitud.fecha_revision || originalDate,
-      usuario_nombre: (solicitud.revisado_por || 'Administración').trim(),
+      usuario_nombre: (solicitud.revisado_por || 'Admin').trim(),
       tipo_evento: 'cambio_estado',
       observacion: obsNote,
       observacion_resuelta: null,
@@ -497,27 +630,36 @@ export function buildCarnetSolicitudTimeline(
     });
   }
 
-  return synthetic.sort((a, b) => {
-    const ta = new Date(a.fecha).getTime();
-    const tb = new Date(b.fecha).getTime();
-    if (Number.isNaN(ta) || Number.isNaN(tb)) return 0;
-    return ta - tb;
-  });
+  return synthetic
+    .map(sanitizeEntry)
+    .sort((a, b) => {
+      const ta = new Date(a.fecha).getTime();
+      const tb = new Date(b.fecha).getTime();
+      if (Number.isNaN(ta) || Number.isNaN(tb)) return 0;
+      return ta - tb;
+    });
 }
 
 export function appendCarnetHistorialEntry(
   current: CarnetSolicitudTimelineSource,
-  entry: Omit<SolicitudEstadoHistorialEntry, 'fecha'> & { fecha?: string }
+  entry: Omit<SolicitudEstadoHistorialEntry, 'fecha'> & { fecha?: string },
+  adminTokens?: Set<string>
 ): SolicitudEstadoHistorialEntry[] {
-  const base = buildCarnetSolicitudTimeline(current);
+  const base = buildCarnetSolicitudTimeline(current, adminTokens);
+  const isAdminEvt = isAdministrativeCarnetEvent(entry);
+  const isAdminActor = isLikelyAdminIdentity(entry.usuario_nombre, entry.usuario_email, {
+    usuarioId: entry.usuario_id,
+    isAdminEvent: isAdminEvt,
+    adminTokens,
+  });
   return [
     ...base,
     {
       estado_anterior: entry.estado_anterior ?? current.estado_solicitud ?? 'Pendiente',
       estado_nuevo: entry.estado_nuevo,
       fecha: entry.fecha || getElSalvadorIsoTimestamp(),
-      usuario_nombre: entry.usuario_nombre || 'Administración',
-      usuario_email: entry.usuario_email || null,
+      usuario_nombre: isAdminActor ? 'Admin' : entry.usuario_nombre || 'Admin',
+      usuario_email: isAdminActor ? null : entry.usuario_email || null,
       usuario_id: entry.usuario_id || null,
       tipo_evento: entry.tipo_evento || 'cambio_estado',
       observacion: entry.observacion || null,
@@ -536,9 +678,10 @@ export interface CarnetObservacionResumen {
 }
 
 export function extractCarnetObservacionesHistorial(
-  solicitud: CarnetSolicitudTimelineSource
+  solicitud: CarnetSolicitudTimelineSource,
+  adminTokens?: Set<string>
 ): CarnetObservacionResumen[] {
-  const timeline = buildCarnetSolicitudTimeline(solicitud);
+  const timeline = buildCarnetSolicitudTimeline(solicitud, adminTokens);
   const items: CarnetObservacionResumen[] = [];
   const seenKey = new Set<string>();
 
@@ -558,7 +701,11 @@ export function extractCarnetObservacionesHistorial(
         items.push({
           fecha: entry.fecha,
           texto: clean,
-          revisadoPor: solicitud.ultima_observacion_por || 'Revisión previa',
+          revisadoPor: sanitizeCarnetActorName(solicitud.ultima_observacion_por, null, {
+            isAdminEvent: true,
+            fallback: 'Admin',
+            adminTokens,
+          }),
           estado: 'Observada',
           resuelta: true,
         });
@@ -582,7 +729,12 @@ export function extractCarnetObservacionesHistorial(
       items.push({
         fecha: entry.fecha,
         texto: obsText,
-        revisadoPor: entry.usuario_nombre || 'Administración',
+        revisadoPor: sanitizeCarnetActorName(entry.usuario_nombre, entry.usuario_email, {
+          usuarioId: entry.usuario_id,
+          isAdminEvent: true,
+          fallback: 'Admin',
+          adminTokens,
+        }),
         estado: entry.estado_nuevo,
         resuelta: hasLaterCorrectionOrAdvance || (solicitud.estado_solicitud || '').toLowerCase() !== 'observada',
       });
@@ -595,7 +747,11 @@ export function extractCarnetObservacionesHistorial(
     items.push({
       fecha: solicitud.ultima_observacion_at || solicitud.fecha_correccion || solicitud.fecha_solicitud || '',
       texto: fallbackObs,
-      revisadoPor: solicitud.ultima_observacion_por || 'Administración',
+      revisadoPor: sanitizeCarnetActorName(solicitud.ultima_observacion_por, null, {
+        isAdminEvent: true,
+        fallback: 'Admin',
+        adminTokens,
+      }),
       estado: 'Observada',
       resuelta: (solicitud.estado_solicitud || '').toLowerCase() !== 'observada',
     });
@@ -603,4 +759,5 @@ export function extractCarnetObservacionesHistorial(
 
   return items;
 }
+
 
