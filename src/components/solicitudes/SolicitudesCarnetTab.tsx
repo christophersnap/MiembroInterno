@@ -28,6 +28,8 @@ import {
   Wrench,
   RotateCcw,
   ArrowUpDown,
+  History,
+  ArrowRight,
 } from 'lucide-react';
 import { supabase } from '../../lib/supabase';
 import { useAuth } from '../../contexts/AuthContext';
@@ -65,6 +67,13 @@ import {
 import SolicitudReactivacionModal, {
   SolicitudReactivacionTarget,
 } from './SolicitudReactivacionModal';
+import {
+  SolicitudEstadoHistorialEntry,
+  appendCarnetHistorialEntry,
+  buildCarnetSolicitudTimeline,
+  extractCarnetObservacionesHistorial,
+  normalizeSolicitudHistorial,
+} from '../../utils/solicitudHistorial';
 
 export interface SolicitudCarnetRecord {
   id: number | string;
@@ -85,6 +94,13 @@ export interface SolicitudCarnetRecord {
   foto_url: string | null;
   socorrista_foto_actual?: string | null;
   observaciones: string | null;
+  ultima_observacion?: string | null;
+  ultima_observacion_at?: string | null;
+  ultima_observacion_por?: string | null;
+  fue_observada?: boolean;
+  total_observaciones?: number;
+  total_correcciones?: number;
+  historial_estados?: SolicitudEstadoHistorialEntry[];
   nota_correccion?: string | null;
   fecha_correccion?: string | null;
   motivo_cancelacion?: string | null;
@@ -96,6 +112,7 @@ export interface SolicitudCarnetRecord {
   fecha_revision: string | null;
   estado_solicitud: string;
   fecha_solicitud: string;
+  fecha_solicitud_original?: string | null;
   lote_id?: string | null;
   es_lote?: boolean;
   reactivacion_solicitada?: boolean | null;
@@ -229,6 +246,7 @@ export default function SolicitudesCarnetTab() {
         reactivacionSolicitadaPor: rec.reactivacion_solicitada_por,
         reactivacionSolicitadaAt: rec.reactivacion_solicitada_at,
         observaciones: rec.observaciones,
+        historialEstados: rec.historial_estados,
         isConfigFallbackCarnet: rec.source === 'config',
         configClave: rec.config_clave,
         configRawValue: rec.raw_config,
@@ -447,6 +465,10 @@ export default function SolicitudesCarnetTab() {
                   .trim()
               : `Elemento #${row.socorrista_id}`;
 
+            const fechaOriginal =
+              row.fecha_solicitud_original || row.fecha_solicitud || row.created_at || getElSalvadorIsoTimestamp();
+            const histNormalized = normalizeSolicitudHistorial(row.historial_estados);
+
             return {
               id: row.id,
               socorrista_id: Number(row.socorrista_id),
@@ -469,6 +491,21 @@ export default function SolicitudesCarnetTab() {
               foto_url: row.foto_url || null,
               socorrista_foto_actual: soc?.foto_url || null,
               observaciones: row.observaciones || null,
+              ultima_observacion: row.ultima_observacion || null,
+              ultima_observacion_at: row.ultima_observacion_at || null,
+              ultima_observacion_por: row.ultima_observacion_por || null,
+              fue_observada: Boolean(
+                row.fue_observada ||
+                  row.estado_solicitud === 'Observada' ||
+                  row.ultima_observacion ||
+                  row.fecha_correccion ||
+                  histNormalized.some(
+                    (h) => h.tipo_evento === 'observacion' || h.estado_nuevo === 'Observada'
+                  )
+              ),
+              total_observaciones: Number(row.total_observaciones || 0),
+              total_correcciones: Number(row.total_correcciones || 0),
+              historial_estados: histNormalized,
               nota_correccion: row.nota_correccion || null,
               fecha_correccion: row.fecha_correccion || null,
               motivo_cancelacion: row.motivo_cancelacion || null,
@@ -479,7 +516,8 @@ export default function SolicitudesCarnetTab() {
               revisado_por: row.revisado_por || null,
               fecha_revision: row.fecha_revision || null,
               estado_solicitud: row.estado_solicitud || 'Pendiente',
-              fecha_solicitud: row.fecha_solicitud || row.created_at || getElSalvadorIsoTimestamp(),
+              fecha_solicitud: fechaOriginal,
+              fecha_solicitud_original: row.fecha_solicitud_original || fechaOriginal,
               lote_id: row.lote_id || null,
               es_lote: Boolean(row.es_lote || row.lote_id),
               reactivacion_solicitada: Boolean(row.reactivacion_solicitada),
@@ -505,6 +543,9 @@ export default function SolicitudesCarnetTab() {
                   parsed.seccional_nombre ||
                   (resolvedSecId ? secNameById.get(resolvedSecId) : null) ||
                   'Sin Seccional';
+                const fechaOriginal =
+                  parsed.fecha_solicitud_original || parsed.fecha_solicitud || getElSalvadorIsoTimestamp();
+                const histNormalized = normalizeSolicitudHistorial(parsed.historial_estados);
                 return {
                   id: r.clave,
                   socorrista_id: Number(parsed.socorrista_id || 0),
@@ -522,6 +563,21 @@ export default function SolicitudesCarnetTab() {
                   foto_url: parsed.foto_url || null,
                   socorrista_foto_actual: null,
                   observaciones: parsed.observaciones || null,
+                  ultima_observacion: parsed.ultima_observacion || null,
+                  ultima_observacion_at: parsed.ultima_observacion_at || null,
+                  ultima_observacion_por: parsed.ultima_observacion_por || null,
+                  fue_observada: Boolean(
+                    parsed.fue_observada ||
+                      parsed.estado_solicitud === 'Observada' ||
+                      parsed.ultima_observacion ||
+                      parsed.fecha_correccion ||
+                      histNormalized.some(
+                        (h) => h.tipo_evento === 'observacion' || h.estado_nuevo === 'Observada'
+                      )
+                  ),
+                  total_observaciones: Number(parsed.total_observaciones || 0),
+                  total_correcciones: Number(parsed.total_correcciones || 0),
+                  historial_estados: histNormalized,
                   nota_correccion: parsed.nota_correccion || null,
                   fecha_correccion: parsed.fecha_correccion || null,
                   motivo_cancelacion: parsed.motivo_cancelacion || null,
@@ -532,7 +588,8 @@ export default function SolicitudesCarnetTab() {
                   revisado_por: parsed.revisado_por || null,
                   fecha_revision: parsed.fecha_revision || null,
                   estado_solicitud: parsed.estado_solicitud || 'Pendiente',
-                  fecha_solicitud: parsed.fecha_solicitud || getElSalvadorIsoTimestamp(),
+                  fecha_solicitud: fechaOriginal,
+                  fecha_solicitud_original: parsed.fecha_solicitud_original || fechaOriginal,
                   lote_id: parsed.lote_id || null,
                   es_lote: Boolean(parsed.es_lote || parsed.lote_id),
                   reactivacion_solicitada: Boolean(parsed.reactivacion_solicitada),
@@ -757,6 +814,8 @@ export default function SolicitudesCarnetTab() {
         r.seccional_nombre.toLowerCase().includes(q) ||
         (r.motivo || '').toLowerCase().includes(q) ||
         (r.observaciones || '').toLowerCase().includes(q) ||
+        (r.ultima_observacion || '').toLowerCase().includes(q) ||
+        (r.nota_correccion || '').toLowerCase().includes(q) ||
         r.solicitado_por.toLowerCase().includes(q);
 
       let matchesEstado = true;
@@ -972,6 +1031,8 @@ export default function SolicitudesCarnetTab() {
     nota_correccion: string | null;
     fecha_correccion: string;
     fecha_solicitud: string;
+    ultima_observacion: string | null;
+    historial_estados: SolicitudEstadoHistorialEntry[];
   }) => {
     setRecords((prev) =>
       prev.map((r) =>
@@ -987,11 +1048,18 @@ export default function SolicitudesCarnetTab() {
               socorrista_foto_actual: updated.foto_url || r.socorrista_foto_actual,
               estado_solicitud: 'Pendiente',
               observaciones: null,
+              ultima_observacion: updated.ultima_observacion || r.observaciones || r.ultima_observacion || null,
+              ultima_observacion_por: r.revisado_por || r.ultima_observacion_por || null,
+              ultima_observacion_at: r.fecha_revision || r.ultima_observacion_at || null,
+              fue_observada: true,
+              total_correcciones: Number(r.total_correcciones || 0) + 1,
+              historial_estados: updated.historial_estados,
               revisado_por: null,
               fecha_revision: null,
               nota_correccion: updated.nota_correccion,
               fecha_correccion: updated.fecha_correccion,
-              fecha_solicitud: updated.fecha_solicitud,
+              fecha_solicitud: r.fecha_solicitud_original || updated.fecha_solicitud || r.fecha_solicitud,
+              fecha_solicitud_original: r.fecha_solicitud_original || updated.fecha_solicitud || r.fecha_solicitud,
             }
           : r
       )
@@ -999,7 +1067,7 @@ export default function SolicitudesCarnetTab() {
     setCorrectRecord(null);
     setFeedbackError(null);
     setFeedbackSuccess(
-      `Corrección guardada para ${updated.socorrista_nombre}. La solicitud fue reenviada en estado Pendiente para revisión.`
+      `Corrección guardada para ${updated.socorrista_nombre}. Se conservó la fecha original de solicitud y se registró el historial.`
     );
   };
 
@@ -1026,6 +1094,17 @@ export default function SolicitudesCarnetTab() {
 
       markRecordAsRead(cancelTarget);
 
+      const nextHistCancel = appendCarnetHistorialEntry(cancelTarget, {
+        estado_anterior: cancelTarget.estado_solicitud,
+        estado_nuevo: 'Cancelada',
+        fecha: res.updatedAt,
+        usuario_nombre: actor,
+        usuario_email: user?.email || null,
+        usuario_id: user?.id || null,
+        tipo_evento: 'cancelacion',
+        comentario: cancelMotivo.trim() || 'Solicitud cancelada',
+      });
+
       setRecords((prev) =>
         prev.map((r) =>
           r.id === cancelTarget.id
@@ -1035,6 +1114,7 @@ export default function SolicitudesCarnetTab() {
                 motivo_cancelacion: cancelMotivo.trim() || null,
                 cancelado_por: actor,
                 fecha_cancelacion: res.updatedAt,
+                historial_estados: nextHistCancel,
               }
             : r
         )
@@ -1049,6 +1129,7 @@ export default function SolicitudesCarnetTab() {
                 motivo_cancelacion: cancelMotivo.trim() || null,
                 cancelado_por: actor,
                 fecha_cancelacion: res.updatedAt,
+                historial_estados: nextHistCancel,
               }
             : null
         );
@@ -1080,6 +1161,16 @@ export default function SolicitudesCarnetTab() {
     const revisadoPor = userName || user?.email || 'Administración';
     const fechaRev = getElSalvadorIsoTimestamp();
     const prevSnapshot = { ...rec };
+    const nextHistorial = appendCarnetHistorialEntry(rec, {
+      estado_anterior: rec.estado_solicitud,
+      estado_nuevo: 'Aprobada',
+      fecha: fechaRev,
+      usuario_nombre: revisadoPor,
+      usuario_email: user?.email || null,
+      usuario_id: user?.id || null,
+      tipo_evento: 'cambio_estado',
+      comentario: 'Solicitud aprobada para generación de carnet',
+    });
 
     // Actualización optimista instantánea en la tabla (sin recargar la página ni desmontar la tabla)
     setSavingQuickActionId(rec.id);
@@ -1092,6 +1183,7 @@ export default function SolicitudesCarnetTab() {
               estado_solicitud: 'Aprobada',
               revisado_por: revisadoPor,
               fecha_revision: fechaRev,
+              historial_estados: nextHistorial,
               socorrista_foto_actual: rec.foto_url || r.socorrista_foto_actual,
             }
           : r
@@ -1105,6 +1197,7 @@ export default function SolicitudesCarnetTab() {
               estado_solicitud: 'Aprobada',
               revisado_por: revisadoPor,
               fecha_revision: fechaRev,
+              historial_estados: nextHistorial,
             }
           : null
       );
@@ -1113,15 +1206,29 @@ export default function SolicitudesCarnetTab() {
     try {
       const updateSolicitudPromise = (async () => {
         if (rec.source === 'db') {
-          const { error } = await supabase
+          let { error } = await supabase
             .from('solicitudes_carnet')
             .update({
               estado_solicitud: 'Aprobada',
               revisado_por: revisadoPor,
               fecha_revision: fechaRev,
+              historial_estados: nextHistorial,
               updated_at: fechaRev,
             })
             .eq('id', rec.id);
+
+          if (error) {
+            const retry1 = await supabase
+              .from('solicitudes_carnet')
+              .update({
+                estado_solicitud: 'Aprobada',
+                revisado_por: revisadoPor,
+                fecha_revision: fechaRev,
+                updated_at: fechaRev,
+              })
+              .eq('id', rec.id);
+            error = retry1.error;
+          }
 
           if (error) {
             const { error: fallbackErr } = await supabase
@@ -1145,6 +1252,7 @@ export default function SolicitudesCarnetTab() {
                 estado_solicitud: 'Aprobada',
                 revisado_por: revisadoPor,
                 fecha_revision: fechaRev,
+                historial_estados: nextHistorial,
               }),
             })
             .eq('clave', rec.config_clave);
@@ -1324,20 +1432,51 @@ export default function SolicitudesCarnetTab() {
       }
 
       let savedEstado = editEstado;
+      const cleanObs = editObservaciones.trim() || null;
+      const estadoChanged = editEstado !== editRecord.estado_solicitud;
+      const obsChanged = (cleanObs || '') !== (editRecord.observaciones || '').trim();
+      const shouldAppendHistory = estadoChanged || obsChanged;
+      const isObservadaTarget = editEstado === 'Observada';
+
+      const nextHistorial = shouldAppendHistory
+        ? appendCarnetHistorialEntry(editRecord, {
+            estado_anterior: editRecord.estado_solicitud,
+            estado_nuevo: editEstado,
+            fecha: fechaRev,
+            usuario_nombre: revisadoPor,
+            usuario_email: user?.email || null,
+            usuario_id: user?.id || null,
+            tipo_evento: isObservadaTarget
+              ? 'observacion'
+              : editEstado === 'Cancelada'
+              ? 'cancelacion'
+              : 'cambio_estado',
+            observacion: isObservadaTarget ? cleanObs : null,
+            comentario: cleanObs || (isObservadaTarget ? 'Solicitud marcada como Observada' : null),
+          })
+        : buildCarnetSolicitudTimeline(editRecord);
 
       if (editRecord.source === 'db') {
-        const payload: any = {
+        const auditPayload: any = {
           estado_solicitud: editEstado,
-          observaciones: editObservaciones.trim() || null,
+          observaciones: cleanObs,
           revisado_por: revisadoPor,
           fecha_revision: fechaRev,
+          historial_estados: nextHistorial,
           updated_at: fechaRev,
         };
+        if (isObservadaTarget) {
+          auditPayload.fue_observada = true;
+          if (cleanObs) auditPayload.ultima_observacion = cleanObs;
+          auditPayload.ultima_observacion_por = revisadoPor;
+          auditPayload.ultima_observacion_at = fechaRev;
+          auditPayload.total_observaciones = Number(editRecord.total_observaciones || 0) + 1;
+        }
         if (updatedFotoUrl !== editRecord.foto_url) {
-          payload.foto_url = updatedFotoUrl;
+          auditPayload.foto_url = updatedFotoUrl;
         }
         if (editPhotoMeta?.analysis) {
-          payload.foto_analisis = {
+          auditPayload.foto_analisis = {
             status: editPhotoMeta.analysis.status,
             score: editPhotoMeta.analysis.score,
             summary: editPhotoMeta.analysis.summary,
@@ -1345,23 +1484,44 @@ export default function SolicitudesCarnetTab() {
           };
         }
         if (typeof editPhotoMeta?.backgroundReplaced === 'boolean') {
-          payload.foto_fondo_reemplazado = editPhotoMeta.backgroundReplaced;
+          auditPayload.foto_fondo_reemplazado = editPhotoMeta.backgroundReplaced;
         }
         if (editEstado === 'Completado' || editEstado === 'Completada') {
-          payload.fecha_completado = fechaRev;
-          payload.completado_por = revisadoPor;
+          auditPayload.fecha_completado = fechaRev;
+          auditPayload.completado_por = revisadoPor;
         }
 
         let { error } = await supabase
           .from('solicitudes_carnet')
-          .update(payload)
+          .update(auditPayload)
           .eq('id', editRecord.id);
+
+        if (error) {
+          // Fallback sin columnas nuevas de migración 81
+          const payload53: any = {
+            estado_solicitud: editEstado,
+            observaciones: cleanObs,
+            revisado_por: revisadoPor,
+            fecha_revision: fechaRev,
+            updated_at: fechaRev,
+          };
+          if (updatedFotoUrl !== editRecord.foto_url) payload53.foto_url = updatedFotoUrl;
+          if (editEstado === 'Completado' || editEstado === 'Completada') {
+            payload53.fecha_completado = fechaRev;
+            payload53.completado_por = revisadoPor;
+          }
+          const retry0 = await supabase
+            .from('solicitudes_carnet')
+            .update(payload53)
+            .eq('id', editRecord.id);
+          error = retry0.error;
+        }
 
         if (error) {
           // Fallback sin columnas nuevas de migración 53
           const basePayload: any = {
             estado_solicitud: editEstado,
-            observaciones: editObservaciones.trim() || null,
+            observaciones: cleanObs,
             revisado_por: revisadoPor,
             fecha_revision: fechaRev,
           };
@@ -1411,9 +1571,19 @@ export default function SolicitudesCarnetTab() {
               ...currentObj,
               foto_url: updatedFotoUrl,
               estado_solicitud: savedEstado,
-              observaciones: editObservaciones.trim() || null,
+              observaciones: cleanObs,
               revisado_por: revisadoPor,
               fecha_revision: fechaRev,
+              historial_estados: nextHistorial,
+              ...(isObservadaTarget
+                ? {
+                    fue_observada: true,
+                    ultima_observacion: cleanObs || currentObj.ultima_observacion || null,
+                    ultima_observacion_por: revisadoPor,
+                    ultima_observacion_at: fechaRev,
+                    total_observaciones: Number(currentObj.total_observaciones || 0) + 1,
+                  }
+                : {}),
             }),
           })
           .eq('clave', editRecord.config_clave);
@@ -1434,9 +1604,19 @@ export default function SolicitudesCarnetTab() {
                 ...r,
                 foto_url: updatedFotoUrl,
                 estado_solicitud: savedEstado,
-                observaciones: editObservaciones.trim() || null,
+                observaciones: cleanObs,
                 revisado_por: revisadoPor,
                 fecha_revision: fechaRev,
+                historial_estados: nextHistorial,
+                ...(isObservadaTarget
+                  ? {
+                      fue_observada: true,
+                      ultima_observacion: cleanObs || r.ultima_observacion || null,
+                      ultima_observacion_por: revisadoPor,
+                      ultima_observacion_at: fechaRev,
+                      total_observaciones: Number(r.total_observaciones || 0) + 1,
+                    }
+                  : {}),
                 socorrista_foto_actual:
                   (applyFotoToProfile || isAcceptedCarnetEstado(savedEstado)) && updatedFotoUrl
                     ? updatedFotoUrl
@@ -1638,6 +1818,17 @@ export default function SolicitudesCarnetTab() {
                 .eq('clave', rec.config_clave!)
                 .maybeSingle();
               const currentObj = existing?.valor ? JSON.parse(existing.valor) : {};
+              const nextHistCfg = appendCarnetHistorialEntry(rec, {
+                estado_anterior: rec.estado_solicitud,
+                estado_nuevo: action,
+                fecha: fechaRev,
+                usuario_nombre: revisadoPor,
+                usuario_email: user?.email || null,
+                usuario_id: user?.id || null,
+                tipo_evento: action === 'Observada' ? 'observacion' : 'cambio_estado',
+                observacion: action === 'Observada' ? cleanNote || null : null,
+                comentario: cleanNote || `Acción en lote: ${action}`,
+              });
               const { error } = await supabase
                 .from('configuracion')
                 .update({
@@ -1647,6 +1838,16 @@ export default function SolicitudesCarnetTab() {
                     observaciones: cleanNote || currentObj.observaciones || null,
                     revisado_por: revisadoPor,
                     fecha_revision: fechaRev,
+                    historial_estados: nextHistCfg,
+                    ...(action === 'Observada'
+                      ? {
+                          fue_observada: true,
+                          ultima_observacion: cleanNote || currentObj.ultima_observacion || null,
+                          ultima_observacion_por: revisadoPor,
+                          ultima_observacion_at: fechaRev,
+                          total_observaciones: Number(currentObj.total_observaciones || 0) + 1,
+                        }
+                      : {}),
                   }),
                 })
                 .eq('clave', rec.config_clave!);
@@ -1686,6 +1887,22 @@ export default function SolicitudesCarnetTab() {
           prev.map((r) => {
             const nextEstado = succeededMap.get(String(r.id));
             if (!nextEstado) return r;
+            const appendedHist = appendCarnetHistorialEntry(r, {
+              estado_anterior: r.estado_solicitud,
+              estado_nuevo: nextEstado,
+              fecha: fechaRev,
+              usuario_nombre: revisadoPor,
+              usuario_email: user?.email || null,
+              usuario_id: user?.id || null,
+              tipo_evento:
+                nextEstado === 'Observada'
+                  ? 'observacion'
+                  : nextEstado === 'Cancelada'
+                  ? 'cancelacion'
+                  : 'cambio_estado',
+              observacion: nextEstado === 'Observada' ? cleanNote || null : null,
+              comentario: cleanNote || `Acción en lote: ${nextEstado}`,
+            });
             if (nextEstado === 'Cancelada') {
               return {
                 ...r,
@@ -1693,6 +1910,7 @@ export default function SolicitudesCarnetTab() {
                 motivo_cancelacion: cleanNote || r.motivo_cancelacion,
                 cancelado_por: revisadoPor,
                 fecha_cancelacion: fechaRev,
+                historial_estados: appendedHist,
               };
             }
             return {
@@ -1701,6 +1919,16 @@ export default function SolicitudesCarnetTab() {
               observaciones: cleanNote || r.observaciones,
               revisado_por: revisadoPor,
               fecha_revision: fechaRev,
+              historial_estados: appendedHist,
+              ...(nextEstado === 'Observada'
+                ? {
+                    fue_observada: true,
+                    ultima_observacion: cleanNote || r.ultima_observacion || null,
+                    ultima_observacion_por: revisadoPor,
+                    ultima_observacion_at: fechaRev,
+                    total_observaciones: Number(r.total_observaciones || 0) + 1,
+                  }
+                : {}),
               socorrista_foto_actual:
                 syncPhotos && isAcceptedCarnetEstado(nextEstado) && r.foto_url
                   ? r.foto_url
@@ -1747,27 +1975,33 @@ export default function SolicitudesCarnetTab() {
     setFeedbackError(null);
     try {
       const XLSX = await import('xlsx');
-      const rows = filteredRecords.map((r) => ({
-        'ID Solicitud': String(r.id),
-        'Fecha Solicitud': formatFechaSV(r.fecha_solicitud),
-        Carnet: r.carnet,
-        Socorrista: r.socorrista_nombre,
-        'Cargo Institucional': r.cargo_institucional || 'Sin cargo',
-        Especialidades: (r.especialidades || []).join(', ') || 'Sin especialidades',
-        Seccional: r.seccional_nombre,
-        'Tipo Solicitud': r.tipo_solicitud,
-        Origen: r.es_lote ? `Lote (${r.lote_id || 'LOTE'})` : 'Individual',
-        Motivo: r.motivo || (r.tipo_solicitud === 'Nuevo' ? 'Emisión inicial' : 'N/A'),
-        'Detalle Motivo': r.detalles_motivo || '',
-        Estado: r.estado_solicitud,
-        Observaciones: r.observaciones || '',
-        'Nota Corrección': r.nota_correccion || '',
-        'Motivo Cancelación': r.motivo_cancelacion || '',
-        'Solicitado Por': r.solicitado_por,
-        'Correo Solicitante': r.solicitado_por_email || '',
-        'Fecha Revisión': r.fecha_revision ? formatFechaSV(r.fecha_revision) : '',
-        'Fotografía Adjunta': r.foto_url || r.socorrista_foto_actual ? 'Sí' : 'No',
-      }));
+      const rows = filteredRecords.map((r) => {
+        const obsHist = extractCarnetObservacionesHistorial(r);
+        return {
+          'ID Solicitud': String(r.id),
+          'Fecha Solicitud Original': formatFechaSV(r.fecha_solicitud_original || r.fecha_solicitud),
+          'Fecha Última Corrección': r.fecha_correccion ? formatFechaSV(r.fecha_correccion) : '',
+          Carnet: r.carnet,
+          Socorrista: r.socorrista_nombre,
+          'Cargo Institucional': r.cargo_institucional || 'Sin cargo',
+          Especialidades: (r.especialidades || []).join(', ') || 'Sin especialidades',
+          Seccional: r.seccional_nombre,
+          'Tipo Solicitud': r.tipo_solicitud,
+          Origen: r.es_lote ? `Lote (${r.lote_id || 'LOTE'})` : 'Individual',
+          Motivo: r.motivo || (r.tipo_solicitud === 'Nuevo' ? 'Emisión inicial' : 'N/A'),
+          'Detalle Motivo': r.detalles_motivo || '',
+          Estado: r.estado_solicitud,
+          'Fue Observada': r.fue_observada || obsHist.length > 0 ? 'Sí' : 'No',
+          Observaciones: r.observaciones || '',
+          'Historial Observaciones': obsHist.map((o) => o.texto).join(' | '),
+          'Nota Corrección': r.nota_correccion || '',
+          'Motivo Cancelación': r.motivo_cancelacion || '',
+          'Solicitado Por': r.solicitado_por,
+          'Correo Solicitante': r.solicitado_por_email || '',
+          'Fecha Revisión': r.fecha_revision ? formatFechaSV(r.fecha_revision) : '',
+          'Fotografía Adjunta': r.foto_url || r.socorrista_foto_actual ? 'Sí' : 'No',
+        };
+      });
 
       const ws = XLSX.utils.json_to_sheet(rows);
       ws['!cols'] = [
@@ -2655,6 +2889,29 @@ export default function SolicitudesCarnetTab() {
                             </span>
                           </button>
                         )}
+                        {!rec.observaciones && (rec.ultima_observacion || rec.fue_observada) && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              markRecordAsRead(rec);
+                              setDetailRecord(rec);
+                            }}
+                            title={
+                              rec.ultima_observacion
+                                ? `Observación previa (ya corregida): ${rec.ultima_observacion}`
+                                : 'Esta solicitud fue observada anteriormente. Ver historial.'
+                            }
+                            className="mt-0.5 flex items-center gap-1 text-[11px] text-amber-700 hover:text-amber-900 max-w-[230px] xl:max-w-[290px] w-full text-left cursor-pointer"
+                          >
+                            <History className="w-3 h-3 shrink-0" />
+                            <span className="truncate block min-w-0 flex-1">
+                              {rec.ultima_observacion
+                                ? `Obs. previa: ${rec.ultima_observacion}`
+                                : 'Fue observada · Ver historial'}
+                            </span>
+                          </button>
+                        )}
                         {rec.nota_correccion && !rec.observaciones && !isClosed && (
                           <button
                             type="button"
@@ -2700,11 +2957,25 @@ export default function SolicitudesCarnetTab() {
                             : 'text-slate-600'
                         }`}
                       >
-                        {formatFechaSV(rec.fecha_solicitud, {
-                          day: '2-digit',
-                          month: 'short',
-                          year: 'numeric',
-                        })}
+                        <div>
+                          {formatFechaSV(rec.fecha_solicitud_original || rec.fecha_solicitud, {
+                            day: '2-digit',
+                            month: 'short',
+                            year: 'numeric',
+                          })}
+                        </div>
+                        {rec.fecha_correccion && (
+                          <div
+                            className="text-[10px] text-emerald-700 font-medium mt-0.5"
+                            title={`Corregida el ${formatFechaHoraSV(rec.fecha_correccion)}`}
+                          >
+                            Corregida:{' '}
+                            {formatFechaSV(rec.fecha_correccion, {
+                              day: '2-digit',
+                              month: 'short',
+                            })}
+                          </div>
+                        )}
                       </td>
 
                       <td className="px-4 py-3.5 whitespace-nowrap">
@@ -2721,6 +2992,21 @@ export default function SolicitudesCarnetTab() {
                             ) : null}
                             {rec.estado_solicitud}
                           </span>
+                          {(rec.fue_observada || Boolean(rec.fecha_correccion)) &&
+                            rec.estado_solicitud !== 'Observada' && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleOpenDetail(rec);
+                                }}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100 mt-0.5 cursor-pointer"
+                                title="Ver observación anterior e historial de cambios"
+                              >
+                                <History className="w-2.5 h-2.5 shrink-0" />
+                                {rec.fecha_correccion ? 'Corregida (ver obs.)' : 'Fue observada'}
+                              </button>
+                            )}
                           {isClosed && (
                             <span className="text-[10px] font-semibold text-slate-500 pl-1">
                               {isCancelled ? 'Cerrada · Cancelada' : 'Cerrada · Completada'}
@@ -2895,7 +3181,7 @@ export default function SolicitudesCarnetTab() {
       {/* Detail Modal */}
       {detailRecord && (
         <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl max-w-lg w-full overflow-hidden shadow-2xl border border-slate-200">
+          <div className="bg-white rounded-3xl max-w-2xl w-full overflow-hidden shadow-2xl border border-slate-200">
             <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
               <div>
                 <h3 className="text-sm font-bold text-slate-900">Detalle de Solicitud de Carnet</h3>
@@ -3186,13 +3472,21 @@ export default function SolicitudesCarnetTab() {
                   <span className="font-semibold text-slate-800">{detailRecord.solicitado_por}</span>
                 </div>
                 <div>
-                  <span className="text-slate-400 block">Fecha solicitud</span>
+                  <span className="text-slate-400 block">Fecha solicitud original</span>
                   <span className="font-semibold text-slate-800">
-                    {formatFechaHoraSV(detailRecord.fecha_solicitud)}
+                    {formatFechaHoraSV(detailRecord.fecha_solicitud_original || detailRecord.fecha_solicitud)}
                   </span>
                 </div>
+                {detailRecord.fecha_correccion && (
+                  <div>
+                    <span className="text-slate-400 block">Última corrección enviada</span>
+                    <span className="font-semibold text-emerald-800">
+                      {formatFechaHoraSV(detailRecord.fecha_correccion)}
+                    </span>
+                  </div>
+                )}
                 {detailRecord.fecha_revision && (
-                  <div className="col-span-2">
+                  <div className={detailRecord.fecha_correccion ? '' : 'col-span-2'}>
                     <span className="text-slate-400 block">Última actualización de estado</span>
                     <span className="font-semibold text-slate-800">
                       {formatFechaHoraSV(detailRecord.fecha_revision)}
@@ -3200,6 +3494,163 @@ export default function SolicitudesCarnetTab() {
                   </div>
                 )}
               </div>
+
+              {/* Resumen de observaciones históricas (permite saber qué observación tuvo aunque ya haya sido corregida) */}
+              {(() => {
+                const obsHistory = extractCarnetObservacionesHistorial(detailRecord);
+                const fullTimeline = buildCarnetSolicitudTimeline(detailRecord);
+                return (
+                  <div className="space-y-3">
+                    {obsHistory.length > 0 && (
+                      <div className="rounded-2xl bg-amber-50/75 border border-amber-200 p-3.5 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <h4 className="text-[11px] font-bold uppercase tracking-wider text-amber-900 inline-flex items-center gap-1.5">
+                            <AlertTriangle className="w-3.5 h-3.5 text-amber-600" />
+                            <span>Historial de observaciones registradas</span>
+                          </h4>
+                          <span className="text-[10px] font-bold text-amber-800 bg-amber-100 border border-amber-200 px-2 py-0.5 rounded-full tabular-nums">
+                            {obsHistory.length} {obsHistory.length === 1 ? 'observación' : 'observaciones'}
+                          </span>
+                        </div>
+                        <div className="space-y-2">
+                          {obsHistory.map((obs, idx) => (
+                            <div
+                              key={`${obs.fecha}-${idx}`}
+                              className="p-2.5 rounded-xl bg-white/90 border border-amber-200/80 text-xs space-y-1"
+                            >
+                              <div className="flex items-center justify-between gap-2 flex-wrap">
+                                <span className="font-bold text-slate-800 inline-flex items-center gap-1.5">
+                                  <span>{obs.revisadoPor}</span>
+                                  <span
+                                    className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${
+                                      obs.resuelta
+                                        ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                        : 'bg-orange-50 text-orange-800 border-orange-200'
+                                    }`}
+                                  >
+                                    {obs.resuelta ? 'Corregida / Atendida' : 'Activa'}
+                                  </span>
+                                </span>
+                                {obs.fecha && (
+                                  <span className="text-[10px] font-mono text-slate-500 tabular-nums">
+                                    {formatFechaHoraSV(obs.fecha)}
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-slate-700 leading-relaxed whitespace-pre-wrap">
+                                {obs.texto}
+                              </p>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Bitácora cronológica completa de todos los estados */}
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between px-1">
+                        <h4 className="text-[11px] font-bold uppercase tracking-wider text-slate-500 inline-flex items-center gap-1.5">
+                          <History className="w-3.5 h-3.5 text-slate-400" />
+                          <span>Historial completo de estados y cambios</span>
+                        </h4>
+                        <span className="text-[10px] font-semibold text-slate-500 tabular-nums">
+                          {fullTimeline.length} {fullTimeline.length === 1 ? 'evento' : 'eventos'}
+                        </span>
+                      </div>
+                      <div className="bg-white rounded-2xl border border-slate-200 divide-y divide-slate-100 overflow-hidden">
+                        {fullTimeline.map((entry, idx) => {
+                          const isObs =
+                            entry.tipo_evento === 'observacion' || entry.estado_nuevo === 'Observada';
+                          const isCorr = entry.tipo_evento === 'correccion';
+                          const isCancel =
+                            entry.tipo_evento === 'cancelacion' ||
+                            entry.estado_nuevo === 'Cancelada' ||
+                            entry.estado_nuevo === 'Cancelado';
+                          const dotClass = isObs
+                            ? 'bg-orange-500'
+                            : isCorr
+                            ? 'bg-emerald-500'
+                            : isCancel
+                            ? 'bg-slate-600'
+                            : isCompletedCarnetEstado(entry.estado_nuevo)
+                            ? 'bg-emerald-600'
+                            : isAcceptedCarnetEstado(entry.estado_nuevo)
+                            ? 'bg-indigo-600'
+                            : 'bg-sky-500';
+
+                          return (
+                            <div
+                              key={`${entry.fecha}-${entry.estado_nuevo}-${idx}`}
+                              className="px-3.5 py-2.5 flex items-start gap-3"
+                            >
+                              <div className="pt-1.5 shrink-0">
+                                <span className={`block w-2.5 h-2.5 rounded-full ${dotClass}`} />
+                              </div>
+                              <div className="min-w-0 flex-1 space-y-1">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div className="inline-flex items-center gap-1.5 flex-wrap">
+                                    {entry.estado_anterior && (
+                                      <>
+                                        <span className="text-[11px] font-medium text-slate-500">
+                                          {entry.estado_anterior}
+                                        </span>
+                                        <ArrowRight className="w-3 h-3 text-slate-400 shrink-0" />
+                                      </>
+                                    )}
+                                    <span
+                                      className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[10px] font-bold ${getEstadoBadge(
+                                        entry.estado_nuevo
+                                      )}`}
+                                    >
+                                      {entry.estado_nuevo}
+                                    </span>
+                                    {isCorr && (
+                                      <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 text-[10px] font-bold">
+                                        Corrección enviada
+                                      </span>
+                                    )}
+                                  </div>
+                                  <span className="inline-flex items-center gap-1 text-[10px] font-mono text-slate-500 tabular-nums shrink-0">
+                                    <Clock className="w-3 h-3 text-slate-400" />
+                                    {formatFechaHoraSV(entry.fecha)}
+                                  </span>
+                                </div>
+
+                                <div className="text-[11px] text-slate-600 inline-flex items-center gap-1.5 flex-wrap">
+                                  <User className="w-3 h-3 text-slate-400 shrink-0" />
+                                  <span className="font-semibold text-slate-800">{entry.usuario_nombre}</span>
+                                  {entry.usuario_email && entry.usuario_email !== entry.usuario_nombre && (
+                                    <span className="text-[10px] text-slate-400">({entry.usuario_email})</span>
+                                  )}
+                                </div>
+
+                                {entry.observacion_resuelta && (
+                                  <div className="p-2 rounded-lg bg-amber-50 border border-amber-200/80 text-[11px] text-amber-900">
+                                    <span className="font-bold">Observación que se corrigió: </span>
+                                    <span className="whitespace-pre-wrap">{entry.observacion_resuelta}</span>
+                                  </div>
+                                )}
+
+                                {(entry.observacion || entry.comentario) && (
+                                  <p
+                                    className={`text-[11px] leading-snug whitespace-pre-wrap ${
+                                      isObs
+                                        ? 'p-2 rounded-lg bg-orange-50 border border-orange-200 text-orange-900 font-medium'
+                                        : 'text-slate-600'
+                                    }`}
+                                  >
+                                    {entry.observacion || entry.comentario}
+                                  </p>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
 
               {isClosedCarnetEstado(detailRecord.estado_solicitud) && (
                 <div className="rounded-2xl bg-slate-100 border border-slate-200 p-3.5 space-y-2.5">
@@ -3454,6 +3905,43 @@ export default function SolicitudesCarnetTab() {
                   className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 outline-none"
                 />
               </div>
+
+              {(() => {
+                const editObsHist = extractCarnetObservacionesHistorial(editRecord);
+                if (editObsHist.length === 0 && !editRecord.nota_correccion) return null;
+                return (
+                  <div className="p-3 rounded-2xl bg-amber-50/75 border border-amber-200 space-y-2 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-amber-900 inline-flex items-center gap-1.5">
+                        <History className="w-3.5 h-3.5 text-amber-600" />
+                        Observaciones previas y corrección
+                      </span>
+                      <span className="text-[10px] font-semibold text-amber-800">
+                        Solicitud original: {formatFechaSV(editRecord.fecha_solicitud_original || editRecord.fecha_solicitud)}
+                      </span>
+                    </div>
+                    {editObsHist.map((o, idx) => (
+                      <div key={`${o.fecha}-${idx}`} className="p-2 rounded-xl bg-white/90 border border-amber-200/80 text-[11px] space-y-0.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-bold text-slate-800">{o.revisadoPor}</span>
+                          {o.fecha && (
+                            <span className="text-[10px] font-mono text-slate-400">
+                              {formatFechaHoraSV(o.fecha)}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-slate-700 whitespace-pre-wrap">{o.texto}</p>
+                      </div>
+                    ))}
+                    {editRecord.nota_correccion && (
+                      <div className="p-2 rounded-xl bg-emerald-50 border border-emerald-200 text-[11px] text-emerald-900">
+                        <strong className="block">Nota enviada al corregir:</strong>
+                        <span>{editRecord.nota_correccion}</span>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
 
               {(editRecord.foto_url || editReplacementPreview) && (
                 <label className="flex items-start gap-2.5 p-3 rounded-xl bg-emerald-50/70 border border-emerald-200/70 cursor-pointer">

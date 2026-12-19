@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { supabase } from '../../lib/supabase';
 import { logActivity } from '../../lib/logger';
+import { useAuth } from '../../contexts/AuthContext';
 import SmartStorageImage from '../common/SmartStorageImage';
 import CarnetPhotoCaptureModal, { CarnetPhotoReadyMeta } from '../common/CarnetPhotoCaptureModal';
 import {
@@ -21,6 +22,7 @@ import {
   validateSocorristaNameForCarnet,
   correctObservedCarnetSolicitudSafe,
 } from '../../utils/solicitudesCarnet';
+import type { SolicitudEstadoHistorialEntry } from '../../utils/solicitudHistorial';
 import type { SolicitudCarnetRecord } from './SolicitudesCarnetTab';
 
 interface CorregirSolicitudCarnetModalProps {
@@ -37,6 +39,8 @@ interface CorregirSolicitudCarnetModalProps {
     nota_correccion: string | null;
     fecha_correccion: string;
     fecha_solicitud: string;
+    ultima_observacion: string | null;
+    historial_estados: SolicitudEstadoHistorialEntry[];
   }) => void;
 }
 
@@ -61,6 +65,7 @@ export default function CorregirSolicitudCarnetModal({
   onClose,
   onCorrected,
 }: CorregirSolicitudCarnetModalProps) {
+  const { user, userName } = useAuth();
   const [primerNombre, setPrimerNombre] = useState('');
   const [segundoNombre, setSegundoNombre] = useState('');
   const [primerApellido, setPrimerApellido] = useState('');
@@ -282,6 +287,17 @@ export default function CorregirSolicitudCarnetModal({
           : null,
         foto_fondo_reemplazado: newPhotoMeta ? Boolean(newPhotoMeta.backgroundReplaced) : null,
         nota_correccion: notaCorreccion.trim() || null,
+        fecha_solicitud_original: record.fecha_solicitud_original || record.fecha_solicitud,
+        previous_estado: record.estado_solicitud,
+        previous_observacion: record.observaciones || record.ultima_observacion || null,
+        previous_revisado_por: record.revisado_por,
+        previous_fecha_revision: record.fecha_revision,
+        previous_historial: record.historial_estados,
+        solicitado_por: record.solicitado_por,
+        actor_nombre: userName || user?.email || record.solicitado_por,
+        actor_email: user?.email || record.solicitado_por_email || null,
+        name_changed: nameChanged,
+        photo_changed: photoChanged,
       });
 
       if (!result.ok) {
@@ -295,6 +311,7 @@ export default function CorregirSolicitudCarnetModal({
         carnet: record.carnet,
         nombre_modificado: nameChanged,
         foto_modificada: photoChanged,
+        observacion_anterior: record.observaciones || record.ultima_observacion || null,
         nota_correccion: notaCorreccion.trim() || null,
       });
 
@@ -310,7 +327,9 @@ export default function CorregirSolicitudCarnetModal({
         foto_url: finalPhotoUrl,
         nota_correccion: notaCorreccion.trim() || null,
         fecha_correccion: result.updatedAt,
-        fecha_solicitud: result.updatedAt,
+        fecha_solicitud: result.fechaSolicitudOriginal,
+        ultima_observacion: result.ultimaObservacion,
+        historial_estados: result.historialEstados,
       });
     } catch (err: any) {
       console.error('Error corrigiendo solicitud de carnet:', err);

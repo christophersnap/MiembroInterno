@@ -22,6 +22,15 @@ import { uploadCarnetPhotoWithFallback } from '../utils/solicitudesCarnet';
 import { loadImageSafelyAsDataUrl } from '../utils/carnetPhotoAnalyzer';
 import { formatFechaSV, getElSalvadorIsoTimestamp } from '../utils/dateUtils';
 import { formatNumeroEmisionLabel, registrarEmisionCarnet } from '../lib/carnetHistorial';
+import { appendCarnetHistorialEntry } from '../utils/solicitudHistorial';
+import {
+  CarnetGuidelinesOverlay,
+  CarnetGuidelinesState,
+  CarnetGuidelinesToggleButton,
+  CarnetGuidelinesToolbar,
+  loadSavedGuidelinesState,
+  saveGuidelinesState,
+} from '../components/carnet/CarnetPreviewGuidelines';
 
 type CargoSlotSource =
   | 'auto'
@@ -173,7 +182,35 @@ export default function GenerarCarnet() {
   const [saving, setSaving] = useState(false);
   const [sortOrder, setSortOrder] = useState<'alphabetical' | 'carnet'>('alphabetical');
   const [previewTemplate, setPreviewTemplate] = useState<string | null>(null);
+  const [showGuidelines, setShowGuidelines] = useState<boolean>(false);
+  const [guidelinesState, setGuidelinesState] = useState<CarnetGuidelinesState>(() => loadSavedGuidelinesState());
+  const [selectedGuidelineId, setSelectedGuidelineId] = useState<string | null>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+
+  const handleGuidelinesStateChange = (next: CarnetGuidelinesState) => {
+    setGuidelinesState(next);
+    saveGuidelinesState(next);
+  };
+
+  const handleToggleGuidelines = () => {
+    setShowGuidelines((prev) => {
+      const nextVisible = !prev;
+      if (nextVisible && guidelinesState.guides.length === 0) {
+        const seeded: CarnetGuidelinesState = {
+          ...guidelinesState,
+          guides: [
+            { id: `guide-v-50-${Date.now()}`, orientation: 'vertical', position: 50 },
+            { id: `guide-h-50-${Date.now() + 1}`, orientation: 'horizontal', position: 50 },
+          ],
+        };
+        handleGuidelinesStateChange(seeded);
+      }
+      if (!nextVisible) {
+        setSelectedGuidelineId(null);
+      }
+      return nextVisible;
+    });
+  };
 
   // Font customization state
   const [customFontName, setCustomFontName] = useState<string>('Arial');
@@ -346,7 +383,7 @@ export default function GenerarCarnet() {
       try {
         const { data: solData } = await supabase
           .from('solicitudes_carnet')
-          .select('id, socorrista_id, fecha_solicitud, estado_solicitud, tipo_solicitud, foto_url, motivo, observaciones, revisado_por, fecha_revision')
+          .select('*')
           .in('estado_solicitud', [...CARNET_QUEUE_ACTIVE_STATUSES])
           .order('fecha_solicitud', { ascending: false });
 
@@ -1967,6 +2004,20 @@ export default function GenerarCarnet() {
       const isCompletedEstado = appliedEstado === 'Completado' || appliedEstado === 'Completada';
 
       if (!keepCurrentStatus) {
+        const nextHistorial = selectedSocorrista.solicitud
+          ? appendCarnetHistorialEntry(selectedSocorrista.solicitud, {
+              estado_anterior: selectedSocorrista.solicitud.estado_solicitud || 'Aprobada',
+              estado_nuevo: appliedEstado,
+              fecha: nowIso,
+              usuario_nombre: updatedBy,
+              tipo_evento: appliedEstado === 'Observada' ? 'observacion' : 'cambio_estado',
+              observacion: appliedEstado === 'Observada' ? cleanNote || null : null,
+              comentario: cleanNote
+                ? `Generador de Carnet (${emisionLabel}): ${cleanNote}`
+                : `Carnet generado (${emisionLabel}) · Estado actualizado a ${appliedEstado}`,
+            })
+          : undefined;
+
         try {
           const buildTargetQuery = (payload: Record<string, any>) => {
             const base = supabase.from('solicitudes_carnet').update(payload);
@@ -1984,6 +2035,15 @@ export default function GenerarCarnet() {
             fecha_revision: nowIso,
             updated_at: nowIso,
             ...(cleanNote ? { observaciones: cleanNote } : {}),
+            ...(nextHistorial ? { historial_estados: nextHistorial } : {}),
+            ...(appliedEstado === 'Observada'
+              ? {
+                  fue_observada: true,
+                  ...(cleanNote ? { ultima_observacion: cleanNote } : {}),
+                  ultima_observacion_por: updatedBy,
+                  ultima_observacion_at: nowIso,
+                }
+              : {}),
             ...(isCompletedEstado
               ? {
                   fecha_completado: nowIso,
@@ -2036,6 +2096,7 @@ export default function GenerarCarnet() {
                     revisado_por: updatedBy,
                     fecha_revision: nowIso,
                     ...(cleanNote ? { observaciones: cleanNote } : {}),
+                    ...(nextHistorial ? { historial_estados: nextHistorial } : {}),
                     ...(isCompletedEstado ? { fecha_completado: nowIso } : {}),
                   }),
                 })
@@ -3740,20 +3801,41 @@ export default function GenerarCarnet() {
         {/* Vista Previa */}
         <div className="lg:col-span-7 space-y-6 lg:sticky lg:top-6 self-start">
           <div className="bg-white shadow rounded-lg p-6 flex flex-col items-center">
-            <div className="flex items-center justify-between w-full mb-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 w-full mb-4">
               <h2 className="text-lg font-medium text-gray-900">5. Vista Previa y Generar</h2>
-              <button
-                type="button"
-                onClick={handleOpenGenerateStatusModal}
-                disabled={!templateImage || !selectedSocorrista || !selectedSocorrista.foto_url || saving}
-                className="inline-flex items-center px-4 py-2 border border-transparent shadow-sm text-sm font-semibold rounded-lg text-white bg-primary hover:bg-primary-hover focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-primary disabled:opacity-50 cursor-pointer"
-              >
-                <Save className="-ml-1 mr-2 h-5 w-5" />
-                {saving ? 'Generando...' : 'Generar Carnet'}
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <CarnetGuidelinesToggleButton
+                  visible={showGuidelines}
+                  count={guidelinesState.guides.length}
+                  onClick={handleToggleGuidelines}
+                />
+                <button
+                  type="button"
+                  onClick={handleOpenGenerateStatusModal}
+                  disabled={!templateImage || !selectedSocorrista || !selectedSocorrista.foto_url || saving}
+                  className="inline-flex items-center px-4 py-2 border border-transparent shadow-sm text-sm font-semibold rounded-lg text-white bg-primary hover:bg-primary-hover focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-primary disabled:opacity-50 cursor-pointer"
+                >
+                  <Save className="-ml-1 mr-2 h-5 w-5" />
+                  {saving ? 'Generando...' : 'Generar Carnet'}
+                </button>
+              </div>
             </div>
+
+            <CarnetGuidelinesToolbar
+              visible={showGuidelines}
+              state={guidelinesState}
+              selectedId={selectedGuidelineId}
+              onChangeState={handleGuidelinesStateChange}
+              onSelectId={setSelectedGuidelineId}
+              onToggleVisible={handleToggleGuidelines}
+            />
             
-            <div className="w-full flex justify-center bg-gray-100 rounded-lg p-4 min-h-[500px] overflow-auto">
+            <div
+              className="w-full flex justify-center bg-gray-100 rounded-lg p-4 min-h-[500px] overflow-auto"
+              onClick={() => {
+                if (selectedGuidelineId) setSelectedGuidelineId(null);
+              }}
+            >
               {!templateImage ? (
                 <div className="flex flex-col items-center justify-center text-gray-500">
                   <ImageIcon className="h-16 w-16 mb-2 opacity-50" />
@@ -3774,8 +3856,15 @@ export default function GenerarCarnet() {
                 <div className="relative inline-block">
                   <canvas 
                     ref={canvasRef} 
-                    className="max-w-full h-auto shadow-lg border border-gray-200"
+                    className="block max-w-full h-auto shadow-lg border border-gray-200"
                     style={{ maxHeight: '800px' }}
+                  />
+                  <CarnetGuidelinesOverlay
+                    visible={showGuidelines}
+                    state={guidelinesState}
+                    selectedId={selectedGuidelineId}
+                    onChangeState={handleGuidelinesStateChange}
+                    onSelectId={setSelectedGuidelineId}
                   />
                   {watermarkEnabled && role !== 'admin' && (
                     <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none bg-black/10 rounded-lg">

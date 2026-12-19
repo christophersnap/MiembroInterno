@@ -8,6 +8,18 @@ export interface SolicitudEstadoHistorialEntry {
   usuario_nombre: string;
   usuario_email?: string | null;
   usuario_id?: string | null;
+  tipo_evento?:
+    | 'creacion'
+    | 'cambio_estado'
+    | 'observacion'
+    | 'correccion'
+    | 'cancelacion'
+    | 'reactivacion_solicitada'
+    | 'reactivacion'
+    | string
+    | null;
+  observacion?: string | null;
+  observacion_resuelta?: string | null;
   comentario?: string | null;
 }
 
@@ -54,6 +66,9 @@ export function normalizeSolicitudHistorial(raw: unknown): SolicitudEstadoHistor
       usuario_nombre: String(item.usuario_nombre || 'Sistema'),
       usuario_email: item.usuario_email ? String(item.usuario_email) : null,
       usuario_id: item.usuario_id ? String(item.usuario_id) : null,
+      tipo_evento: item.tipo_evento ? String(item.tipo_evento) : null,
+      observacion: item.observacion ? String(item.observacion) : null,
+      observacion_resuelta: item.observacion_resuelta ? String(item.observacion_resuelta) : null,
       comentario: item.comentario ? String(item.comentario) : null,
     }))
     .sort((a, b) => {
@@ -355,6 +370,9 @@ export function isMissingAuditColumnError(err: any): boolean {
     code === '42703' ||
     code === 'PGRST204' ||
     msg.includes('historial_estados') ||
+    msg.includes('fecha_solicitud_original') ||
+    msg.includes('ultima_observacion') ||
+    msg.includes('fue_observada') ||
     msg.includes('fecha_aprobacion') ||
     msg.includes('fecha_finalizacion') ||
     msg.includes('aprobado_por') ||
@@ -363,3 +381,226 @@ export function isMissingAuditColumnError(err: any): boolean {
     msg.includes('schema cache')
   );
 }
+
+export interface CarnetSolicitudTimelineSource {
+  estado_solicitud?: string | null;
+  fecha_solicitud?: string | null;
+  fecha_solicitud_original?: string | null;
+  historial_estados?: unknown;
+  solicitado_por?: string | null;
+  solicitado_por_email?: string | null;
+  revisado_por?: string | null;
+  fecha_revision?: string | null;
+  observaciones?: string | null;
+  ultima_observacion?: string | null;
+  ultima_observacion_at?: string | null;
+  ultima_observacion_por?: string | null;
+  nota_correccion?: string | null;
+  fecha_correccion?: string | null;
+  motivo_cancelacion?: string | null;
+  cancelado_por?: string | null;
+  fecha_cancelacion?: string | null;
+  es_lote?: boolean;
+}
+
+export function buildCarnetSolicitudTimeline(
+  solicitud: CarnetSolicitudTimelineSource
+): SolicitudEstadoHistorialEntry[] {
+  const existing = normalizeSolicitudHistorial(solicitud.historial_estados);
+  if (existing.length > 0) return existing;
+
+  const originalDate =
+    solicitud.fecha_solicitud_original ||
+    solicitud.fecha_solicitud ||
+    getElSalvadorIsoTimestamp();
+  const currentEstado = (solicitud.estado_solicitud || 'Pendiente').trim();
+  const synthetic: SolicitudEstadoHistorialEntry[] = [
+    {
+      estado_anterior: null,
+      estado_nuevo: 'Pendiente',
+      fecha: originalDate,
+      usuario_nombre: (solicitud.solicitado_por || 'Solicitante').trim(),
+      usuario_email: solicitud.solicitado_por_email || null,
+      tipo_evento: 'creacion',
+      observacion: null,
+      observacion_resuelta: null,
+      comentario: solicitud.es_lote
+        ? 'Solicitud de carnet registrada en lote'
+        : 'Solicitud de carnet registrada',
+    },
+  ];
+
+  const prevObs = (solicitud.ultima_observacion || '').trim();
+  if (prevObs && currentEstado !== 'Observada') {
+    synthetic.push({
+      estado_anterior: 'Pendiente',
+      estado_nuevo: 'Observada',
+      fecha: solicitud.ultima_observacion_at || solicitud.fecha_correccion || originalDate,
+      usuario_nombre: (solicitud.ultima_observacion_por || 'Administración').trim(),
+      tipo_evento: 'observacion',
+      observacion: prevObs,
+      observacion_resuelta: null,
+      comentario: prevObs,
+    });
+  }
+
+  if (solicitud.fecha_correccion) {
+    synthetic.push({
+      estado_anterior: 'Observada',
+      estado_nuevo: 'Pendiente',
+      fecha: solicitud.fecha_correccion,
+      usuario_nombre: (solicitud.solicitado_por || 'Solicitante').trim(),
+      usuario_email: solicitud.solicitado_por_email || null,
+      tipo_evento: 'correccion',
+      observacion: null,
+      observacion_resuelta: prevObs || null,
+      comentario:
+        (solicitud.nota_correccion || '').trim() || 'Corrección enviada por el solicitante',
+    });
+  }
+
+  const estadoLower = currentEstado.toLowerCase();
+  if (estadoLower === 'observada') {
+    const activeObs = (solicitud.observaciones || solicitud.ultima_observacion || '').trim() || null;
+    synthetic.push({
+      estado_anterior: 'Pendiente',
+      estado_nuevo: 'Observada',
+      fecha: solicitud.fecha_revision || solicitud.ultima_observacion_at || originalDate,
+      usuario_nombre: (solicitud.revisado_por || solicitud.ultima_observacion_por || 'Administración').trim(),
+      tipo_evento: 'observacion',
+      observacion: activeObs,
+      observacion_resuelta: null,
+      comentario: activeObs || 'Solicitud marcada como Observada',
+    });
+  } else if (estadoLower === 'cancelada' || estadoLower === 'cancelado') {
+    synthetic.push({
+      estado_anterior: 'Pendiente',
+      estado_nuevo: currentEstado,
+      fecha: solicitud.fecha_cancelacion || solicitud.fecha_revision || originalDate,
+      usuario_nombre: (solicitud.cancelado_por || solicitud.revisado_por || 'Solicitante').trim(),
+      tipo_evento: 'cancelacion',
+      observacion: null,
+      observacion_resuelta: null,
+      comentario: (solicitud.motivo_cancelacion || solicitud.observaciones || '').trim() || 'Solicitud cancelada',
+    });
+  } else if (estadoLower !== 'pendiente') {
+    const obsNote = (solicitud.observaciones || '').trim() || null;
+    synthetic.push({
+      estado_anterior: 'Pendiente',
+      estado_nuevo: currentEstado,
+      fecha: solicitud.fecha_revision || originalDate,
+      usuario_nombre: (solicitud.revisado_por || 'Administración').trim(),
+      tipo_evento: 'cambio_estado',
+      observacion: obsNote,
+      observacion_resuelta: null,
+      comentario: obsNote,
+    });
+  }
+
+  return synthetic.sort((a, b) => {
+    const ta = new Date(a.fecha).getTime();
+    const tb = new Date(b.fecha).getTime();
+    if (Number.isNaN(ta) || Number.isNaN(tb)) return 0;
+    return ta - tb;
+  });
+}
+
+export function appendCarnetHistorialEntry(
+  current: CarnetSolicitudTimelineSource,
+  entry: Omit<SolicitudEstadoHistorialEntry, 'fecha'> & { fecha?: string }
+): SolicitudEstadoHistorialEntry[] {
+  const base = buildCarnetSolicitudTimeline(current);
+  return [
+    ...base,
+    {
+      estado_anterior: entry.estado_anterior ?? current.estado_solicitud ?? 'Pendiente',
+      estado_nuevo: entry.estado_nuevo,
+      fecha: entry.fecha || getElSalvadorIsoTimestamp(),
+      usuario_nombre: entry.usuario_nombre || 'Administración',
+      usuario_email: entry.usuario_email || null,
+      usuario_id: entry.usuario_id || null,
+      tipo_evento: entry.tipo_evento || 'cambio_estado',
+      observacion: entry.observacion || null,
+      observacion_resuelta: entry.observacion_resuelta || null,
+      comentario: entry.comentario || null,
+    },
+  ];
+}
+
+export interface CarnetObservacionResumen {
+  fecha: string;
+  texto: string;
+  revisadoPor: string;
+  estado: string;
+  resuelta: boolean;
+}
+
+export function extractCarnetObservacionesHistorial(
+  solicitud: CarnetSolicitudTimelineSource
+): CarnetObservacionResumen[] {
+  const timeline = buildCarnetSolicitudTimeline(solicitud);
+  const items: CarnetObservacionResumen[] = [];
+  const seenKey = new Set<string>();
+
+  timeline.forEach((entry, index) => {
+    const isObsEvent =
+      entry.tipo_evento === 'observacion' ||
+      entry.estado_nuevo.toLowerCase() === 'observada' ||
+      Boolean(entry.observacion_resuelta);
+
+    if (!isObsEvent) return;
+
+    if (entry.tipo_evento === 'correccion' && entry.observacion_resuelta) {
+      const clean = entry.observacion_resuelta.trim();
+      const key = clean.toLowerCase();
+      if (clean && !seenKey.has(key)) {
+        seenKey.add(key);
+        items.push({
+          fecha: entry.fecha,
+          texto: clean,
+          revisadoPor: solicitud.ultima_observacion_por || 'Revisión previa',
+          estado: 'Observada',
+          resuelta: true,
+        });
+      }
+      return;
+    }
+
+    const obsText = (entry.observacion || entry.comentario || '').trim();
+    if (!obsText) return;
+    const hasLaterCorrectionOrAdvance = timeline
+      .slice(index + 1)
+      .some(
+        (later) =>
+          later.tipo_evento === 'correccion' ||
+          later.estado_nuevo.toLowerCase() !== 'observada'
+      );
+    const key = `${obsText.toLowerCase()}|${entry.fecha.slice(0, 16)}`;
+    if (!seenKey.has(obsText.toLowerCase()) && !seenKey.has(key)) {
+      seenKey.add(obsText.toLowerCase());
+      seenKey.add(key);
+      items.push({
+        fecha: entry.fecha,
+        texto: obsText,
+        revisadoPor: entry.usuario_nombre || 'Administración',
+        estado: entry.estado_nuevo,
+        resuelta: hasLaterCorrectionOrAdvance || (solicitud.estado_solicitud || '').toLowerCase() !== 'observada',
+      });
+    }
+  });
+
+  // Fallback si existe ultima_observacion y no apareció en timeline
+  const fallbackObs = (solicitud.ultima_observacion || '').trim();
+  if (fallbackObs && !seenKey.has(fallbackObs.toLowerCase())) {
+    items.push({
+      fecha: solicitud.ultima_observacion_at || solicitud.fecha_correccion || solicitud.fecha_solicitud || '',
+      texto: fallbackObs,
+      revisadoPor: solicitud.ultima_observacion_por || 'Administración',
+      estado: 'Observada',
+      resuelta: (solicitud.estado_solicitud || '').toLowerCase() !== 'observada',
+    });
+  }
+
+  return items;
+}
+

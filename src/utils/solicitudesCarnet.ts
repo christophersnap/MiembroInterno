@@ -3,6 +3,11 @@ import { fileToCompactDataUrl } from './cropImage';
 import { optimizeImageForUpload, getExtensionFromFile } from './imageOptimizer';
 import { formatFechaHoraSV, getElSalvadorIsoTimestamp } from './dateUtils';
 import { DEFAULT_CARGOS_INSTITUCIONALES, normalizeCargoRuleKey } from './cargosCatalog';
+import {
+  SolicitudEstadoHistorialEntry,
+  appendCarnetHistorialEntry,
+  normalizeSolicitudHistorial,
+} from './solicitudHistorial';
 
 export interface InvalidNameFieldDetail {
   field: 'primer_nombre' | 'segundo_nombre' | 'primer_apellido' | 'segundo_apellido' | 'nombre_completo';
@@ -435,10 +440,20 @@ export interface CarnetRequestStatusInfo {
   socorrista_id: number;
   estado_solicitud: string;
   fecha_solicitud: string;
+  fecha_solicitud_original?: string | null;
   tipo_solicitud: string;
   motivo: string | null;
   detalles_motivo: string | null;
   observaciones: string | null;
+  ultima_observacion?: string | null;
+  ultima_observacion_at?: string | null;
+  ultima_observacion_por?: string | null;
+  fue_observada?: boolean;
+  nota_correccion?: string | null;
+  fecha_correccion?: string | null;
+  revisado_por?: string | null;
+  fecha_revision?: string | null;
+  historial_estados?: SolicitudEstadoHistorialEntry[];
   solicitado_por: string | null;
   foto_url: string | null;
   lote_id: string | null;
@@ -500,15 +515,27 @@ export async function fetchLatestCarnetRequestsMap(
     const { data, error } = await query;
     if (!error && Array.isArray(data)) {
       data.forEach((row: any) => {
+        const originalFecha =
+          row.fecha_solicitud_original || row.fecha_solicitud || row.created_at || getElSalvadorIsoTimestamp();
         pickIfNewer({
           id: row.id,
           socorrista_id: Number(row.socorrista_id),
           estado_solicitud: row.estado_solicitud || 'Pendiente',
-          fecha_solicitud: row.fecha_solicitud || row.created_at || getElSalvadorIsoTimestamp(),
+          fecha_solicitud: originalFecha,
+          fecha_solicitud_original: row.fecha_solicitud_original || originalFecha,
           tipo_solicitud: row.tipo_solicitud || 'Nuevo',
           motivo: row.motivo || null,
           detalles_motivo: row.detalles_motivo || null,
           observaciones: row.observaciones || null,
+          ultima_observacion: row.ultima_observacion || null,
+          ultima_observacion_at: row.ultima_observacion_at || null,
+          ultima_observacion_por: row.ultima_observacion_por || null,
+          fue_observada: Boolean(row.fue_observada || row.estado_solicitud === 'Observada' || row.ultima_observacion),
+          nota_correccion: row.nota_correccion || null,
+          fecha_correccion: row.fecha_correccion || null,
+          revisado_por: row.revisado_por || null,
+          fecha_revision: row.fecha_revision || null,
+          historial_estados: normalizeSolicitudHistorial(row.historial_estados),
           solicitado_por: row.solicitado_por || null,
           foto_url: row.foto_url || null,
           lote_id: row.lote_id || null,
@@ -536,15 +563,27 @@ export async function fetchLatestCarnetRequestsMap(
           const socId = Number(parsed?.socorrista_id || 0);
           if (!socId) return;
           if (idFilterSet && !idFilterSet.has(socId)) return;
+          const originalFecha =
+            parsed.fecha_solicitud_original || parsed.fecha_solicitud || getElSalvadorIsoTimestamp();
           pickIfNewer({
             id: row.clave,
             socorrista_id: socId,
             estado_solicitud: parsed.estado_solicitud || 'Pendiente',
-            fecha_solicitud: parsed.fecha_solicitud || getElSalvadorIsoTimestamp(),
+            fecha_solicitud: originalFecha,
+            fecha_solicitud_original: parsed.fecha_solicitud_original || originalFecha,
             tipo_solicitud: parsed.tipo_solicitud || 'Nuevo',
             motivo: parsed.motivo || null,
             detalles_motivo: parsed.detalles_motivo || null,
             observaciones: parsed.observaciones || null,
+            ultima_observacion: parsed.ultima_observacion || null,
+            ultima_observacion_at: parsed.ultima_observacion_at || null,
+            ultima_observacion_por: parsed.ultima_observacion_por || null,
+            fue_observada: Boolean(parsed.fue_observada || parsed.estado_solicitud === 'Observada' || parsed.ultima_observacion),
+            nota_correccion: parsed.nota_correccion || null,
+            fecha_correccion: parsed.fecha_correccion || null,
+            revisado_por: parsed.revisado_por || null,
+            fecha_revision: parsed.fecha_revision || null,
+            historial_estados: normalizeSolicitudHistorial(parsed.historial_estados),
             solicitado_por: parsed.solicitado_por || parsed.nombre_completo || null,
             foto_url: parsed.foto_url || null,
             lote_id: parsed.lote_id || null,
@@ -610,13 +649,42 @@ export async function createCarnetSolicitudSafe(
     solicitado_por_email: input.solicitado_por_email ?? null,
   };
 
+  const initialHistorial: SolicitudEstadoHistorialEntry[] = [
+    {
+      estado_anterior: null,
+      estado_nuevo: 'Pendiente',
+      fecha: nowIso,
+      usuario_nombre: input.solicitado_por || input.nombre_completo || 'Solicitante',
+      usuario_email: input.solicitado_por_email || null,
+      tipo_evento: 'creacion',
+      observacion: null,
+      observacion_resuelta: null,
+      comentario: input.es_lote
+        ? 'Solicitud de carnet registrada en lote'
+        : 'Solicitud de carnet registrada',
+    },
+  ];
+
   const batchPayload = {
     ...extendedPayload,
     lote_id: input.lote_id ?? null,
     es_lote: Boolean(input.es_lote),
   };
 
-  // 1. Intento completo con lote_id / es_lote (requiere migración 35)
+  const fullAuditPayload = {
+    ...batchPayload,
+    fecha_solicitud_original: nowIso,
+    historial_estados: initialHistorial,
+    fue_observada: false,
+    total_observaciones: 0,
+    total_correcciones: 0,
+  };
+
+  // 0. Intento completo con historial_estados y fecha_solicitud_original (migración 81)
+  let { error: err0 } = await supabase.from('solicitudes_carnet').insert([fullAuditPayload]);
+  if (!err0) return { ok: true, via: 'db' };
+
+  // 1. Intento completo con lote_id / es_lote (migración 35)
   let { error: err1 } = await supabase.from('solicitudes_carnet').insert([batchPayload]);
   if (!err1) return { ok: true, via: 'db' };
 
@@ -629,7 +697,7 @@ export async function createCarnetSolicitudSafe(
         await supabase.from('configuracion').insert({
           clave: `solicitud_carnet_${input.socorrista_id}_${Date.now()}`,
           valor: JSON.stringify({
-            ...batchPayload,
+            ...fullAuditPayload,
             carnet: input.carnet || '',
             nombre_completo: input.nombre_completo || '',
             fecha_solicitud: nowIso,
@@ -649,7 +717,7 @@ export async function createCarnetSolicitudSafe(
     const { error: cfgErr } = await supabase.from('configuracion').insert({
       clave: `solicitud_carnet_${input.socorrista_id}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       valor: JSON.stringify({
-        ...batchPayload,
+        ...fullAuditPayload,
         carnet: input.carnet || '',
         nombre_completo: input.nombre_completo || '',
         fecha_solicitud: nowIso,
@@ -658,7 +726,7 @@ export async function createCarnetSolicitudSafe(
     if (!cfgErr) return { ok: true, via: 'config' };
     return { ok: false, via: 'config', error: cfgErr.message };
   } catch (e: any) {
-    return { ok: false, via: 'config', error: e?.message || err3.message || err1.message };
+    return { ok: false, via: 'config', error: e?.message || err3.message || err1.message || err0.message };
   }
 }
 
@@ -678,8 +746,50 @@ export async function resubmitCarnetSolicitudSafe(
 
   const nowIso = getElSalvadorIsoTimestamp();
   const prev = input.previousRequest;
+  const originalFecha = prev.fecha_solicitud_original || prev.fecha_solicitud || nowIso;
+  const prevObservacion = (prev.observaciones || prev.ultima_observacion || '').trim() || null;
+  const actorName = input.solicitado_por || input.nombre_completo || prev.solicitado_por || 'Solicitante';
 
-  const updateFields = {
+  const changesSummaryParts: string[] = [];
+  if (input.foto_url && input.foto_url !== prev.foto_url) {
+    changesSummaryParts.push('Fotografía actualizada');
+  }
+  if (input.tipo_solicitud && input.tipo_solicitud !== prev.tipo_solicitud) {
+    changesSummaryParts.push(`Tipo cambiado a ${input.tipo_solicitud}`);
+  }
+  const correctionSummary =
+    changesSummaryParts.length > 0
+      ? `Solicitud corregida y reenviada (${changesSummaryParts.join(' · ')})`
+      : 'Solicitud corregida y reenviada para nueva revisión';
+
+  const nextHistorial = appendCarnetHistorialEntry(
+    {
+      estado_solicitud: prev.estado_solicitud,
+      fecha_solicitud: originalFecha,
+      fecha_solicitud_original: originalFecha,
+      historial_estados: prev.historial_estados,
+      solicitado_por: prev.solicitado_por,
+      revisado_por: prev.revisado_por,
+      fecha_revision: prev.fecha_revision,
+      observaciones: prev.observaciones,
+      ultima_observacion: prev.ultima_observacion,
+      es_lote: prev.es_lote,
+    },
+    {
+      estado_anterior: prev.estado_solicitud || 'Observada',
+      estado_nuevo: 'Pendiente',
+      fecha: nowIso,
+      usuario_nombre: actorName,
+      usuario_email: input.solicitado_por_email || null,
+      tipo_evento: 'correccion',
+      observacion: null,
+      observacion_resuelta: prevObservacion,
+      comentario: correctionSummary,
+    }
+  );
+
+  // Importante: MANTENER fecha_solicitud original sin sobrescribirla al corregir/reenviar
+  const baseUpdateFields = {
     tipo_solicitud: input.tipo_solicitud,
     motivo: input.motivo || null,
     detalles_motivo: input.detalles_motivo || null,
@@ -690,8 +800,20 @@ export async function resubmitCarnetSolicitudSafe(
     fecha_revision: null,
     solicitado_por: input.solicitado_por ?? input.nombre_completo ?? prev.solicitado_por ?? null,
     solicitado_por_email: input.solicitado_por_email ?? null,
-    fecha_solicitud: nowIso,
+    fecha_solicitud: originalFecha,
     updated_at: nowIso,
+  };
+
+  const fullUpdateFields = {
+    ...baseUpdateFields,
+    fecha_solicitud_original: originalFecha,
+    fecha_correccion: nowIso,
+    nota_correccion: correctionSummary,
+    fue_observada: true,
+    ultima_observacion: prevObservacion,
+    ultima_observacion_por: prev.revisado_por || prev.ultima_observacion_por || null,
+    ultima_observacion_at: prev.fecha_revision || prev.ultima_observacion_at || null,
+    historial_estados: nextHistorial,
   };
 
   if (prev.source === 'config' && prev.config_clave) {
@@ -702,7 +824,7 @@ export async function resubmitCarnetSolicitudSafe(
         nombre_completo: input.nombre_completo || '',
         seccional_id: input.seccional_id ?? null,
         seccional_nombre: input.seccional_nombre ?? null,
-        ...updateFields,
+        ...fullUpdateFields,
         lote_id: prev.lote_id ?? null,
         es_lote: Boolean(prev.es_lote),
       };
@@ -717,9 +839,19 @@ export async function resubmitCarnetSolicitudSafe(
 
   if (prev.source === 'db' && prev.id !== undefined && prev.id !== null) {
     try {
+      const { data: fullRows, error: fullErr } = await supabase
+        .from('solicitudes_carnet')
+        .update(fullUpdateFields)
+        .eq('id', prev.id)
+        .select('id');
+
+      if (!fullErr && Array.isArray(fullRows) && fullRows.length > 0) {
+        return { ok: true, via: 'db' };
+      }
+
       const { data: updRows, error: updErr } = await supabase
         .from('solicitudes_carnet')
-        .update(updateFields)
+        .update(baseUpdateFields)
         .eq('id', prev.id)
         .select('id');
 
@@ -729,7 +861,7 @@ export async function resubmitCarnetSolicitudSafe(
 
       // Fallback sin columnas opcionales revisado_por / updated_at / solicitado_por_email
       const { revisado_por: _r, fecha_revision: _fr, solicitado_por_email: _e, updated_at: _u, ...minimalUpdate } =
-        updateFields;
+        baseUpdateFields;
       const { data: retryRows, error: retryErr } = await supabase
         .from('solicitudes_carnet')
         .update(minimalUpdate)
@@ -765,11 +897,31 @@ export interface CorrectObservedCarnetInput {
   } | null;
   foto_fondo_reemplazado?: boolean | null;
   nota_correccion?: string | null;
+  fecha_solicitud_original?: string | null;
+  previous_estado?: string | null;
+  previous_observacion?: string | null;
+  previous_revisado_por?: string | null;
+  previous_fecha_revision?: string | null;
+  previous_historial?: SolicitudEstadoHistorialEntry[];
+  solicitado_por?: string | null;
+  actor_nombre?: string | null;
+  actor_email?: string | null;
+  name_changed?: boolean;
+  photo_changed?: boolean;
 }
 
 export async function correctObservedCarnetSolicitudSafe(
   input: CorrectObservedCarnetInput
-): Promise<{ ok: boolean; via: 'rpc' | 'db' | 'config'; fullName: string; updatedAt: string; error?: string }> {
+): Promise<{
+  ok: boolean;
+  via: 'rpc' | 'db' | 'config';
+  fullName: string;
+  updatedAt: string;
+  fechaSolicitudOriginal: string;
+  ultimaObservacion: string | null;
+  historialEstados: SolicitudEstadoHistorialEntry[];
+  error?: string;
+}> {
   const primerNombre = String(input.primer_nombre || '').trim().toUpperCase();
   const segundoNombre = String(input.segundo_nombre || '').trim().toUpperCase();
   const primerApellido = String(input.primer_apellido || '').trim().toUpperCase();
@@ -783,6 +935,8 @@ export async function correctObservedCarnetSolicitudSafe(
   });
 
   const nowIso = getElSalvadorIsoTimestamp();
+  const originalFecha = input.fecha_solicitud_original || nowIso;
+  const prevObs = (input.previous_observacion || '').trim() || null;
 
   if (!nameValidation.isValid) {
     return {
@@ -790,6 +944,9 @@ export async function correctObservedCarnetSolicitudSafe(
       via: 'db',
       fullName: nameValidation.fullName,
       updatedAt: nowIso,
+      fechaSolicitudOriginal: originalFecha,
+      ultimaObservacion: prevObs,
+      historialEstados: normalizeSolicitudHistorial(input.previous_historial),
       error: nameValidation.message,
     };
   }
@@ -804,6 +961,38 @@ export async function correctObservedCarnetSolicitudSafe(
         checked_at: input.foto_analisis.checked_at || nowIso,
       }
     : null;
+
+  const changeParts: string[] = [];
+  if (input.name_changed) changeParts.push(`Nombre actualizado a ${fullName}`);
+  if (input.photo_changed) changeParts.push('Fotografía actualizada');
+  if (notaLimpia) changeParts.push(notaLimpia);
+  const correctionSummary =
+    changeParts.length > 0 ? changeParts.join(' · ') : 'Corrección reenviada para nueva revisión';
+
+  const nextHistorialLocal = appendCarnetHistorialEntry(
+    {
+      estado_solicitud: input.previous_estado || 'Observada',
+      fecha_solicitud: originalFecha,
+      fecha_solicitud_original: originalFecha,
+      historial_estados: input.previous_historial,
+      solicitado_por: input.solicitado_por || fullName,
+      revisado_por: input.previous_revisado_por,
+      fecha_revision: input.previous_fecha_revision,
+      observaciones: prevObs,
+      ultima_observacion: prevObs,
+    },
+    {
+      estado_anterior: input.previous_estado || 'Observada',
+      estado_nuevo: 'Pendiente',
+      fecha: nowIso,
+      usuario_nombre: input.actor_nombre || input.solicitado_por || fullName || 'Solicitante',
+      usuario_email: input.actor_email || null,
+      tipo_evento: 'correccion',
+      observacion: null,
+      observacion_resuelta: prevObs,
+      comentario: correctionSummary,
+    }
+  );
 
   if (input.source === 'config' && input.configClave) {
     try {
@@ -825,6 +1014,11 @@ export async function correctObservedCarnetSolicitudSafe(
         .eq('clave', input.configClave)
         .maybeSingle();
       const currentObj = existing?.valor ? JSON.parse(existing.valor) : {};
+      const keptOriginalFecha =
+        currentObj.fecha_solicitud_original || currentObj.fecha_solicitud || originalFecha;
+      const keptPrevObs =
+        (currentObj.observaciones || currentObj.ultima_observacion || prevObs || '').trim() || null;
+
       const { error: cfgErr } = await supabase
         .from('configuracion')
         .update({
@@ -842,26 +1036,61 @@ export async function correctObservedCarnetSolicitudSafe(
             fecha_revision: null,
             nota_correccion: notaLimpia,
             fecha_correccion: nowIso,
-            fecha_solicitud: nowIso,
+            fecha_solicitud: keptOriginalFecha,
+            fecha_solicitud_original: keptOriginalFecha,
+            fue_observada: true,
+            ultima_observacion: keptPrevObs,
+            ultima_observacion_por:
+              currentObj.revisado_por || currentObj.ultima_observacion_por || input.previous_revisado_por || null,
+            ultima_observacion_at:
+              currentObj.fecha_revision || currentObj.ultima_observacion_at || input.previous_fecha_revision || null,
+            total_correcciones: Number(currentObj.total_correcciones || 0) + 1,
+            historial_estados: nextHistorialLocal,
             updated_at: nowIso,
           }),
         })
         .eq('clave', input.configClave);
 
       if (!cfgErr) {
-        return { ok: true, via: 'config', fullName, updatedAt: nowIso };
+        return {
+          ok: true,
+          via: 'config',
+          fullName,
+          updatedAt: nowIso,
+          fechaSolicitudOriginal: keptOriginalFecha,
+          ultimaObservacion: keptPrevObs,
+          historialEstados: nextHistorialLocal,
+        };
       }
-      return { ok: false, via: 'config', fullName, updatedAt: nowIso, error: cfgErr.message };
+      return {
+        ok: false,
+        via: 'config',
+        fullName,
+        updatedAt: nowIso,
+        fechaSolicitudOriginal: keptOriginalFecha,
+        ultimaObservacion: keptPrevObs,
+        historialEstados: nextHistorialLocal,
+        error: cfgErr.message,
+      };
     } catch (e: any) {
-      return { ok: false, via: 'config', fullName, updatedAt: nowIso, error: e?.message || 'Error al guardar corrección.' };
+      return {
+        ok: false,
+        via: 'config',
+        fullName,
+        updatedAt: nowIso,
+        fechaSolicitudOriginal: originalFecha,
+        ultimaObservacion: prevObs,
+        historialEstados: nextHistorialLocal,
+        error: e?.message || 'Error al guardar corrección.',
+      };
     }
   }
 
-  // 1. Intentar vía RPC SECURITY DEFINER (Migración 56 — permite corregir nombre y foto sin requerir edit_socorristas)
+  // 1. Intentar vía RPC SECURITY DEFINER (Migración 81 / 56 — permite corregir nombre y foto sin requerir edit_socorristas)
   const numericId = Number(input.solicitudId);
   if (!Number.isNaN(numericId) && numericId > 0) {
     try {
-      const { error: rpcErr } = await supabase.rpc('corregir_solicitud_carnet', {
+      const { data: rpcData, error: rpcErr } = await supabase.rpc('corregir_solicitud_carnet', {
         p_solicitud_id: numericId,
         p_primer_nombre: primerNombre,
         p_segundo_nombre: segundoNombre || null,
@@ -875,7 +1104,33 @@ export async function correctObservedCarnetSolicitudSafe(
       });
 
       if (!rpcErr) {
-        return { ok: true, via: 'rpc', fullName, updatedAt: nowIso };
+        const rpcObj = rpcData && typeof rpcData === 'object' ? (rpcData as any) : null;
+        const returnedHistory = rpcObj?.historial_estados
+          ? normalizeSolicitudHistorial(rpcObj.historial_estados)
+          : nextHistorialLocal;
+        const returnedOriginalFecha = rpcObj?.fecha_solicitud || originalFecha;
+        const returnedLastObs = rpcObj?.ultima_observacion ?? prevObs;
+
+        // Si el servidor aún tenía la versión previa de la RPC (Migración 56 sin historial_estados),
+        // restaurar en segundo plano la fecha original de la solicitud para que no se sobrescriba.
+        if (!rpcObj?.historial_estados && input.fecha_solicitud_original) {
+          try {
+            await supabase
+              .from('solicitudes_carnet')
+              .update({ fecha_solicitud: input.fecha_solicitud_original })
+              .eq('id', numericId);
+          } catch {}
+        }
+
+        return {
+          ok: true,
+          via: 'rpc',
+          fullName,
+          updatedAt: rpcObj?.fecha_correccion || nowIso,
+          fechaSolicitudOriginal: returnedOriginalFecha,
+          ultimaObservacion: returnedLastObs,
+          historialEstados: returnedHistory,
+        };
       }
 
       const rpcMsg = (rpcErr.message || '').toLowerCase();
@@ -886,14 +1141,23 @@ export async function correctObservedCarnetSolicitudSafe(
         rpcMsg.includes('does not exist');
 
       if (!isMissingRpc) {
-        return { ok: false, via: 'rpc', fullName, updatedAt: nowIso, error: rpcErr.message };
+        return {
+          ok: false,
+          via: 'rpc',
+          fullName,
+          updatedAt: nowIso,
+          fechaSolicitudOriginal: originalFecha,
+          ultimaObservacion: prevObs,
+          historialEstados: nextHistorialLocal,
+          error: rpcErr.message,
+        };
       }
     } catch {
       // Continuar al fallback directo de tablas
     }
   }
 
-  // 2. Fallback directo sobre tablas si Migración 56 aún no ha sido ejecutada
+  // 2. Fallback directo sobre tablas si Migración 56/81 aún no ha sido ejecutada
   try {
     if (input.socorristaId > 0) {
       const socPatch: Record<string, any> = {
@@ -916,10 +1180,58 @@ export async function correctObservedCarnetSolicitudSafe(
           via: 'db',
           fullName,
           updatedAt: nowIso,
+          fechaSolicitudOriginal: originalFecha,
+          ultimaObservacion: prevObs,
+          historialEstados: nextHistorialLocal,
           error:
-            'No se pudo actualizar el nombre del elemento en la base de datos. Ejecuta la migración 56 en Supabase para habilitar la corrección directa por solicitantes.',
+            'No se pudo actualizar el nombre del elemento en la base de datos. Ejecuta la migración 81 en Supabase para habilitar la corrección directa con historial.',
         };
       }
+    }
+
+    // Importante: MANTENER fecha_solicitud original sin sobrescribirla
+    const fullAuditUpdate: Record<string, any> = {
+      estado_solicitud: 'Pendiente',
+      observaciones: null,
+      revisado_por: null,
+      fecha_revision: null,
+      fecha_solicitud: originalFecha,
+      fecha_solicitud_original: originalFecha,
+      updated_at: nowIso,
+      nota_correccion: notaLimpia,
+      fecha_correccion: nowIso,
+      fue_observada: true,
+      ultima_observacion: prevObs,
+      ultima_observacion_por: input.previous_revisado_por || null,
+      ultima_observacion_at: input.previous_fecha_revision || null,
+      historial_estados: nextHistorialLocal,
+    };
+    if (input.foto_url) {
+      fullAuditUpdate.foto_url = input.foto_url;
+    }
+    if (fotoAnalisisPayload) {
+      fullAuditUpdate.foto_analisis = fotoAnalisisPayload;
+    }
+    if (typeof input.foto_fondo_reemplazado === 'boolean') {
+      fullAuditUpdate.foto_fondo_reemplazado = input.foto_fondo_reemplazado;
+    }
+
+    const { data: auditRows, error: err0 } = await supabase
+      .from('solicitudes_carnet')
+      .update(fullAuditUpdate)
+      .eq('id', input.solicitudId)
+      .select('id');
+
+    if (!err0 && Array.isArray(auditRows) && auditRows.length > 0) {
+      return {
+        ok: true,
+        via: 'db',
+        fullName,
+        updatedAt: nowIso,
+        fechaSolicitudOriginal: originalFecha,
+        ultimaObservacion: prevObs,
+        historialEstados: nextHistorialLocal,
+      };
     }
 
     const fullUpdate: Record<string, any> = {
@@ -927,7 +1239,7 @@ export async function correctObservedCarnetSolicitudSafe(
       observaciones: null,
       revisado_por: null,
       fecha_revision: null,
-      fecha_solicitud: nowIso,
+      fecha_solicitud: originalFecha,
       updated_at: nowIso,
       nota_correccion: notaLimpia,
       fecha_correccion: nowIso,
@@ -949,7 +1261,15 @@ export async function correctObservedCarnetSolicitudSafe(
       .select('id');
 
     if (!err1 && Array.isArray(updRows) && updRows.length > 0) {
-      return { ok: true, via: 'db', fullName, updatedAt: nowIso };
+      return {
+        ok: true,
+        via: 'db',
+        fullName,
+        updatedAt: nowIso,
+        fechaSolicitudOriginal: originalFecha,
+        ultimaObservacion: prevObs,
+        historialEstados: nextHistorialLocal,
+      };
     }
 
     // Fallback sin columnas nuevas de migración 56 / 53
@@ -958,7 +1278,7 @@ export async function correctObservedCarnetSolicitudSafe(
       observaciones: null,
       revisado_por: null,
       fecha_revision: null,
-      fecha_solicitud: nowIso,
+      fecha_solicitud: originalFecha,
     };
     if (input.foto_url) {
       baseUpdate.foto_url = input.foto_url;
@@ -970,7 +1290,15 @@ export async function correctObservedCarnetSolicitudSafe(
       .select('id');
 
     if (!err2 && Array.isArray(retryRows) && retryRows.length > 0) {
-      return { ok: true, via: 'db', fullName, updatedAt: nowIso };
+      return {
+        ok: true,
+        via: 'db',
+        fullName,
+        updatedAt: nowIso,
+        fechaSolicitudOriginal: originalFecha,
+        ultimaObservacion: prevObs,
+        historialEstados: nextHistorialLocal,
+      };
     }
 
     return {
@@ -978,7 +1306,10 @@ export async function correctObservedCarnetSolicitudSafe(
       via: 'db',
       fullName,
       updatedAt: nowIso,
-      error: err2?.message || err1?.message || 'No se pudo reenviar la solicitud corregida.',
+      fechaSolicitudOriginal: originalFecha,
+      ultimaObservacion: prevObs,
+      historialEstados: nextHistorialLocal,
+      error: err2?.message || err1?.message || err0?.message || 'No se pudo reenviar la solicitud corregida.',
     };
   } catch (e: any) {
     return {
@@ -986,6 +1317,9 @@ export async function correctObservedCarnetSolicitudSafe(
       via: 'db',
       fullName,
       updatedAt: nowIso,
+      fechaSolicitudOriginal: originalFecha,
+      ultimaObservacion: prevObs,
+      historialEstados: nextHistorialLocal,
       error: e?.message || 'Error de red al guardar la corrección.',
     };
   }
@@ -1014,6 +1348,14 @@ export async function cancelCarnetSolicitudSafe(
         .eq('clave', input.configClave)
         .maybeSingle();
       const currentObj = existing?.valor ? JSON.parse(existing.valor) : {};
+      const nextHist = appendCarnetHistorialEntry(currentObj, {
+        estado_anterior: currentObj.estado_solicitud || 'Pendiente',
+        estado_nuevo: 'Cancelada',
+        fecha: nowIso,
+        usuario_nombre: canceladoPor || 'Solicitante',
+        tipo_evento: 'cancelacion',
+        comentario: motivoLimpio || 'Solicitud cancelada',
+      });
       const { error: cfgErr } = await supabase
         .from('configuracion')
         .update({
@@ -1023,6 +1365,7 @@ export async function cancelCarnetSolicitudSafe(
             motivo_cancelacion: motivoLimpio,
             cancelado_por: canceladoPor,
             fecha_cancelacion: nowIso,
+            historial_estados: nextHist,
             updated_at: nowIso,
           }),
         })
@@ -1037,7 +1380,7 @@ export async function cancelCarnetSolicitudSafe(
     }
   }
 
-  // 1. Intentar vía RPC SECURITY DEFINER (Migración 56)
+  // 1. Intentar vía RPC SECURITY DEFINER (Migración 81 / 56)
   const numericId = Number(input.solicitudId);
   if (!Number.isNaN(numericId) && numericId > 0) {
     try {

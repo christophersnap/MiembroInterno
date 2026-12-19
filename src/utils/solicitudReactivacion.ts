@@ -140,12 +140,28 @@ export async function requestSolicitudReactivacion(params: {
 
   // Caso especial: solicitud de carnet almacenada en configuracion fallback
   if (params.tipo === 'carnet' && params.isConfigFallbackCarnet && params.configClave) {
+    const existingHist = normalizeSolicitudHistorial(
+      params.currentHistorial ?? params.configRawValue?.historial_estados
+    );
     const nextValue = {
       ...(params.configRawValue || {}),
       reactivacion_solicitada: true,
       reactivacion_motivo: cleanMotivo,
       reactivacion_solicitada_por: params.actor.nombre,
       reactivacion_solicitada_at: nowIso,
+      historial_estados: [
+        ...existingHist,
+        {
+          estado_anterior: params.currentEstado || 'Cerrada',
+          estado_nuevo: 'Reactivación solicitada',
+          fecha: nowIso,
+          usuario_id: params.actor.id || null,
+          usuario_nombre: params.actor.nombre,
+          usuario_email: params.actor.email || null,
+          tipo_evento: 'reactivacion_solicitada',
+          comentario: `Solicitud de reactivación: ${cleanMotivo}`,
+        },
+      ],
       updated_at: nowIso,
     };
     const { error } = await supabase
@@ -254,6 +270,9 @@ export async function reactivateClosedSolicitud(params: {
   const { table, statusCol, entityLabel } = getTableAndColumns(params.tipo);
 
   if (params.tipo === 'carnet' && params.isConfigFallbackCarnet && params.configClave) {
+    const existingHist = normalizeSolicitudHistorial(
+      params.currentHistorial ?? params.configRawValue?.historial_estados
+    );
     const nextValue = {
       ...(params.configRawValue || {}),
       estado_solicitud: cleanEstado,
@@ -265,6 +284,22 @@ export async function reactivateClosedSolicitud(params: {
             .filter(Boolean)
             .join('\n')
         : params.currentObservaciones || null,
+      historial_estados: [
+        ...existingHist,
+        {
+          estado_anterior: params.currentEstado || 'Cerrada',
+          estado_nuevo: cleanEstado,
+          fecha: nowIso,
+          usuario_id: params.actor.id || null,
+          usuario_nombre: params.actor.nombre,
+          usuario_email: params.actor.email || null,
+          tipo_evento: 'reactivacion',
+          observacion: cleanEstado === 'Observada' ? cleanMotivo || null : null,
+          comentario: cleanMotivo
+            ? `Reactivada desde ${params.currentEstado || 'Cerrada'}: ${cleanMotivo}`
+            : `Reactivada desde ${params.currentEstado || 'Cerrada'}`,
+        },
+      ],
       updated_at: nowIso,
     };
     const { error } = await supabase
