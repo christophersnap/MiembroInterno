@@ -7,6 +7,7 @@ import fs from 'fs';
 import { fileURLToPath } from 'url';
 import nodemailer from 'nodemailer';
 import { getElSalvadorDateString, getElSalvadorIsoTimestamp } from './src/utils/dateUtils';
+import { registerEmergenciasRoutes } from './server/emergenciasProxy';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1640,6 +1641,10 @@ async function startServer() {
       const stmt = db.prepare('SELECT clave, valor FROM configuracion');
       const rows = stmt.all();
       const config = rows.reduce((acc: any, row: any) => {
+        if (typeof row.clave === 'string' && row.clave.startsWith('emergencias_api_')) {
+          // Bóveda interna de credenciales de API REST: nunca exponer vía /api/configuracion
+          return acc;
+        }
         if (row.clave === 'smtp_pass') {
           // Proteger credencial sensible: nunca exponer el texto plano por API
           acc['smtp_pass'] = row.valor ? '••••••••' : '';
@@ -1662,6 +1667,9 @@ async function startServer() {
       
       const transaction = db.transaction((conf) => {
         for (const [clave, valor] of Object.entries(conf)) {
+          if (clave.startsWith('emergencias_api_')) {
+            continue;
+          }
           // Si el cliente envía la máscara '••••••••', no sobrescribir la contraseña real
           if (clave === 'smtp_pass' && (valor === '••••••••' || !valor)) {
             continue;
@@ -2194,6 +2202,9 @@ async function startServer() {
       });
     }
   });
+
+  // --- Proxy Seguro de Estadísticas de Emergencias en Tiempo Real (cruzverdesv.org) ---
+  registerEmergenciasRoutes(app, db);
 
   // --- Vite Integration ---
   if (process.env.NODE_ENV !== 'production') {

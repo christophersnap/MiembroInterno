@@ -378,6 +378,16 @@ const PERMISSION_DESCRIPTIONS: Record<string, PermissionMeta> = {
     desc: 'Cambiar el estado de solicitudes (En revisión / Finalizado) y registrar notas de solución.',
     category: 'Administración',
   },
+  view_estadisticas_emergencias: {
+    label: 'Estadísticas de Emergencia en Tiempo Real',
+    desc: 'Consultar gráficas, comparativas anuales, reportes personalizados y tabla en vivo de emergencias.',
+    category: 'Archivos y Red',
+  },
+  config_estadisticas_emergencias: {
+    label: 'Configurar API de Estadísticas de Emergencia',
+    desc: 'Administrar de forma segura las credenciales de conexión a la API REST de Cruz Verde.',
+    category: 'Administración',
+  },
   view_config: {
     label: 'Ajustes de Verificación',
     desc: 'Configurar parámetros institucionales y logotipos.',

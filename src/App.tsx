@@ -44,6 +44,8 @@ const Meritos = React.lazy(() => import('./pages/Meritos'));
 const PublicFormulario = React.lazy(() => import('./pages/PublicFormulario'));
 const PublicSolicitudPdf = React.lazy(() => import('./pages/PublicSolicitudPdf'));
 const Soporte = React.lazy(() => import('./pages/Soporte'));
+const ManualUsuario = React.lazy(() => import('./pages/ManualUsuario'));
+const EstadisticasEmergencias = React.lazy(() => import('./pages/EstadisticasEmergencias'));
 
 const ProtectedRoute = ({ children, requiredPermission, anyPermission }: { children: React.ReactNode, requiredPermission?: string, anyPermission?: string[] }) => {
   const { user, permissions, requiresPasswordReset, isSocorristaInactivo, loading } = useAuth();
@@ -150,6 +152,8 @@ export default function App() {
                 <Route path="noticias" element={<ProtectedRoute anyPermission={['view_noticias_ajustes', 'edit_noticias_banner']}><Noticias /></ProtectedRoute>} />
                 <Route path="noticias/ver/:id" element={<NoticiaLanding />} />
                 <Route path="soporte" element={<ProtectedRoute requiredPermission="view_soporte"><Soporte /></ProtectedRoute>} />
+                <Route path="manual" element={<ProtectedRoute><ManualUsuario /></ProtectedRoute>} />
+                <Route path="estadisticas-emergencias" element={<ProtectedRoute requiredPermission="view_estadisticas_emergencias"><EstadisticasEmergencias /></ProtectedRoute>} />
                 <Route path="accesos" element={<ProtectedRoute requiredPermission="view_accesos"><Accesos /></ProtectedRoute>} />
               </Route>
             </Routes>

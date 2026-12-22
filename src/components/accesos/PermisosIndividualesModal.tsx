@@ -86,9 +86,10 @@ const PERMISSION_CATEGORIES: Record<string, { label: string; keys: string[] }> =
     ],
   },
   contenido: {
-    label: 'Archivos y Seccionales',
+    label: 'Dashboard, Estadísticas y Seccionales',
     keys: [
       'view_dashboard',
+      'view_estadisticas_emergencias',
       'view_archivos',
       'subir_archivos',
       'edit_archivos',
@@ -131,6 +132,7 @@ const PERMISSION_CATEGORIES: Record<string, { label: string; keys: string[] }> =
       'ver_todas_seccionales',
       'ver_personas_conectadas',
       'edit_dashboard_builder',
+      'config_estadisticas_emergencias',
       'personalizar_colores',
       'view_config',
       'view_activity',
@@ -269,6 +271,12 @@ const SIMPLE_VIEW_EDIT_MODULES: {
     viewKey: 'view_soporte',
     editKeys: ['edit_soporte_estado'],
   },
+  {
+    label: 'Estadísticas de Emergencia (Tiempo Real)',
+    desc: 'Consultar estadísticas de emergencias en vivo o configurar credenciales API',
+    viewKey: 'view_estadisticas_emergencias',
+    editKeys: ['config_estadisticas_emergencias'],
+  },
 ];
 
 function IosSwitch({
@@ -358,6 +366,8 @@ export default function PermisosIndividualesModal({
       view_soporte_seccional: false,
       view_soporte_historial: false,
       edit_soporte_estado: false,
+      view_estadisticas_emergencias: false,
+      config_estadisticas_emergencias: false,
     };
   };
 

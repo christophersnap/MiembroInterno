@@ -5,7 +5,7 @@ import {
   IdCard, ChevronLeft, ChevronRight, User as UserIcon, UserCheck, Activity, Shield, 
   PhoneCall, BadgeCheck, FileText, Truck, ClipboardList, Fuel, FolderDown, 
   Megaphone, Newspaper, Sparkles, ChevronDown, Palette, FileSpreadsheet, Award, LifeBuoy,
-  AlertTriangle, RefreshCw
+  AlertTriangle, RefreshCw, BookMarked, BarChart3
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useSettings } from '../contexts/SettingsContext';
@@ -601,6 +601,7 @@ export default function Layout() {
   const navigation: NavItem[] = [
     // Principal
     { name: 'Dashboard', href: '/', icon: LayoutDashboard, show: permissions.view_dashboard, category: 'principal' },
+    { name: 'Estadísticas Emergencias', href: '/estadisticas-emergencias', icon: BarChart3, show: Boolean(isAdmin || permissions.view_estadisticas_emergencias), category: 'principal' },
     { name: 'Mi Perfil', href: '/mi-perfil', icon: UserIcon, show: !!socorristaId, category: 'principal' },
     { name: 'Noticias', href: '/noticias', icon: Newspaper, show: Boolean(role === 'admin' || permissions.view_noticias_ajustes || permissions.edit_noticias_banner), category: 'principal' },
     { name: 'Anuncios', href: '/anuncios', icon: Megaphone, show: Boolean(role === 'admin' || permissions.view_anuncios), category: 'principal' },
@@ -629,6 +630,7 @@ export default function Layout() {
     
     // Sistema
     { name: 'Dashboard', href: '/configuracion?tab=dashboard', icon: LayoutTemplate, show: Boolean(isAdmin || permissions.edit_dashboard_builder || permissions.view_config), category: 'sistema' },
+    { name: 'Manual de Usuario', href: '/manual', icon: BookMarked, show: !isSocorristaInactivo, category: 'sistema' },
     { name: 'Soporte', href: '/soporte', icon: LifeBuoy, show: canViewSoporte, category: 'sistema', badge: unreadSoporte > 0 ? unreadSoporte : undefined },
     { name: 'Actividad', href: '/actividad', icon: Activity, show: permissions.view_activity, category: 'sistema' },
     { name: 'Accesos', href: '/accesos', icon: Shield, show: Boolean(isAdmin || permissions.view_accesos), category: 'sistema', badge: pendingCambiosPerfil + pendingRegistros > 0 ? pendingCambiosPerfil + pendingRegistros : undefined },

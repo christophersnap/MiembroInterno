@@ -2869,6 +2869,8 @@ NOTIFY pgrst, 'reload schema';`;
     view_soporte_seccional: 'Ver Solicitudes de Soporte a Nivel de Seccional',
     view_soporte_historial: 'Ver Solicitudes de Soporte a Nivel Global',
     edit_soporte_estado: 'Solventar Solicitudes de Soporte (Cambiar estado y dar solución)',
+    view_estadisticas_emergencias: 'Ver Estadísticas de Emergencia en Tiempo Real (API REST)',
+    config_estadisticas_emergencias: 'Configurar credenciales de la API REST de Emergencias',
     view_config: 'Configuración del Sistema',
     view_activity: 'Ver Registro de Actividad',
     ver_personas_conectadas: 'Ver lista de usuarios en línea',
@@ -2962,6 +2964,7 @@ NOTIFY pgrst, 'reload schema';`;
       title: 'Archivos, Sedes y Directorio',
       keys: [
         'view_dashboard',
+        'view_estadisticas_emergencias',
         'view_archivos',
         'subir_archivos',
         'edit_archivos',
@@ -2978,6 +2981,7 @@ NOTIFY pgrst, 'reload schema';`;
       title: 'Seguridad y Administración',
       keys: [
         'edit_dashboard_builder',
+        'config_estadisticas_emergencias',
         'personalizar_colores',
         'ver_personas_conectadas',
         'view_activity',
