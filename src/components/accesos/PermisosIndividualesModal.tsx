@@ -90,6 +90,11 @@ const PERMISSION_CATEGORIES: Record<string, { label: string; keys: string[] }> =
     keys: [
       'view_dashboard',
       'view_estadisticas_emergencias',
+      'emergencias_usar_filtros',
+      'emergencias_export_pdf',
+      'emergencias_export_redes',
+      'emergencias_config_reporte',
+      'emergencias_config_api',
       'view_archivos',
       'subir_archivos',
       'edit_archivos',
@@ -273,9 +278,9 @@ const SIMPLE_VIEW_EDIT_MODULES: {
   },
   {
     label: 'Estadísticas de Emergencia (Tiempo Real)',
-    desc: 'Consultar estadísticas de emergencias en vivo o configurar credenciales API',
+    desc: 'Consultar estadísticas en vivo o administrar reportes, colores y conexión API',
     viewKey: 'view_estadisticas_emergencias',
-    editKeys: ['config_estadisticas_emergencias'],
+    editKeys: ['emergencias_config_reporte', 'emergencias_config_api', 'config_estadisticas_emergencias'],
   },
 ];
 
@@ -367,6 +372,11 @@ export default function PermisosIndividualesModal({
       view_soporte_historial: false,
       edit_soporte_estado: false,
       view_estadisticas_emergencias: false,
+      emergencias_usar_filtros: false,
+      emergencias_export_pdf: false,
+      emergencias_export_redes: false,
+      emergencias_config_reporte: false,
+      emergencias_config_api: false,
       config_estadisticas_emergencias: false,
     };
   };

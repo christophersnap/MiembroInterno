@@ -106,7 +106,15 @@ function formatInt(n: number): string {
 export default function EstadisticasEmergencias() {
   const { user, userName, role, permissions } = useAuth();
   const isAdmin = role === 'admin' || role === 'superadmin';
-  const canConfigureLocal = isAdmin || Boolean(permissions.config_estadisticas_emergencias);
+  const canUseFilters = isAdmin || Boolean(permissions.emergencias_usar_filtros);
+  const canExportPdf = isAdmin || Boolean(permissions.emergencias_export_pdf);
+  const canExportRedes = isAdmin || Boolean(permissions.emergencias_export_redes);
+  const canConfigReporte =
+    isAdmin ||
+    Boolean(permissions.emergencias_config_reporte || permissions.config_estadisticas_emergencias);
+  const canConfigApiLocal =
+    isAdmin ||
+    Boolean(permissions.emergencias_config_api || permissions.config_estadisticas_emergencias);
 
   const [status, setStatus] = useState<EmergenciasApiStatus | null>(null);
   const [statusLoading, setStatusLoading] = useState(true);
@@ -140,7 +148,13 @@ export default function EstadisticasEmergencias() {
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
   const inFlightRef = useRef(false);
-  const canConfigure = status?.canConfigure ?? canConfigureLocal;
+  const canConfigApi = status?.canConfigure ?? canConfigApiLocal;
+
+  useEffect(() => {
+    if (!canConfigReporte && activeTab === 'config_reporte') {
+      setActiveTab('resumen');
+    }
+  }, [canConfigReporte, activeTab]);
 
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
@@ -360,6 +374,7 @@ export default function EstadisticasEmergencias() {
   };
 
   const handleToggleTipoFilter = (tipo: string) => {
+    if (!canUseFilters) return;
     setFilters((prev) => {
       const exists = prev.tipos.includes(tipo);
       return {
@@ -370,6 +385,7 @@ export default function EstadisticasEmergencias() {
   };
 
   const handleSelectDepartamento = (depto: string) => {
+    if (!canUseFilters) return;
     setFilters((prev) => ({
       ...prev,
       departamento: prev.departamento === depto ? '' : depto,
@@ -378,6 +394,7 @@ export default function EstadisticasEmergencias() {
   };
 
   const handleSelectSeccional = (secc: string) => {
+    if (!canUseFilters) return;
     setFilters((prev) => ({
       ...prev,
       seccional: prev.seccional === secc ? '' : secc,
@@ -385,6 +402,7 @@ export default function EstadisticasEmergencias() {
   };
 
   const handleSelectEquipo = (eq: string) => {
+    if (!canUseFilters) return;
     setFilters((prev) => ({
       ...prev,
       equipo: prev.equipo === eq ? '' : eq,
@@ -485,39 +503,45 @@ export default function EstadisticasEmergencias() {
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           {status?.configured && records.length > 0 && (
             <>
-              <button
-                type="button"
-                onClick={() => setShowPdfModal(true)}
-                disabled={filteredRecords.length === 0}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
-              >
-                <FileText className="w-3.5 h-3.5" />
-                Emitir Reporte PDF
-              </button>
+              {canExportPdf && (
+                <button
+                  type="button"
+                  onClick={() => setShowPdfModal(true)}
+                  disabled={filteredRecords.length === 0}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+                >
+                  <FileText className="w-3.5 h-3.5" />
+                  Emitir Reporte PDF
+                </button>
+              )}
 
-              <button
-                type="button"
-                onClick={() => setShowRedesModal(true)}
-                disabled={filteredRecords.length === 0}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
-              >
-                <ImageIcon className="w-3.5 h-3.5" />
-                Emitir Consolidado Digital Redes
-              </button>
+              {canExportRedes && (
+                <button
+                  type="button"
+                  onClick={() => setShowRedesModal(true)}
+                  disabled={filteredRecords.length === 0}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+                >
+                  <ImageIcon className="w-3.5 h-3.5" />
+                  Emitir Consolidado Digital Redes
+                </button>
+              )}
 
-              <button
-                type="button"
-                onClick={() => setActiveTab('config_reporte')}
-                className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  activeTab === 'config_reporte'
-                    ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
-                    : 'text-slate-700 bg-white border-slate-300 hover:bg-slate-50'
-                }`}
-                title="Personalizar encabezados, logos, colores y formatos del PDF y Consolidado Redes"
-              >
-                <Sliders className="w-3.5 h-3.5" />
-                Ajuste Reporte
-              </button>
+              {canConfigReporte && (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('config_reporte')}
+                  className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    activeTab === 'config_reporte'
+                      ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                      : 'text-slate-700 bg-white border-slate-300 hover:bg-slate-50'
+                  }`}
+                  title="Personalizar encabezados, logos, colores y formatos del PDF y Consolidado Redes"
+                >
+                  <Sliders className="w-3.5 h-3.5" />
+                  Ajuste Reporte
+                </button>
+              )}
             </>
           )}
 
@@ -548,7 +572,7 @@ export default function EstadisticasEmergencias() {
             </>
           )}
 
-          {canConfigure && rawKeys.length > 0 && (
+          {canConfigApi && rawKeys.length > 0 && (
             <button
               type="button"
               onClick={() => setShowFieldMapper(true)}
@@ -560,7 +584,7 @@ export default function EstadisticasEmergencias() {
             </button>
           )}
 
-          {canConfigure && (
+          {canConfigApi && (
             <button
               type="button"
               onClick={() => setShowConfigModal(true)}
@@ -624,7 +648,7 @@ export default function EstadisticasEmergencias() {
               ), ingresa las credenciales de solo lectura en el servidor.
             </p>
           </div>
-          {canConfigure ? (
+          {canConfigApi ? (
             <div className="pt-2">
               <button
                 type="button"
@@ -665,7 +689,7 @@ export default function EstadisticasEmergencias() {
                 >
                   Reintentar
                 </button>
-                {canConfigure && (
+                {canConfigApi && (
                   <button
                     type="button"
                     onClick={() => setShowConfigModal(true)}
@@ -678,7 +702,8 @@ export default function EstadisticasEmergencias() {
             </div>
           )}
 
-          {/* Panel de Filtros Avanzados adaptado a los 8 campos reales de la API */}
+          {/* Panel de Filtros Avanzados (controlado por permiso emergencias_usar_filtros) */}
+          {canUseFilters && (
           <section className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-4">
             {/* Presets de fecha + controles de colapso/limpieza */}
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1071,6 +1096,7 @@ export default function EstadisticasEmergencias() {
               </div>
             )}
           </section>
+          )}
 
           {/* Franja Ejecutiva de 4 KPIs reales (Single-elevation, tabular-nums) */}
           <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -1150,7 +1176,9 @@ export default function EstadisticasEmergencias() {
                 { id: 'anual', label: 'Comparativa Anual' },
                 { id: 'personalizadas', label: 'Análisis Personalizado' },
                 { id: 'tabla', label: `Tabla de Datos (${formatInt(filteredRecords.length)})` },
-                { id: 'config_reporte', label: 'Configuración de Reporte' },
+                ...(canConfigReporte
+                  ? [{ id: 'config_reporte' as ActiveTab, label: 'Configuración de Reporte' }]
+                  : []),
               ] as Array<{ id: ActiveTab; label: string }>
             ).map((tab) => (
               <button
@@ -1187,7 +1215,7 @@ export default function EstadisticasEmergencias() {
                   <RefreshCw className="w-3.5 h-3.5" />
                   Reintentar consulta
                 </button>
-                {canConfigure && (
+                {canConfigApi && (
                   <button
                     type="button"
                     onClick={() => setShowConfigModal(true)}
@@ -1265,13 +1293,15 @@ export default function EstadisticasEmergencias() {
                   records={filteredRecords}
                   rawKeys={rawKeys}
                   schema={schema}
-                  onOpenPdfModal={() => setShowPdfModal(true)}
+                  onOpenPdfModal={canExportPdf ? () => setShowPdfModal(true) : undefined}
                 />
               )}
-              {activeTab === 'config_reporte' && (
+              {activeTab === 'config_reporte' && canConfigReporte && (
                 <EmergenciasReportConfigTab
                   config={reportConfig}
-                  canSaveGlobal={canConfigure}
+                  canSaveGlobal={canConfigReporte}
+                  canExportPdf={canExportPdf}
+                  canExportRedes={canExportRedes}
                   configSource={reportConfigSource}
                   updatedAt={reportConfigUpdatedAt}
                   updatedByNombre={reportConfigUpdatedBy}
@@ -1288,7 +1318,7 @@ export default function EstadisticasEmergencias() {
 
       {/* Modal seguro de credenciales API */}
       <EmergenciasConfigModal
-        isOpen={showConfigModal}
+        isOpen={showConfigModal && canConfigApi}
         status={status}
         onClose={() => setShowConfigModal(false)}
         onSaved={() => {
@@ -1299,7 +1329,7 @@ export default function EstadisticasEmergencias() {
 
       {/* Modal de adaptación de campos de la API */}
       <EmergenciasFieldMapperModal
-        isOpen={showFieldMapper}
+        isOpen={showFieldMapper && canConfigApi}
         schema={schema}
         overrides={mappingOverrides}
         onClose={() => setShowFieldMapper(false)}
@@ -1308,25 +1338,25 @@ export default function EstadisticasEmergencias() {
 
       {/* Modal de Generador de Reporte PDF Ejecutivo */}
       <EmergenciasPdfReportModal
-        isOpen={showPdfModal}
+        isOpen={showPdfModal && canExportPdf}
         onClose={() => setShowPdfModal(false)}
         records={filteredRecords}
         summary={executiveSummary}
         filters={filters}
         issuedBy={userName || user?.email || 'Usuario'}
         reportConfig={reportConfig}
-        onOpenConfigTab={() => setActiveTab('config_reporte')}
+        onOpenConfigTab={canConfigReporte ? () => setActiveTab('config_reporte') : undefined}
       />
 
       {/* Modal de Consolidado Digital para Redes Sociales (Estilo iOS) */}
       <EmergenciasConsolidadoRedesModal
-        isOpen={showRedesModal}
+        isOpen={showRedesModal && canExportRedes}
         onClose={() => setShowRedesModal(false)}
         records={filteredRecords}
         summary={executiveSummary}
         filters={filters}
         reportConfig={reportConfig}
-        onOpenConfigTab={() => setActiveTab('config_reporte')}
+        onOpenConfigTab={canConfigReporte ? () => setActiveTab('config_reporte') : undefined}
       />
     </div>
   );

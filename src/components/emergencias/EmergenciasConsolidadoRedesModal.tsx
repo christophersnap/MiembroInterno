@@ -52,6 +52,15 @@ function darkenHex(hex: string, amount = 0.22): string {
   return `rgb(${Math.round(r * f)}, ${Math.round(g * f)}, ${Math.round(b * f)})`;
 }
 
+function getCardBorder(bgHex: string, canvasDark: boolean): string {
+  if (isDarkHex(bgHex)) return 'rgba(255,255,255,0.14)';
+  return canvasDark ? 'rgba(255,255,255,0.12)' : 'rgba(15,23,42,0.08)';
+}
+
+function getMutedColorForSurface(surfaceHex: string, fallbackLight: string): string {
+  return isDarkHex(surfaceHex) ? 'rgba(226,232,240,0.82)' : fallbackLight;
+}
+
 function loadCanvasImage(src: string): Promise<HTMLImageElement | null> {
   if (!src) return Promise.resolve(null);
   return new Promise((resolve) => {
@@ -102,7 +111,7 @@ function drawCard(
   darkMode: boolean
 ) {
   ctx.save();
-  ctx.shadowColor = darkMode ? 'rgba(0,0,0,0.32)' : 'rgba(15,23,42,0.05)';
+  ctx.shadowColor = darkMode ? 'rgba(0,0,0,0.34)' : 'rgba(15,23,42,0.06)';
   ctx.shadowBlur = darkMode ? 18 : 16;
   ctx.shadowOffsetY = 4;
   roundedRectPath(ctx, x, y, w, h, radius);
@@ -120,7 +129,7 @@ function drawCard(
 
 function truncateText(ctx: CanvasRenderingContext2D, text: string, maxW: number): string {
   const clean = String(text || '').trim();
-  if (!clean) return '';
+  if (!clean || maxW <= 8) return '';
   if (ctx.measureText(clean).width <= maxW) return clean;
   let lo = 0;
   let hi = clean.length;
@@ -133,6 +142,48 @@ function truncateText(ctx: CanvasRenderingContext2D, text: string, maxW: number)
     }
   }
   return lo > 0 ? clean.slice(0, lo) + '…' : '…';
+}
+
+function wrapTextLines(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxW: number,
+  maxLines = 2
+): string[] {
+  const clean = String(text || '').trim().replace(/\s+/g, ' ');
+  if (!clean) return [];
+  if (ctx.measureText(clean).width <= maxW || maxLines <= 1) {
+    return [truncateText(ctx, clean, maxW)];
+  }
+  const words = clean.split(' ');
+  const lines: string[] = [];
+  let current = '';
+
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i];
+    const candidate = current ? `${current} ${word}` : word;
+    if (ctx.measureText(candidate).width <= maxW) {
+      current = candidate;
+    } else {
+      if (lines.length === maxLines - 1) {
+        const rest = [current, ...words.slice(i)].filter(Boolean).join(' ');
+        lines.push(truncateText(ctx, rest, maxW));
+        current = '';
+        break;
+      }
+      if (current) {
+        lines.push(current);
+        current = word;
+      } else {
+        lines.push(truncateText(ctx, word, maxW));
+        current = '';
+      }
+    }
+  }
+  if (current && lines.length < maxLines) {
+    lines.push(truncateText(ctx, current, maxW));
+  }
+  return lines;
 }
 
 function drawLogoBadge(
@@ -164,12 +215,14 @@ function drawLogoBadge(
   if (img) {
     const pad = size * 0.1;
     const inner = size - pad * 2;
-    const ratio = Math.min(inner / Math.max(1, img.naturalWidth), inner / Math.max(1, img.naturalHeight));
+    const ratio = Math.min(
+      inner / Math.max(1, img.naturalWidth),
+      inner / Math.max(1, img.naturalHeight)
+    );
     const dw = img.naturalWidth * ratio;
     const dh = img.naturalHeight * ratio;
     ctx.drawImage(img, x + (size - dw) / 2, y + (size - dh) / 2, dw, dh);
   } else if (isLeftFallback) {
-    // Emblema vectorial Cruz Verde de respaldo
     const cx = x + size / 2;
     const cy = y + size / 2;
     const arm = size * 0.22;
@@ -198,7 +251,7 @@ function drawSemiGauge(
   subTextColor: string
 ) {
   const clamped = Math.max(0, Math.min(100, pct));
-  const lineW = Math.max(11, Math.round(radius * 0.24));
+  const lineW = Math.max(10, Math.round(radius * 0.2));
 
   ctx.save();
   ctx.lineCap = 'round';
@@ -218,19 +271,27 @@ function drawSemiGauge(
     ctx.stroke();
   }
 
-  // Value inside gauge
+  // Etiqueta, número y porcentaje con separación limpia sin traslapes
+  const countStr = fmtInt(count);
+  const countSize =
+    countStr.length >= 6
+      ? Math.round(radius * 0.31)
+      : countStr.length >= 5
+      ? Math.round(radius * 0.35)
+      : Math.round(radius * 0.39);
+
   ctx.textAlign = 'center';
   ctx.fillStyle = subTextColor;
-  ctx.font = `700 ${Math.round(radius * 0.22)}px ${FONT_STACK}`;
-  ctx.fillText(label, cx, cy - radius * 0.34);
+  ctx.font = `700 ${Math.max(10, Math.round(radius * 0.18))}px ${FONT_STACK}`;
+  ctx.fillText(label, cx, cy - radius * 0.45);
 
   ctx.fillStyle = textColor;
-  ctx.font = `800 ${Math.round(radius * 0.48)}px ${FONT_STACK}`;
-  ctx.fillText(fmtInt(count), cx, cy + 4);
+  ctx.font = `800 ${countSize}px ${FONT_STACK}`;
+  ctx.fillText(countStr, cx, cy + 1);
 
   ctx.fillStyle = color;
-  ctx.font = `700 ${Math.round(radius * 0.22)}px ${FONT_STACK}`;
-  ctx.fillText(`${clamped.toFixed(1)}%`, cx, cy + radius * 0.32);
+  ctx.font = `700 ${Math.max(11, Math.round(radius * 0.2))}px ${FONT_STACK}`;
+  ctx.fillText(`${clamped.toFixed(1)}%`, cx, cy + Math.round(radius * 0.38));
   ctx.restore();
 }
 
@@ -244,9 +305,9 @@ function drawRankingCard(
     title: string;
     rows: Array<{ label: string; count: number }>;
     maxRows: number;
-    accent: string;
+    barColor: string;
     cardBg: string;
-    borderColor: string;
+    titleColor: string;
     textColor: string;
     subTextColor: string;
     darkMode: boolean;
@@ -261,79 +322,80 @@ function drawRankingCard(
     title,
     rows,
     maxRows,
-    accent,
+    barColor,
     cardBg,
-    borderColor,
+    titleColor,
     textColor,
     subTextColor,
     darkMode,
     compact = false,
   } = opts;
 
-  drawCard(ctx, x, y, w, h, 22, cardBg, borderColor, darkMode);
+  const cardDark = isDarkHex(cardBg);
+  const cardBorder = getCardBorder(cardBg, darkMode);
+  drawCard(ctx, x, y, w, h, 22, cardBg, cardBorder, darkMode);
 
   const padX = compact ? 16 : 20;
   const padTop = compact ? 16 : 18;
 
-  // Header dot + title
   ctx.save();
-  ctx.fillStyle = accent;
+  ctx.fillStyle = barColor;
   ctx.beginPath();
   ctx.arc(x + padX + 5, y + padTop + 7, 5, 0, Math.PI * 2);
   ctx.fill();
 
-  ctx.fillStyle = textColor;
-  ctx.font = `700 ${compact ? 14 : 15}px ${FONT_STACK}`;
+  ctx.fillStyle = titleColor;
+  ctx.font = `700 ${compact ? 13.5 : 14.5}px ${FONT_STACK}`;
   ctx.textAlign = 'left';
-  ctx.fillText(title, x + padX + 18, y + padTop + 12);
+  ctx.fillText(truncateText(ctx, title, w - padX * 2 - 72), x + padX + 18, y + padTop + 12);
 
-  ctx.fillStyle = subTextColor;
-  ctx.font = `600 11px ${FONT_STACK}`;
+  ctx.fillStyle = getMutedColorForSurface(cardBg, subTextColor);
+  ctx.font = `600 10.5px ${FONT_STACK}`;
   ctx.textAlign = 'right';
   ctx.fillText('CASOS', x + w - padX, y + padTop + 11);
 
-  // Subtle divider
-  const listTop = y + padTop + 26;
-  ctx.strokeStyle = borderColor;
+  const listTop = y + padTop + 28;
+  ctx.strokeStyle = cardBorder;
   ctx.lineWidth = 1;
   ctx.beginPath();
-  ctx.moveTo(x + padX, listTop - 4);
-  ctx.lineTo(x + w - padX, listTop - 4);
+  ctx.moveTo(x + padX, listTop - 5);
+  ctx.lineTo(x + w - padX, listTop - 5);
   ctx.stroke();
 
-  const slice = rows.slice(0, maxRows);
-  const availH = h - (listTop - y) - 12;
-  const rowH = slice.length > 0 ? Math.min(compact ? 30 : 32, availH / slice.length) : 28;
+  const availH = Math.max(28, h - (listTop - y) - 12);
+  const minRowH = compact ? 27 : 29;
+  const effectiveMax = Math.max(1, Math.min(maxRows, Math.floor(availH / minRowH)));
+  const slice = rows.slice(0, effectiveMax);
+  const rowH = slice.length > 0 ? Math.min(34, availH / slice.length) : 28;
   const maxVal = Math.max(1, ...slice.map((r) => r.count));
 
   slice.forEach((item, idx) => {
     const ry = listTop + idx * rowH;
     const ratio = item.count / maxVal;
-    const barW = Math.max(8, (w - padX * 2) * ratio);
+    const barW = Math.max(10, (w - padX * 2) * ratio);
 
-    // Proportional soft heat bar
-    roundedRectPath(ctx, x + padX, ry + 2, barW, rowH - 5, 8);
-    ctx.fillStyle = hexToRgba(accent, darkMode ? 0.16 + ratio * 0.16 : 0.06 + ratio * 0.12);
+    roundedRectPath(ctx, x + padX, ry + 2.5, barW, rowH - 5, 8);
+    ctx.fillStyle = hexToRgba(barColor, cardDark ? 0.2 + ratio * 0.2 : 0.08 + ratio * 0.14);
     ctx.fill();
 
-    // Label
-    ctx.fillStyle = textColor;
-    ctx.font = `600 ${compact ? 12.5 : 13}px ${FONT_STACK}`;
-    ctx.textAlign = 'left';
     const countStr = fmtInt(item.count);
-    const countW = ctx.measureText(countStr).width + 16;
-    const labelText = truncateText(ctx, item.label, w - padX * 2 - countW - 8);
-    ctx.fillText(labelText, x + padX + 8, ry + rowH * 0.65);
+    ctx.font = `800 ${compact ? 12.5 : 13.5}px ${FONT_STACK}`;
+    const countW = ctx.measureText(countStr).width + 24;
 
-    // Count
     ctx.fillStyle = textColor;
-    ctx.font = `800 ${compact ? 13 : 13.5}px ${FONT_STACK}`;
+    ctx.font = `600 ${compact ? 12 : 12.5}px ${FONT_STACK}`;
+    ctx.textAlign = 'left';
+    const labelText = truncateText(ctx, item.label, w - padX * 2 - countW - 8);
+    ctx.fillText(labelText, x + padX + 9, ry + rowH * 0.66);
+
+    ctx.fillStyle = textColor;
+    ctx.font = `800 ${compact ? 12.5 : 13.5}px ${FONT_STACK}`;
     ctx.textAlign = 'right';
-    ctx.fillText(countStr, x + w - padX - 6, ry + rowH * 0.65);
+    ctx.fillText(countStr, x + w - padX - 8, ry + rowH * 0.66);
   });
 
   if (slice.length === 0) {
-    ctx.fillStyle = subTextColor;
+    ctx.fillStyle = getMutedColorForSurface(cardBg, subTextColor);
     ctx.font = `500 13px ${FONT_STACK}`;
     ctx.textAlign = 'center';
     ctx.fillText('Sin registros en este filtro', x + w / 2, listTop + availH / 2);
@@ -351,9 +413,10 @@ function drawHeroMetricCard(
     title: string;
     total: number;
     subs: Array<{ label: string; count: number }>;
-    accent: string;
     cardBg: string;
-    borderColor: string;
+    innerBg: string;
+    titleColor: string;
+    accent: string;
     textColor: string;
     subTextColor: string;
     darkMode: boolean;
@@ -368,40 +431,54 @@ function drawHeroMetricCard(
     title,
     total,
     subs,
-    accent,
     cardBg,
-    borderColor,
+    innerBg,
+    titleColor,
+    accent,
     textColor,
     subTextColor,
     darkMode,
     subCols,
   } = opts;
 
-  drawCard(ctx, x, y, w, h, 24, cardBg, borderColor, darkMode);
+  const cardDark = isDarkHex(cardBg);
+  const innerDark = isDarkHex(innerBg);
+  const cardBorder = getCardBorder(cardBg, darkMode);
+  drawCard(ctx, x, y, w, h, 24, cardBg, cardBorder, darkMode);
 
-  // Subtle colored accent strip at top
   ctx.save();
-  roundedRectPath(ctx, x + 20, y + 14, 42, 5, 3);
+  // Barra superior de acento
+  roundedRectPath(ctx, x + 20, y + 14, 42, 4.5, 2.5);
   ctx.fillStyle = accent;
   ctx.fill();
 
+  // Título con espacio amplio
   ctx.textAlign = 'left';
-  ctx.fillStyle = subTextColor;
-  ctx.font = `700 14px ${FONT_STACK}`;
-  ctx.fillText(title.toUpperCase(), x + 20, y + 40);
+  ctx.fillStyle = titleColor;
+  ctx.font = `700 13px ${FONT_STACK}`;
+  ctx.fillText(truncateText(ctx, title.toUpperCase(), w - 40), x + 20, y + 36);
 
+  // Total principal
+  const totalStr = fmtInt(total);
+  const totalFont = totalStr.length >= 6 ? 40 : 45;
   ctx.fillStyle = accent;
-  ctx.font = `800 50px ${FONT_STACK}`;
-  ctx.fillText(fmtInt(total), x + 20, y + 94);
+  ctx.font = `800 ${totalFont}px ${FONT_STACK}`;
+  ctx.fillText(totalStr, x + 20, y + 83);
 
-  // Sub-tiles grid
+  // Grilla de sub-cuadros internos con amplia separación vertical
   const cols = subCols || Math.min(subs.length, 4);
   const rowsCount = Math.ceil(subs.length / cols);
-  const gridTop = y + 110;
-  const gridH = h - 126;
+  const gridTop = y + 98;
+  const gridH = Math.max(60, h - 114);
   const gap = 10;
   const tileW = (w - 40 - gap * (cols - 1)) / cols;
   const tileH = (gridH - gap * (rowsCount - 1)) / rowsCount;
+
+  const innerBorder = innerDark
+    ? 'rgba(255,255,255,0.14)'
+    : cardDark
+    ? 'rgba(255,255,255,0.16)'
+    : hexToRgba(accent, 0.2);
 
   subs.forEach((s, idx) => {
     const col = idx % cols;
@@ -410,22 +487,29 @@ function drawHeroMetricCard(
     const ty = gridTop + row * (tileH + gap);
 
     roundedRectPath(ctx, tx, ty, tileW, tileH, 14);
-    ctx.fillStyle = hexToRgba(accent, darkMode ? 0.14 : 0.08);
+    ctx.fillStyle = innerBg;
     ctx.fill();
 
-    ctx.strokeStyle = hexToRgba(accent, darkMode ? 0.25 : 0.16);
+    ctx.strokeStyle = innerBorder;
     ctx.lineWidth = 1;
     ctx.stroke();
 
+    const labelY = rowsCount === 1 ? ty + Math.min(34, tileH * 0.34) : ty + 21;
     ctx.textAlign = 'left';
-    ctx.fillStyle = subTextColor;
-    ctx.font = `600 11.5px ${FONT_STACK}`;
-    const lbl = truncateText(ctx, s.label, tileW - 18);
-    ctx.fillText(lbl, tx + 11, ty + Math.min(22, tileH * 0.42));
+    ctx.fillStyle = innerDark
+      ? titleColor === cardBg
+        ? 'rgba(241,245,249,0.85)'
+        : titleColor
+      : subTextColor;
+    ctx.font = `600 ${rowsCount === 1 ? 12 : 11}px ${FONT_STACK}`;
+    const lbl = truncateText(ctx, s.label, tileW - 20);
+    ctx.fillText(lbl, tx + 11, labelY);
 
+    const valFont = rowsCount === 1 ? 30 : tileH < 60 ? 19 : 22;
+    const valY = rowsCount === 1 ? ty + tileH - 26 : ty + tileH - 12;
     ctx.fillStyle = textColor;
-    ctx.font = `800 ${tileH < 52 ? 19 : 23}px ${FONT_STACK}`;
-    ctx.fillText(fmtInt(s.count), tx + 11, ty + tileH - (tileH < 52 ? 10 : 12));
+    ctx.font = `800 ${valFont}px ${FONT_STACK}`;
+    ctx.fillText(fmtInt(s.count), tx + 11, valY);
   });
 
   ctx.restore();
@@ -441,13 +525,13 @@ function drawMicroTile(
     title: string;
     value: number;
     caption: string;
-    accent: string;
+    showCaption: boolean;
     cardBg: string;
-    borderColor: string;
+    titleColor: string;
+    accent: string;
     textColor: string;
     subTextColor: string;
     darkMode: boolean;
-    tinted?: boolean;
   }
 ) {
   const {
@@ -458,18 +542,18 @@ function drawMicroTile(
     title,
     value,
     caption,
-    accent,
+    showCaption,
     cardBg,
-    borderColor,
+    titleColor,
+    accent,
     textColor,
     subTextColor,
     darkMode,
-    tinted = false,
   } = opts;
 
-  const bg = tinted ? hexToRgba(accent, darkMode ? 0.22 : 0.12) : cardBg;
-  const brd = tinted ? hexToRgba(accent, darkMode ? 0.45 : 0.35) : borderColor;
-  drawCard(ctx, x, y, w, h, 20, bg, brd, darkMode);
+  const cardDark = isDarkHex(cardBg);
+  const cardBorder = getCardBorder(cardBg, darkMode);
+  drawCard(ctx, x, y, w, h, 20, cardBg, cardBorder, darkMode);
 
   ctx.save();
   roundedRectPath(ctx, x + 16, y + 14, 30, 4.5, 2.5);
@@ -477,17 +561,24 @@ function drawMicroTile(
   ctx.fill();
 
   ctx.textAlign = 'left';
-  ctx.fillStyle = tinted ? accent : subTextColor;
-  ctx.font = `700 12px ${FONT_STACK}`;
-  ctx.fillText(truncateText(ctx, title.toUpperCase(), w - 32), x + 16, y + 39);
+  ctx.fillStyle = titleColor;
+  ctx.font = `700 11.5px ${FONT_STACK}`;
+  ctx.fillText(truncateText(ctx, title.toUpperCase(), w - 32), x + 16, y + 38);
 
-  ctx.fillStyle = tinted && !darkMode ? darkenHex(accent, 0.25) : textColor;
-  ctx.font = `800 40px ${FONT_STACK}`;
-  ctx.fillText(fmtInt(value), x + 16, y + 92);
+  const valStr = fmtInt(value);
+  const baseFont = valStr.length >= 5 ? 32 : 38;
+  ctx.fillStyle = textColor;
+  if (showCaption && caption.trim()) {
+    ctx.font = `800 ${baseFont}px ${FONT_STACK}`;
+    ctx.fillText(valStr, x + 16, y + Math.round(h * 0.62));
 
-  ctx.fillStyle = subTextColor;
-  ctx.font = `600 11px ${FONT_STACK}`;
-  ctx.fillText(truncateText(ctx, caption, w - 32), x + 16, y + h - 16);
+    ctx.fillStyle = cardDark ? 'rgba(241,245,249,0.78)' : subTextColor;
+    ctx.font = `600 10.5px ${FONT_STACK}`;
+    ctx.fillText(truncateText(ctx, caption, w - 32), x + 16, y + h - 16);
+  } else {
+    ctx.font = `800 ${Math.min(44, baseFont + 5)}px ${FONT_STACK}`;
+    ctx.fillText(valStr, x + 16, y + Math.round(h * 0.72));
+  }
   ctx.restore();
 }
 
@@ -501,65 +592,84 @@ function drawFallecidosBar(
     total: number;
     subs: Array<{ label: string; count: number }>;
     bgColor: string;
-    accentHero: string;
+    innerBg: string;
+    titleColor: string;
+    accentColor: string;
+    textColor: string;
+    showSubtext: boolean;
     darkMode: boolean;
   }
 ) {
-  const { x, y, w, h, total, subs, bgColor, accentHero, darkMode } = opts;
-  drawCard(ctx, x, y, w, h, 24, bgColor, 'rgba(255,255,255,0.12)', darkMode);
+  const {
+    x,
+    y,
+    w,
+    h,
+    total,
+    subs,
+    bgColor,
+    innerBg,
+    titleColor,
+    accentColor,
+    textColor,
+    showSubtext,
+    darkMode,
+  } = opts;
+
+  const isBgDark = isDarkHex(bgColor);
+  const border = isBgDark ? 'rgba(255,255,255,0.14)' : 'rgba(15,23,42,0.12)';
+  drawCard(ctx, x, y, w, h, 24, bgColor, border, darkMode);
 
   ctx.save();
-  // Left total block
-  const leftW = Math.min(235, w * 0.25);
-  roundedRectPath(ctx, x + 22, y + 18, 38, 4.5, 2.5);
-  ctx.fillStyle = accentHero;
+  const leftW = Math.min(232, w * 0.25);
+  roundedRectPath(ctx, x + 22, y + 16, 38, 4.5, 2.5);
+  ctx.fillStyle = accentColor;
   ctx.fill();
 
-  ctx.fillStyle = 'rgba(248,250,252,0.75)';
-  ctx.font = `700 13px ${FONT_STACK}`;
+  ctx.fillStyle = titleColor;
+  ctx.font = `700 12.5px ${FONT_STACK}`;
   ctx.textAlign = 'left';
-  ctx.fillText('FALLECIDOS TOTAL', x + 22, y + 44);
+  ctx.fillText('FALLECIDOS TOTAL', x + 22, y + 41);
 
-  ctx.fillStyle = '#FFFFFF';
-  ctx.font = `800 52px ${FONT_STACK}`;
-  ctx.fillText(fmtInt(total), x + 22, y + 104);
+  ctx.fillStyle = textColor;
+  if (showSubtext) {
+    ctx.font = `800 48px ${FONT_STACK}`;
+    ctx.fillText(fmtInt(total), x + 22, y + Math.round(h * 0.67));
 
-  ctx.fillStyle = 'rgba(148,163,184,0.9)';
-  ctx.font = `500 11.5px ${FONT_STACK}`;
-  ctx.fillText('Incluye recuperaciones', x + 22, y + h - 18);
+    ctx.fillStyle = isBgDark ? 'rgba(203,213,225,0.82)' : 'rgba(71,85,105,0.9)';
+    ctx.font = `500 11.5px ${FONT_STACK}`;
+    ctx.fillText('Incluye recuperaciones', x + 22, y + h - 16);
+  } else {
+    ctx.font = `800 54px ${FONT_STACK}`;
+    ctx.fillText(fmtInt(total), x + 22, y + Math.round(h * 0.76));
+  }
 
-  // Vertical divider
-  ctx.strokeStyle = 'rgba(255,255,255,0.14)';
-  ctx.lineWidth = 1.2;
-  ctx.beginPath();
-  ctx.moveTo(x + leftW, y + 22);
-  ctx.lineTo(x + leftW, y + h - 22);
-  ctx.stroke();
-
-  // Right sub-metrics
-  const rightX = x + leftW + 18;
-  const rightW = w - leftW - 36;
-  const colW = rightW / Math.max(1, subs.length);
+  // Sub-cuadros internos estilizados
+  const rightX = x + leftW + 8;
+  const rightW = w - leftW - 28;
+  const gap = 10;
+  const boxW = (rightW - gap * (subs.length - 1)) / Math.max(1, subs.length);
+  const boxH = h - 32;
+  const boxY = y + 16;
+  const innerBorder = isDarkHex(innerBg) ? 'rgba(255,255,255,0.12)' : 'rgba(15,23,42,0.10)';
 
   subs.forEach((s, idx) => {
-    const sx = rightX + idx * colW;
-    if (idx > 0) {
-      ctx.strokeStyle = 'rgba(255,255,255,0.08)';
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(sx, y + 32);
-      ctx.lineTo(sx, y + h - 32);
-      ctx.stroke();
-    }
+    const bx = rightX + idx * (boxW + gap);
+    roundedRectPath(ctx, bx, boxY, boxW, boxH, 16);
+    ctx.fillStyle = innerBg;
+    ctx.fill();
+    ctx.strokeStyle = innerBorder;
+    ctx.lineWidth = 1;
+    ctx.stroke();
 
     ctx.textAlign = 'center';
-    ctx.fillStyle = 'rgba(203,213,225,0.85)';
-    ctx.font = `600 12px ${FONT_STACK}`;
-    ctx.fillText(truncateText(ctx, s.label.toUpperCase(), colW - 14), sx + colW / 2, y + h * 0.42);
+    ctx.fillStyle = titleColor;
+    ctx.font = `700 11.5px ${FONT_STACK}`;
+    ctx.fillText(truncateText(ctx, s.label.toUpperCase(), boxW - 14), bx + boxW / 2, boxY + 34);
 
-    ctx.fillStyle = '#FFFFFF';
+    ctx.fillStyle = textColor;
     ctx.font = `800 32px ${FONT_STACK}`;
-    ctx.fillText(fmtInt(s.count), sx + colW / 2, y + h * 0.74);
+    ctx.fillText(fmtInt(s.count), bx + boxW / 2, boxY + boxH - 26);
   });
 
   ctx.restore();
@@ -573,16 +683,18 @@ function drawCasosHeroPill(
   h: number,
   total: number,
   efectividadPct: number,
-  accentHero: string,
+  bgColor: string,
+  textColor: string,
+  showSubtext: boolean,
   darkMode: boolean
 ) {
   ctx.save();
-  ctx.shadowColor = hexToRgba(accentHero, darkMode ? 0.35 : 0.25);
+  ctx.shadowColor = hexToRgba(bgColor, darkMode ? 0.36 : 0.24);
   ctx.shadowBlur = 20;
   ctx.shadowOffsetY = 6;
   const grad = ctx.createLinearGradient(x, y, x + w, y + h);
-  grad.addColorStop(0, accentHero);
-  grad.addColorStop(1, darkenHex(accentHero, 0.22));
+  grad.addColorStop(0, bgColor);
+  grad.addColorStop(1, darkenHex(bgColor, 0.2));
   roundedRectPath(ctx, x, y, w, h, 24);
   ctx.fillStyle = grad;
   ctx.fill();
@@ -590,17 +702,87 @@ function drawCasosHeroPill(
 
   ctx.save();
   ctx.textAlign = 'center';
-  ctx.fillStyle = 'rgba(255,255,255,0.88)';
-  ctx.font = `700 13px ${FONT_STACK}`;
-  ctx.fillText('CASOS ATENDIDOS', x + w / 2, y + 30);
+  const totalStr = fmtInt(total);
+  const softText = hexToRgba(textColor, 0.88);
 
-  ctx.fillStyle = '#FFFFFF';
-  ctx.font = `800 ${h > 130 ? 58 : 48}px ${FONT_STACK}`;
-  ctx.fillText(fmtInt(total), x + w / 2, y + (h > 130 ? 96 : 80));
+  if (showSubtext) {
+    ctx.fillStyle = softText;
+    ctx.font = `700 12.5px ${FONT_STACK}`;
+    ctx.fillText('CASOS ATENDIDOS', x + w / 2, y + (h > 130 ? 34 : 26));
 
-  ctx.fillStyle = 'rgba(255,255,255,0.85)';
-  ctx.font = `600 12px ${FONT_STACK}`;
-  ctx.fillText(`${efectividadPct.toFixed(1)}% atención efectiva`, x + w / 2, y + h - 16);
+    const numSize = h > 130 ? (totalStr.length >= 6 ? 48 : 56) : totalStr.length >= 6 ? 38 : 44;
+    ctx.fillStyle = textColor;
+    ctx.font = `800 ${numSize}px ${FONT_STACK}`;
+    ctx.fillText(totalStr, x + w / 2, y + (h > 130 ? 102 : 74));
+
+    ctx.fillStyle = softText;
+    ctx.font = `600 11.5px ${FONT_STACK}`;
+    ctx.fillText(`${efectividadPct.toFixed(1)}% atención efectiva`, x + w / 2, y + h - 15);
+  } else {
+    ctx.fillStyle = softText;
+    ctx.font = `700 13px ${FONT_STACK}`;
+    ctx.fillText('CASOS ATENDIDOS', x + w / 2, y + (h > 130 ? 44 : 32));
+
+    const numSize = h > 130 ? (totalStr.length >= 6 ? 54 : 64) : totalStr.length >= 6 ? 44 : 52;
+    ctx.fillStyle = textColor;
+    ctx.font = `800 ${numSize}px ${FONT_STACK}`;
+    ctx.fillText(totalStr, x + w / 2, y + (h > 130 ? 118 : 85));
+  }
+  ctx.restore();
+}
+
+function drawSocialRow(
+  ctx: CanvasRenderingContext2D,
+  opts: {
+    x: number;
+    y: number;
+    tag: string;
+    label: string;
+    img: HTMLImageElement | null;
+    maxTextW: number;
+    accentColor: string;
+    textColor: string;
+    surfaceDark: boolean;
+    fontSize: number;
+  }
+) {
+  const { x, y, tag, label, img, maxTextW, accentColor, textColor, surfaceDark, fontSize } = opts;
+  const iconBoxW = img ? 20 : 28;
+  const iconBoxH = 20;
+  const iconTop = y - 14;
+
+  if (img) {
+    ctx.save();
+    roundedRectPath(ctx, x, iconTop, iconBoxW, iconBoxH, 5);
+    ctx.fillStyle = surfaceDark ? 'rgba(255,255,255,0.92)' : 'rgba(255,255,255,0.85)';
+    ctx.fill();
+    const pad = 2;
+    const inner = iconBoxW - pad * 2;
+    const ratio = Math.min(
+      inner / Math.max(1, img.naturalWidth),
+      inner / Math.max(1, img.naturalHeight)
+    );
+    const dw = img.naturalWidth * ratio;
+    const dh = img.naturalHeight * ratio;
+    ctx.drawImage(img, x + (iconBoxW - dw) / 2, iconTop + (iconBoxH - dh) / 2, dw, dh);
+    ctx.restore();
+  } else {
+    ctx.save();
+    roundedRectPath(ctx, x, iconTop + 1, iconBoxW, iconBoxH - 2, 5);
+    ctx.fillStyle = hexToRgba(accentColor, surfaceDark ? 0.28 : 0.14);
+    ctx.fill();
+    ctx.fillStyle = accentColor;
+    ctx.font = `800 9.5px ${FONT_STACK}`;
+    ctx.textAlign = 'center';
+    ctx.fillText(tag, x + iconBoxW / 2, y - 1);
+    ctx.restore();
+  }
+
+  ctx.save();
+  ctx.textAlign = 'left';
+  ctx.fillStyle = textColor;
+  ctx.font = `600 ${fontSize}px ${FONT_STACK}`;
+  ctx.fillText(truncateText(ctx, label, maxTextW), x + iconBoxW + 10, y);
   ctx.restore();
 }
 
@@ -627,13 +809,20 @@ async function renderConsolidadoCanvas(
   if (!ctx) return;
 
   const darkMode = isDarkHex(config.redesColorFondo);
-  const borderColor = darkMode ? 'rgba(255,255,255,0.10)' : 'rgba(15,23,42,0.08)';
-  const trackColor = darkMode ? 'rgba(255,255,255,0.12)' : 'rgba(15,23,42,0.08)';
   const updatedText = `Actualización: ${formatFechaHoraSV(new Date())} (El Salvador)`;
 
-  const [leftImg, rightImg] = await Promise.all([
+  // Flags efectivos de subtextos debajo de las cifras
+  const showSubHero = config.redesMostrarSubtextos && config.redesMostrarSubtextoHero;
+  const showSubRescates = config.redesMostrarSubtextos && config.redesMostrarSubtextoRescates;
+  const showSubMicro = config.redesMostrarSubtextos && config.redesMostrarSubtextoMicro;
+  const showSubFallecidos = config.redesMostrarSubtextos && config.redesMostrarSubtextoFallecidos;
+
+  const [leftImg, rightImg, twitterImg, facebookImg, instagramImg] = await Promise.all([
     config.mostrarLogoIzquierdo ? loadCanvasImage(leftLogoSrc) : Promise.resolve(null),
     config.mostrarLogoDerecho && rightLogoSrc ? loadCanvasImage(rightLogoSrc) : Promise.resolve(null),
+    config.redesTwitterLogoUrl ? loadCanvasImage(config.redesTwitterLogoUrl) : Promise.resolve(null),
+    config.redesFacebookLogoUrl ? loadCanvasImage(config.redesFacebookLogoUrl) : Promise.resolve(null),
+    config.redesInstagramLogoUrl ? loadCanvasImage(config.redesInstagramLogoUrl) : Promise.resolve(null),
   ]);
 
   // Fondo limpio tipo iOS
@@ -648,6 +837,17 @@ async function renderConsolidadoCanvas(
   ctx.fillRect(0, 0, W, 260);
 
   const hasRight = Boolean(config.mostrarLogoDerecho && rightImg);
+  const genderSurfaceDark = isDarkHex(config.redesGeneroBg);
+  const genderTrackColor = genderSurfaceDark ? 'rgba(255,255,255,0.14)' : 'rgba(15,23,42,0.08)';
+  const footerSurfaceDark = isDarkHex(config.redesFooterBg);
+  const footerTextColor = footerSurfaceDark ? '#F8FAFC' : config.redesColorTexto;
+  const footerSubColor = footerSurfaceDark ? 'rgba(203,213,225,0.85)' : config.redesColorTextoSecundario;
+
+  const socials = [
+    { tag: 'X', val: config.redesTwitter, img: twitterImg },
+    { tag: 'FB', val: config.redesFacebook, img: facebookImg },
+    { tag: 'IG', val: config.redesInstagram, img: instagramImg },
+  ].filter((s) => s.val.trim());
 
   if (orientation === 'horizontal') {
     // =========================================================================
@@ -656,10 +856,10 @@ async function renderConsolidadoCanvas(
     const pad = 24;
     const gap = 16;
 
-    // --- HEADER (y=20, h=122) ---
-    const headY = 20;
-    const headH = 122;
-    const logoSize = 108;
+    // --- HEADER (y=18, h=124) ---
+    const headY = 18;
+    const headH = 124;
+    const logoSize = 104;
     const logoY = headY + (headH - logoSize) / 2;
 
     if (config.mostrarLogoIzquierdo) {
@@ -679,30 +879,32 @@ async function renderConsolidadoCanvas(
       );
     }
 
-    // Hero pill CASOS ATENDIDOS a la derecha del centro (antes del logo derecho)
-    const heroW = 286;
-    const heroH = 108;
+    // Hero pill CASOS ATENDIDOS
+    const heroW = 290;
+    const heroH = 112;
     const heroX = hasRight ? W - pad - logoSize - 20 - heroW : W - pad - heroW;
     drawCasosHeroPill(
       ctx,
       heroX,
-      logoY,
+      headY + (headH - heroH) / 2,
       heroW,
       heroH,
       data.totalCasos,
       data.efectividadPct,
-      config.redesColorAcentoHero,
+      config.redesHeroBg || config.redesColorAcentoHero,
+      config.redesHeroText || '#FFFFFF',
+      showSubHero,
       darkMode
     );
 
-    // Títulos institucionales en zona centro-izquierda
+    // Títulos institucionales
     const titleStartX = config.mostrarLogoIzquierdo ? pad + logoSize + 24 : pad;
     const titleMaxW = Math.max(360, heroX - titleStartX - 24);
 
     ctx.save();
     ctx.textAlign = 'left';
     ctx.fillStyle = config.redesColorPrimario;
-    ctx.font = `800 14px ${FONT_STACK}`;
+    ctx.font = `800 13.5px ${FONT_STACK}`;
     ctx.fillText(
       truncateText(
         ctx,
@@ -710,45 +912,44 @@ async function renderConsolidadoCanvas(
         titleMaxW
       ),
       titleStartX,
-      headY + 26
+      headY + 28
     );
 
-    ctx.fillStyle = config.redesColorTexto;
-    ctx.font = `800 34px ${FONT_STACK}`;
+    ctx.fillStyle = config.redesColorTitulos || config.redesColorTexto;
+    ctx.font = `800 33px ${FONT_STACK}`;
     ctx.fillText(
       truncateText(ctx, title || config.redesTitulo, titleMaxW),
       titleStartX,
-      headY + 67
+      headY + 69
     );
 
-    // Pill de Plan Operativo + Rango de fecha/horas
     const subStr = subtitle.trim() || config.redesSubtitulo;
     let chipEndX = titleStartX;
     if (subStr) {
-      ctx.font = `700 13px ${FONT_STACK}`;
-      const chipText = truncateText(ctx, subStr.toUpperCase(), titleMaxW * 0.55);
+      ctx.font = `700 12.5px ${FONT_STACK}`;
+      const chipText = truncateText(ctx, subStr.toUpperCase(), titleMaxW * 0.5);
       const chipW = ctx.measureText(chipText).width + 24;
-      roundedRectPath(ctx, titleStartX, headY + 80, chipW, 28, 14);
-      ctx.fillStyle = hexToRgba(config.redesColorPrimario, darkMode ? 0.22 : 0.12);
+      roundedRectPath(ctx, titleStartX, headY + 84, chipW, 28, 14);
+      ctx.fillStyle = hexToRgba(config.redesColorPrimario, darkMode ? 0.24 : 0.12);
       ctx.fill();
       ctx.fillStyle = config.redesColorPrimario;
-      ctx.fillText(chipText, titleStartX + 12, headY + 99);
+      ctx.fillText(chipText, titleStartX + 12, headY + 102);
       chipEndX = titleStartX + chipW + 14;
     }
 
     ctx.fillStyle = config.redesColorTextoSecundario;
-    ctx.font = `600 13px ${FONT_STACK}`;
+    ctx.font = `600 12.5px ${FONT_STACK}`;
     const remainingW = Math.max(120, titleStartX + titleMaxW - chipEndX);
     ctx.fillText(
       truncateText(ctx, `${data.dateRange.shortLabel}  ·  ${updatedText}`, remainingW),
       chipEndX,
-      headY + 99
+      headY + 102
     );
     ctx.restore();
 
-    // --- CUERPO PRINCIPAL (y=156, h=784) ---
+    // --- CUERPO PRINCIPAL (y=156, h=782) ---
     const bodyY = 156;
-    const bodyH = 784;
+    const bodyH = 782;
     const leftColW = 424;
     const rightColW = 468;
     const centerColX = pad + leftColW + gap;
@@ -758,15 +959,25 @@ async function renderConsolidadoCanvas(
     // 1) COLUMNA IZQUIERDA: Género + Seccionales + Departamentos
     let ly = bodyY;
     if (config.redesMostrarGenero) {
-      const genH = 186;
-      drawCard(ctx, pad, ly, leftColW, genH, 22, config.redesColorTarjeta, borderColor, darkMode);
+      const genH = 190;
+      drawCard(
+        ctx,
+        pad,
+        ly,
+        leftColW,
+        genH,
+        22,
+        config.redesGeneroBg,
+        getCardBorder(config.redesGeneroBg, darkMode),
+        darkMode
+      );
       ctx.save();
-      ctx.fillStyle = config.redesColorTexto;
-      ctx.font = `700 14px ${FONT_STACK}`;
+      ctx.fillStyle = genderSurfaceDark ? '#F8FAFC' : config.redesColorTitulos;
+      ctx.font = `700 13.5px ${FONT_STACK}`;
       ctx.textAlign = 'left';
       ctx.fillText('CASOS POR GÉNERO', pad + 20, ly + 30);
       if (data.ndGenero > 0) {
-        ctx.fillStyle = config.redesColorTextoSecundario;
+        ctx.fillStyle = getMutedColorForSurface(config.redesGeneroBg, config.redesColorTextoSecundario);
         ctx.font = `600 11.5px ${FONT_STACK}`;
         ctx.textAlign = 'right';
         ctx.fillText(`ND: ${fmtInt(data.ndGenero)}`, pad + leftColW - 20, ly + 29);
@@ -776,28 +987,28 @@ async function renderConsolidadoCanvas(
       drawSemiGauge(
         ctx,
         pad + leftColW * 0.27,
-        ly + 132,
-        64,
+        ly + 136,
+        62,
         data.mujeresPct,
-        config.redesColorSecundario,
-        trackColor,
+        config.redesMujeresAccent,
+        genderTrackColor,
         'MUJERES',
         data.mujeres,
-        config.redesColorTexto,
-        config.redesColorTextoSecundario
+        config.redesGeneroText,
+        getMutedColorForSurface(config.redesGeneroBg, config.redesColorTextoSecundario)
       );
       drawSemiGauge(
         ctx,
         pad + leftColW * 0.73,
-        ly + 132,
-        64,
+        ly + 136,
+        62,
         data.hombresPct,
-        config.redesColorPrimario,
-        trackColor,
+        config.redesHombresAccent,
+        genderTrackColor,
         'HOMBRES',
         data.hombres,
-        config.redesColorTexto,
-        config.redesColorTextoSecundario
+        config.redesGeneroText,
+        getMutedColorForSurface(config.redesGeneroBg, config.redesColorTextoSecundario)
       );
       ly += genH + gap;
     }
@@ -814,10 +1025,10 @@ async function renderConsolidadoCanvas(
         title: 'SECCIONALES',
         rows: data.topSeccionales,
         maxRows: 9,
-        accent: config.redesColorPrimario,
-        cardBg: config.redesColorTarjeta,
-        borderColor,
-        textColor: config.redesColorTexto,
+        barColor: config.redesRankingsBarColor,
+        cardBg: config.redesRankingsBg,
+        titleColor: config.redesRankingsTitleColor,
+        textColor: config.redesRankingsText,
         subTextColor: config.redesColorTextoSecundario,
         darkMode,
       });
@@ -829,10 +1040,10 @@ async function renderConsolidadoCanvas(
         title: 'DEPARTAMENTOS',
         rows: data.topDepartamentos,
         maxRows: 7,
-        accent: config.redesColorSecundario,
-        cardBg: config.redesColorTarjeta,
-        borderColor,
-        textColor: config.redesColorTexto,
+        barColor: config.redesRankingsBarColor,
+        cardBg: config.redesRankingsBg,
+        titleColor: config.redesRankingsTitleColor,
+        textColor: config.redesRankingsText,
         subTextColor: config.redesColorTextoSecundario,
         darkMode,
       });
@@ -845,10 +1056,10 @@ async function renderConsolidadoCanvas(
         title: 'SECCIONALES',
         rows: data.topSeccionales,
         maxRows: 14,
-        accent: config.redesColorPrimario,
-        cardBg: config.redesColorTarjeta,
-        borderColor,
-        textColor: config.redesColorTexto,
+        barColor: config.redesRankingsBarColor,
+        cardBg: config.redesRankingsBg,
+        titleColor: config.redesRankingsTitleColor,
+        textColor: config.redesRankingsText,
         subTextColor: config.redesColorTextoSecundario,
         darkMode,
       });
@@ -861,20 +1072,20 @@ async function renderConsolidadoCanvas(
         title: 'DEPARTAMENTOS',
         rows: data.topDepartamentos,
         maxRows: 14,
-        accent: config.redesColorSecundario,
-        cardBg: config.redesColorTarjeta,
-        borderColor,
-        textColor: config.redesColorTexto,
+        barColor: config.redesRankingsBarColor,
+        cardBg: config.redesRankingsBg,
+        titleColor: config.redesRankingsTitleColor,
+        textColor: config.redesRankingsText,
         subTextColor: config.redesColorTextoSecundario,
         darkMode,
       });
     }
 
-    // 2) COLUMNA CENTRAL: Bento Principal
+    // 2) COLUMNA CENTRAL: Bento Principal (espaciado calibrado sin choques)
     const halfCenterW = (centerColW - gap) / 2;
-    const row1H = config.redesMostrarFallecidos ? 242 : 274;
-    const row2H = config.redesMostrarFallecidos ? 176 : 210;
-    const row3H = config.redesMostrarFallecidos ? 156 : 186;
+    const row1H = config.redesMostrarFallecidos ? 256 : 286;
+    const row2H = config.redesMostrarFallecidos ? 170 : 204;
+    const row3H = config.redesMostrarFallecidos ? 152 : 184;
     const row4H = config.redesMostrarFallecidos ? bodyH - row1H - row2H - row3H - gap * 3 : 0;
 
     // Fila 1: Accidentes de Tránsito + Emergencias Médicas
@@ -886,10 +1097,11 @@ async function renderConsolidadoCanvas(
       title: 'Accidentes de Tránsito',
       total: data.transitoTotal,
       subs: data.transitoSubs,
-      accent: config.redesColorPrimario,
-      cardBg: config.redesColorTarjeta,
-      borderColor,
-      textColor: config.redesColorTexto,
+      cardBg: config.redesTransitoBg,
+      innerBg: config.redesTransitoInnerBg,
+      titleColor: config.redesTransitoTitleColor,
+      accent: config.redesTransitoAccent,
+      textColor: config.redesTransitoText,
       subTextColor: config.redesColorTextoSecundario,
       darkMode,
       subCols: 3,
@@ -903,62 +1115,85 @@ async function renderConsolidadoCanvas(
       title: 'Emergencias Médicas',
       total: data.medicasTotal,
       subs: data.medicasSubs,
-      accent: config.redesColorSecundario,
-      cardBg: config.redesColorTarjeta,
-      borderColor,
-      textColor: config.redesColorTexto,
+      cardBg: config.redesMedicasBg,
+      innerBg: config.redesMedicasInnerBg,
+      titleColor: config.redesMedicasTitleColor,
+      accent: config.redesMedicasAccent,
+      textColor: config.redesMedicasText,
       subTextColor: config.redesColorTextoSecundario,
       darkMode,
       subCols: 2,
     });
 
-    // Fila 2: Rescates (horizontal panorámico con total + 5 sub-tiles)
+    // Fila 2: Rescates (panorámico)
     const row2Y = bodyY + row1H + gap;
-    drawCard(ctx, centerColX, row2Y, centerColW, row2H, 24, config.redesColorTarjeta, borderColor, darkMode);
+    const resCardDark = isDarkHex(config.redesRescatesBg);
+    const resInnerDark = isDarkHex(config.redesRescatesInnerBg);
+    drawCard(
+      ctx,
+      centerColX,
+      row2Y,
+      centerColW,
+      row2H,
+      24,
+      config.redesRescatesBg,
+      getCardBorder(config.redesRescatesBg, darkMode),
+      darkMode
+    );
     ctx.save();
-    const resLeftW = 210;
-    roundedRectPath(ctx, centerColX + 20, row2Y + 16, 42, 5, 3);
-    ctx.fillStyle = config.redesColorPrimario;
+    const resLeftW = 208;
+    roundedRectPath(ctx, centerColX + 20, row2Y + 15, 42, 4.5, 2.5);
+    ctx.fillStyle = config.redesRescatesAccent;
     ctx.fill();
-    ctx.fillStyle = config.redesColorTextoSecundario;
-    ctx.font = `700 14px ${FONT_STACK}`;
+
+    ctx.fillStyle = config.redesRescatesTitleColor;
+    ctx.font = `700 13.5px ${FONT_STACK}`;
     ctx.textAlign = 'left';
-    ctx.fillText('RESCATES', centerColX + 20, row2Y + 44);
-    ctx.fillStyle = config.redesColorPrimario;
-    ctx.font = `800 54px ${FONT_STACK}`;
-    ctx.fillText(fmtInt(data.rescatesTotal), centerColX + 20, row2Y + 106);
-    ctx.fillStyle = config.redesColorTextoSecundario;
-    ctx.font = `600 11.5px ${FONT_STACK}`;
-    ctx.fillText('Operaciones técnicas', centerColX + 20, row2Y + row2H - 22);
+    ctx.fillText('RESCATES', centerColX + 20, row2Y + 41);
+
+    ctx.fillStyle = config.redesRescatesAccent;
+    if (showSubRescates) {
+      ctx.font = `800 50px ${FONT_STACK}`;
+      ctx.fillText(fmtInt(data.rescatesTotal), centerColX + 20, row2Y + 101);
+      ctx.fillStyle = resCardDark ? 'rgba(241,245,249,0.78)' : config.redesColorTextoSecundario;
+      ctx.font = `600 11.5px ${FONT_STACK}`;
+      ctx.fillText('Operaciones técnicas', centerColX + 20, row2Y + row2H - 20);
+    } else {
+      ctx.font = `800 56px ${FONT_STACK}`;
+      ctx.fillText(fmtInt(data.rescatesTotal), centerColX + 20, row2Y + Math.round(row2H * 0.72));
+    }
 
     const resGridX = centerColX + resLeftW;
     const resGridW = centerColW - resLeftW - 20;
     const resGap = 10;
     const resTileW = (resGridW - resGap * (data.rescatesSubs.length - 1)) / data.rescatesSubs.length;
-    const resTileH = row2H - 36;
+    const resTileH = row2H - 34;
+    const resInnerBorder = resInnerDark
+      ? 'rgba(255,255,255,0.14)'
+      : hexToRgba(config.redesRescatesAccent, 0.2);
 
     data.rescatesSubs.forEach((s, i) => {
       const rx = resGridX + i * (resTileW + resGap);
-      const ry = row2Y + 18;
+      const ry = row2Y + 17;
       roundedRectPath(ctx, rx, ry, resTileW, resTileH, 16);
-      ctx.fillStyle = hexToRgba(config.redesColorPrimario, darkMode ? 0.14 : 0.08);
+      ctx.fillStyle = config.redesRescatesInnerBg;
       ctx.fill();
-      ctx.strokeStyle = hexToRgba(config.redesColorPrimario, darkMode ? 0.25 : 0.15);
+      ctx.strokeStyle = resInnerBorder;
       ctx.lineWidth = 1;
       ctx.stroke();
 
       ctx.textAlign = 'center';
-      ctx.fillStyle = config.redesColorTextoSecundario;
-      ctx.font = `700 12px ${FONT_STACK}`;
-      ctx.fillText(truncateText(ctx, s.label.toUpperCase(), resTileW - 14), rx + resTileW / 2, ry + 42);
+      ctx.fillStyle = resInnerDark ? config.redesRescatesTitleColor : config.redesColorTextoSecundario;
+      ctx.font = `700 11.5px ${FONT_STACK}`;
+      ctx.fillText(truncateText(ctx, s.label.toUpperCase(), resTileW - 14), rx + resTileW / 2, ry + 36);
 
-      ctx.fillStyle = config.redesColorTexto;
-      ctx.font = `800 38px ${FONT_STACK}`;
-      ctx.fillText(fmtInt(s.count), rx + resTileW / 2, ry + resTileH - 34);
+      ctx.fillStyle = config.redesRescatesText;
+      ctx.font = `800 36px ${FONT_STACK}`;
+      ctx.fillText(fmtInt(s.count), rx + resTileW / 2, ry + resTileH - 28);
     });
     ctx.restore();
 
-    // Fila 3: 5 Micro-tarjetas Operativas (Ginecoobstétrico, Servicio Social/Amb, Incendios, Monitoreo, Falsa Alarma)
+    // Fila 3: 5 Micro-tarjetas Operativas con colores individuales
     const row3Y = row2Y + row2H + gap;
     const microGap = 12;
     const microW = (centerColW - microGap * 4) / 5;
@@ -967,36 +1202,46 @@ async function renderConsolidadoCanvas(
         title: 'Ginecoobstétrico',
         value: data.ginecoobstetrico,
         caption: 'Atención materna',
-        accent: config.redesColorSecundario,
-        tinted: false,
+        cardBg: config.redesGinecoBg,
+        titleColor: config.redesGinecoTitleColor,
+        accent: config.redesGinecoAccent,
+        textColor: config.redesGinecoText,
       },
       {
         title: 'Serv. Social / Amb.',
         value: data.servicioSocialYAmbulancia,
         caption: `Amb ${fmtInt(data.ambulanciasCount)} · Soc ${fmtInt(data.servicioSocialCount)}`,
-        accent: config.redesColorPrimario,
-        tinted: false,
+        cardBg: config.redesServicioBg,
+        titleColor: config.redesServicioTitleColor,
+        accent: config.redesServicioAccent,
+        textColor: config.redesServicioText,
       },
       {
         title: 'Incendios',
         value: data.incendiosTotal,
         caption: `Est ${data.incendiosSubs[0].count} · For ${data.incendiosSubs[1].count} · Veh ${data.incendiosSubs[2].count}`,
-        accent: config.redesColorAcentoHero,
-        tinted: false,
+        cardBg: config.redesIncendiosBg,
+        titleColor: config.redesIncendiosTitleColor,
+        accent: config.redesIncendiosAccent,
+        textColor: config.redesIncendiosText,
       },
       {
         title: 'Monitoreo / Riesgos',
         value: data.monitoreoYRiesgos,
         caption: 'Lluvias, árboles, evac.',
-        accent: config.redesColorPrimario,
-        tinted: false,
+        cardBg: config.redesMonitoreoBg,
+        titleColor: config.redesMonitoreoTitleColor,
+        accent: config.redesMonitoreoAccent,
+        textColor: config.redesMonitoreoText,
       },
       {
         title: 'Falsa Alarma',
         value: data.falsaAlarma,
         caption: 'Llamadas sin incidente',
-        accent: config.redesColorAlerta,
-        tinted: true,
+        cardBg: config.redesFalsaBg,
+        titleColor: config.redesFalsaTitleColor,
+        accent: config.redesFalsaAccent,
+        textColor: config.redesFalsaText,
       },
     ];
 
@@ -1009,17 +1254,17 @@ async function renderConsolidadoCanvas(
         title: m.title,
         value: m.value,
         caption: m.caption,
+        showCaption: showSubMicro,
+        cardBg: m.cardBg,
+        titleColor: m.titleColor,
         accent: m.accent,
-        cardBg: config.redesColorTarjeta,
-        borderColor,
-        textColor: config.redesColorTexto,
+        textColor: m.textColor,
         subTextColor: config.redesColorTextoSecundario,
         darkMode,
-        tinted: m.tinted,
       });
     });
 
-    // Fila 4: Barra Oscura FALLECIDOS TOTAL
+    // Fila 4: Barra FALLECIDOS TOTAL con sub-cuadros internos
     if (config.redesMostrarFallecidos && row4H > 90) {
       const row4Y = row3Y + row3H + gap;
       drawFallecidosBar(ctx, {
@@ -1030,12 +1275,16 @@ async function renderConsolidadoCanvas(
         total: data.fallecidosTotal,
         subs: data.fallecidosSubs,
         bgColor: config.redesColorFallecidosBg,
-        accentHero: config.redesColorAcentoHero,
+        innerBg: config.redesFallecidosInnerBg,
+        titleColor: config.redesFallecidosTitleColor,
+        accentColor: config.redesFallecidosAccent,
+        textColor: config.redesFallecidosText,
+        showSubtext: showSubFallecidos,
         darkMode,
       });
     }
 
-    // 3) COLUMNA DERECHA: Top Equipos / Ambulancias + Top Tipos de Emergencia
+    // 3) COLUMNA DERECHA: Top Equipos / Ambulancias + Top Tipos
     if (config.redesMostrarEquipos && config.redesMostrarTipos) {
       const halfRightH = (bodyH - gap) / 2;
       drawRankingCard(ctx, {
@@ -1046,10 +1295,10 @@ async function renderConsolidadoCanvas(
         title: 'EQUIPOS / AMBULANCIAS',
         rows: data.topEquipos,
         maxRows: 10,
-        accent: config.redesColorPrimario,
-        cardBg: config.redesColorTarjeta,
-        borderColor,
-        textColor: config.redesColorTexto,
+        barColor: config.redesRankingsBarColor,
+        cardBg: config.redesRankingsBg,
+        titleColor: config.redesRankingsTitleColor,
+        textColor: config.redesRankingsText,
         subTextColor: config.redesColorTextoSecundario,
         darkMode,
       });
@@ -1061,10 +1310,10 @@ async function renderConsolidadoCanvas(
         title: 'TIPOS DE EMERGENCIA (TOP)',
         rows: data.topTipos,
         maxRows: 10,
-        accent: config.redesColorSecundario,
-        cardBg: config.redesColorTarjeta,
-        borderColor,
-        textColor: config.redesColorTexto,
+        barColor: config.redesRankingsBarColor,
+        cardBg: config.redesRankingsBg,
+        titleColor: config.redesRankingsTitleColor,
+        textColor: config.redesRankingsText,
         subTextColor: config.redesColorTextoSecundario,
         darkMode,
       });
@@ -1077,10 +1326,10 @@ async function renderConsolidadoCanvas(
         title: 'EQUIPOS / AMBULANCIAS',
         rows: data.topEquipos,
         maxRows: 15,
-        accent: config.redesColorPrimario,
-        cardBg: config.redesColorTarjeta,
-        borderColor,
-        textColor: config.redesColorTexto,
+        barColor: config.redesRankingsBarColor,
+        cardBg: config.redesRankingsBg,
+        titleColor: config.redesRankingsTitleColor,
+        textColor: config.redesRankingsText,
         subTextColor: config.redesColorTextoSecundario,
         darkMode,
       });
@@ -1093,93 +1342,106 @@ async function renderConsolidadoCanvas(
         title: 'TIPOS DE EMERGENCIA (TOP)',
         rows: data.topTipos,
         maxRows: 15,
-        accent: config.redesColorSecundario,
-        cardBg: config.redesColorTarjeta,
-        borderColor,
-        textColor: config.redesColorTexto,
+        barColor: config.redesRankingsBarColor,
+        cardBg: config.redesRankingsBg,
+        titleColor: config.redesRankingsTitleColor,
+        textColor: config.redesRankingsText,
         subTextColor: config.redesColorTextoSecundario,
         darkMode,
       });
     }
 
-    // --- PIE INSTITUCIONAL (y=956, h=104) ---
-    const footY = 956;
-    const footH = 104;
-    drawCard(ctx, pad, footY, W - pad * 2, footH, 22, config.redesColorTarjeta, borderColor, darkMode);
+    // --- PIE INSTITUCIONAL (y=954, h=106) ---
+    const footY = 954;
+    const footH = 106;
+    drawCard(
+      ctx,
+      pad,
+      footY,
+      W - pad * 2,
+      footH,
+      22,
+      config.redesFooterBg,
+      getCardBorder(config.redesFooterBg, darkMode),
+      darkMode
+    );
 
-    // Izquierda: Línea de Emergencias + Web + Fuente
     ctx.save();
+    // Izquierda: Teléfono + Web + Fuente
     ctx.textAlign = 'left';
     ctx.fillStyle = config.redesColorPrimario;
     ctx.font = `800 12px ${FONT_STACK}`;
     ctx.fillText('EMERGENCIAS 24/7', pad + 24, footY + 28);
 
     const phoneText = config.redesTelefonoEmergencia || '2284-5792';
-    roundedRectPath(ctx, pad + 24, footY + 35, 198, 40, 12);
-    ctx.fillStyle = config.redesColorAcentoHero;
+    roundedRectPath(ctx, pad + 24, footY + 36, 198, 42, 12);
+    ctx.fillStyle = config.redesFooterPhoneBg;
     ctx.fill();
-    ctx.fillStyle = '#FFFFFF';
+    ctx.fillStyle = config.redesFooterPhoneText;
     ctx.font = `800 24px ${FONT_STACK}`;
     ctx.textAlign = 'center';
-    ctx.fillText(phoneText, pad + 24 + 99, footY + 63);
+    ctx.fillText(phoneText, pad + 24 + 99, footY + 65);
 
     ctx.textAlign = 'left';
-    ctx.fillStyle = config.redesColorTexto;
+    ctx.fillStyle = footerTextColor;
     ctx.font = `700 13px ${FONT_STACK}`;
-    ctx.fillText(config.redesSitioWeb || 'www.cruzverdesv.org', pad + 236, footY + 53);
-    ctx.fillStyle = config.redesColorTextoSecundario;
+    ctx.fillText(truncateText(ctx, config.redesSitioWeb || 'www.cruzverdesv.org', 216), pad + 236, footY + 54);
+    ctx.fillStyle = footerSubColor;
     ctx.font = `500 11.5px ${FONT_STACK}`;
-    ctx.fillText(config.redesFuente || 'Fuente: Cruz Verde Salvadoreña', pad + 236, footY + 72);
+    ctx.fillText(truncateText(ctx, config.redesFuente || 'Fuente: Cruz Verde Salvadoreña', 216), pad + 236, footY + 74);
 
-    // Centro: Nota oficial de período (con fechas y horas exactas)
-    const noteBoxX = pad + 470;
-    const noteBoxW = W - pad * 2 - 470 - 440;
-    roundedRectPath(ctx, noteBoxX, footY + 18, noteBoxW, footH - 36, 16);
-    ctx.fillStyle = hexToRgba(config.redesColorPrimario, darkMode ? 0.14 : 0.06);
+    // Centro: Nota oficial de período (soporta 1 o 2 líneas limpias sin apretar)
+    const noteBoxX = pad + 468;
+    const noteBoxW = W - pad * 2 - 468 - 442;
+    const noteSurfaceDark = isDarkHex(config.redesFooterNoteBg);
+    roundedRectPath(ctx, noteBoxX, footY + 14, noteBoxW, footH - 28, 16);
+    ctx.fillStyle = config.redesFooterNoteBg;
     ctx.fill();
 
     ctx.textAlign = 'center';
-    ctx.fillStyle = config.redesColorTexto;
-    ctx.font = `700 13.5px ${FONT_STACK}`;
-    ctx.fillText(
-      truncateText(ctx, `NOTA: ${periodNote}`, noteBoxW - 36),
-      noteBoxX + noteBoxW / 2,
-      footY + 47
-    );
-    ctx.fillStyle = config.redesColorTextoSecundario;
-    ctx.font = `600 12px ${FONT_STACK}`;
-    const subNote = data.dateRange.hourFilterNote
-      ? `${data.dateRange.hourFilterNote}  ·  ${updatedText}`
-      : updatedText;
-    ctx.fillText(truncateText(ctx, subNote, noteBoxW - 36), noteBoxX + noteBoxW / 2, footY + 70);
+    ctx.fillStyle = noteSurfaceDark ? '#F8FAFC' : config.redesColorTexto;
+    ctx.font = `700 13px ${FONT_STACK}`;
+    const noteLines = wrapTextLines(ctx, `NOTA: ${periodNote}`, noteBoxW - 36, 2);
+    if (noteLines.length === 1) {
+      ctx.fillText(noteLines[0], noteBoxX + noteBoxW / 2, footY + 46);
+      ctx.fillStyle = noteSurfaceDark ? 'rgba(203,213,225,0.85)' : config.redesColorTextoSecundario;
+      ctx.font = `600 11.5px ${FONT_STACK}`;
+      const subNote = data.dateRange.hourFilterNote
+        ? `${data.dateRange.hourFilterNote}  ·  ${updatedText}`
+        : updatedText;
+      ctx.fillText(truncateText(ctx, subNote, noteBoxW - 36), noteBoxX + noteBoxW / 2, footY + 70);
+    } else {
+      ctx.fillText(noteLines[0], noteBoxX + noteBoxW / 2, footY + 37);
+      ctx.fillText(noteLines[1], noteBoxX + noteBoxW / 2, footY + 56);
+      ctx.fillStyle = noteSurfaceDark ? 'rgba(203,213,225,0.85)' : config.redesColorTextoSecundario;
+      ctx.font = `600 11px ${FONT_STACK}`;
+      const subNote = data.dateRange.hourFilterNote
+        ? `${data.dateRange.hourFilterNote}  ·  ${updatedText}`
+        : updatedText;
+      ctx.fillText(truncateText(ctx, subNote, noteBoxW - 36), noteBoxX + noteBoxW / 2, footY + 78);
+    }
 
-    // Derecha: Redes Sociales
-    const socX = W - pad - 410;
+    // Derecha: Redes Sociales con logos subibles o badges
+    const socX = W - pad - 414;
     ctx.textAlign = 'left';
     ctx.fillStyle = config.redesColorPrimario;
-    ctx.font = `800 12px ${FONT_STACK}`;
-    ctx.fillText('SÍGUENOS EN REDES OFICIALES', socX, footY + 28);
-
-    const socials = [
-      { tag: 'X', val: config.redesTwitter },
-      { tag: 'FB', val: config.redesFacebook },
-      { tag: 'IG', val: config.redesInstagram },
-    ].filter((s) => s.val.trim());
+    ctx.font = `800 11.5px ${FONT_STACK}`;
+    ctx.fillText('SÍGUENOS EN REDES OFICIALES', socX, footY + 25);
 
     socials.forEach((s, idx) => {
-      const sy = footY + 46 + idx * 20;
-      roundedRectPath(ctx, socX, sy - 12, 26, 16, 5);
-      ctx.fillStyle = hexToRgba(config.redesColorPrimario, darkMode ? 0.25 : 0.14);
-      ctx.fill();
-      ctx.fillStyle = config.redesColorPrimario;
-      ctx.font = `800 9.5px ${FONT_STACK}`;
-      ctx.textAlign = 'center';
-      ctx.fillText(s.tag, socX + 13, sy - 1);
-
-      ctx.textAlign = 'left';
-      ctx.fillStyle = config.redesColorTexto;
-      ctx.font = `600 12.5px ${FONT_STACK}`;
-      ctx.fillText(truncateText(ctx, s.val, 350), socX + 34, sy);
+      const sy = footY + 47 + idx * 23;
+      drawSocialRow(ctx, {
+        x: socX,
+        y: sy,
+        tag: s.tag,
+        label: s.val,
+        img: s.img,
+        maxTextW: 356,
+        accentColor: config.redesColorPrimario,
+        textColor: footerTextColor,
+        surfaceDark: footerSurfaceDark,
+        fontSize: 12.5,
+      });
     });
     ctx.restore();
   } else {
@@ -1190,10 +1452,10 @@ async function renderConsolidadoCanvas(
     const gap = 16;
     const cw = W - pad * 2; // 1024px
 
-    // --- HEADER (y=24, h=158) ---
-    const headY = 24;
-    const headH = 158;
-    const logoSize = 114;
+    // --- HEADER (y=20, h=162) ---
+    const headY = 20;
+    const headH = 162;
+    const logoSize = 110;
     const logoY = headY + 14;
 
     if (config.mostrarLogoIzquierdo) {
@@ -1212,7 +1474,8 @@ async function renderConsolidadoCanvas(
       );
     }
 
-    const centerTextW = cw - (config.mostrarLogoIzquierdo ? logoSize + 24 : 0) - (hasRight ? logoSize + 24 : 0);
+    const centerTextW =
+      cw - (config.mostrarLogoIzquierdo ? logoSize + 24 : 0) - (hasRight ? logoSize + 24 : 0);
     const centerTextX =
       config.mostrarLogoIzquierdo && hasRight
         ? W / 2
@@ -1230,13 +1493,13 @@ async function renderConsolidadoCanvas(
       headY + 34
     );
 
-    ctx.fillStyle = config.redesColorTexto;
-    ctx.font = `800 31px ${FONT_STACK}`;
-    ctx.fillText(truncateText(ctx, title || config.redesTitulo, centerTextW), centerTextX, headY + 76);
+    ctx.fillStyle = config.redesColorTitulos || config.redesColorTexto;
+    ctx.font = `800 30px ${FONT_STACK}`;
+    ctx.fillText(truncateText(ctx, title || config.redesTitulo, centerTextW), centerTextX, headY + 75);
 
     const subStr = subtitle.trim() || config.redesSubtitulo;
     if (subStr) {
-      ctx.font = `700 13px ${FONT_STACK}`;
+      ctx.font = `700 12.5px ${FONT_STACK}`;
       const chipText = truncateText(ctx, subStr.toUpperCase(), centerTextW - 30);
       const chipW = ctx.measureText(chipText).width + 28;
       roundedRectPath(ctx, centerTextX - chipW / 2, headY + 90, chipW, 28, 14);
@@ -1247,17 +1510,17 @@ async function renderConsolidadoCanvas(
     }
 
     ctx.fillStyle = config.redesColorTextoSecundario;
-    ctx.font = `600 13px ${FONT_STACK}`;
+    ctx.font = `600 12.5px ${FONT_STACK}`;
     ctx.fillText(
       truncateText(ctx, `${data.dateRange.shortLabel}  ·  ${updatedText}`, cw),
       W / 2,
-      headY + 148
+      headY + 150
     );
     ctx.restore();
 
-    // --- FILA HERO: CASOS ATENDIDOS + CASOS POR GÉNERO (y=198, h=172) ---
+    // --- FILA HERO: CASOS ATENDIDOS + CASOS POR GÉNERO (h=178) ---
     let cy = headY + headH + gap;
-    const heroRowH = 172;
+    const heroRowH = 178;
     if (config.redesMostrarGenero) {
       const heroW = 420;
       const genW = cw - heroW - gap;
@@ -1269,18 +1532,30 @@ async function renderConsolidadoCanvas(
         heroRowH,
         data.totalCasos,
         data.efectividadPct,
-        config.redesColorAcentoHero,
+        config.redesHeroBg || config.redesColorAcentoHero,
+        config.redesHeroText || '#FFFFFF',
+        showSubHero,
         darkMode
       );
 
-      drawCard(ctx, pad + heroW + gap, cy, genW, heroRowH, 24, config.redesColorTarjeta, borderColor, darkMode);
+      drawCard(
+        ctx,
+        pad + heroW + gap,
+        cy,
+        genW,
+        heroRowH,
+        24,
+        config.redesGeneroBg,
+        getCardBorder(config.redesGeneroBg, darkMode),
+        darkMode
+      );
       ctx.save();
-      ctx.fillStyle = config.redesColorTexto;
-      ctx.font = `700 14px ${FONT_STACK}`;
+      ctx.fillStyle = genderSurfaceDark ? '#F8FAFC' : config.redesColorTitulos;
+      ctx.font = `700 13.5px ${FONT_STACK}`;
       ctx.textAlign = 'left';
       ctx.fillText('CASOS POR GÉNERO', pad + heroW + gap + 20, cy + 28);
       if (data.ndGenero > 0) {
-        ctx.fillStyle = config.redesColorTextoSecundario;
+        ctx.fillStyle = getMutedColorForSurface(config.redesGeneroBg, config.redesColorTextoSecundario);
         ctx.font = `600 11.5px ${FONT_STACK}`;
         ctx.textAlign = 'right';
         ctx.fillText(`ND: ${fmtInt(data.ndGenero)}`, pad + cw - 20, cy + 28);
@@ -1290,28 +1565,28 @@ async function renderConsolidadoCanvas(
       drawSemiGauge(
         ctx,
         pad + heroW + gap + genW * 0.27,
-        cy + 124,
-        62,
+        cy + 128,
+        60,
         data.mujeresPct,
-        config.redesColorSecundario,
-        trackColor,
+        config.redesMujeresAccent,
+        genderTrackColor,
         'MUJERES',
         data.mujeres,
-        config.redesColorTexto,
-        config.redesColorTextoSecundario
+        config.redesGeneroText,
+        getMutedColorForSurface(config.redesGeneroBg, config.redesColorTextoSecundario)
       );
       drawSemiGauge(
         ctx,
         pad + heroW + gap + genW * 0.73,
-        cy + 124,
-        62,
+        cy + 128,
+        60,
         data.hombresPct,
-        config.redesColorPrimario,
-        trackColor,
+        config.redesHombresAccent,
+        genderTrackColor,
         'HOMBRES',
         data.hombres,
-        config.redesColorTexto,
-        config.redesColorTextoSecundario
+        config.redesGeneroText,
+        getMutedColorForSurface(config.redesGeneroBg, config.redesColorTextoSecundario)
       );
     } else {
       drawCasosHeroPill(
@@ -1322,15 +1597,17 @@ async function renderConsolidadoCanvas(
         heroRowH,
         data.totalCasos,
         data.efectividadPct,
-        config.redesColorAcentoHero,
+        config.redesHeroBg || config.redesColorAcentoHero,
+        config.redesHeroText || '#FFFFFF',
+        showSubHero,
         darkMode
       );
     }
     cy += heroRowH + gap;
 
-    // --- FILA 2: Accidentes de Tránsito + Emergencias Médicas (h=242) ---
+    // --- FILA 2: Accidentes de Tránsito + Emergencias Médicas (h=256) ---
     const halfW = (cw - gap) / 2;
-    const mainRowH = 242;
+    const mainRowH = 256;
     drawHeroMetricCard(ctx, {
       x: pad,
       y: cy,
@@ -1339,10 +1616,11 @@ async function renderConsolidadoCanvas(
       title: 'Accidentes de Tránsito',
       total: data.transitoTotal,
       subs: data.transitoSubs,
-      accent: config.redesColorPrimario,
-      cardBg: config.redesColorTarjeta,
-      borderColor,
-      textColor: config.redesColorTexto,
+      cardBg: config.redesTransitoBg,
+      innerBg: config.redesTransitoInnerBg,
+      titleColor: config.redesTransitoTitleColor,
+      accent: config.redesTransitoAccent,
+      textColor: config.redesTransitoText,
       subTextColor: config.redesColorTextoSecundario,
       darkMode,
       subCols: 3,
@@ -1355,10 +1633,11 @@ async function renderConsolidadoCanvas(
       title: 'Emergencias Médicas',
       total: data.medicasTotal,
       subs: data.medicasSubs,
-      accent: config.redesColorSecundario,
-      cardBg: config.redesColorTarjeta,
-      borderColor,
-      textColor: config.redesColorTexto,
+      cardBg: config.redesMedicasBg,
+      innerBg: config.redesMedicasInnerBg,
+      titleColor: config.redesMedicasTitleColor,
+      accent: config.redesMedicasAccent,
+      textColor: config.redesMedicasText,
       subTextColor: config.redesColorTextoSecundario,
       darkMode,
       subCols: 2,
@@ -1367,53 +1646,74 @@ async function renderConsolidadoCanvas(
 
     // --- FILA 3: Rescates (h=168) ---
     const resH = 168;
-    drawCard(ctx, pad, cy, cw, resH, 24, config.redesColorTarjeta, borderColor, darkMode);
+    const resCardDark = isDarkHex(config.redesRescatesBg);
+    const resInnerDark = isDarkHex(config.redesRescatesInnerBg);
+    drawCard(
+      ctx,
+      pad,
+      cy,
+      cw,
+      resH,
+      24,
+      config.redesRescatesBg,
+      getCardBorder(config.redesRescatesBg, darkMode),
+      darkMode
+    );
     ctx.save();
     const resLeftW = 216;
-    roundedRectPath(ctx, pad + 20, cy + 16, 42, 5, 3);
-    ctx.fillStyle = config.redesColorPrimario;
+    roundedRectPath(ctx, pad + 20, cy + 16, 42, 4.5, 2.5);
+    ctx.fillStyle = config.redesRescatesAccent;
     ctx.fill();
-    ctx.fillStyle = config.redesColorTextoSecundario;
-    ctx.font = `700 14px ${FONT_STACK}`;
+    ctx.fillStyle = config.redesRescatesTitleColor;
+    ctx.font = `700 13.5px ${FONT_STACK}`;
     ctx.textAlign = 'left';
-    ctx.fillText('RESCATES', pad + 20, cy + 44);
-    ctx.fillStyle = config.redesColorPrimario;
-    ctx.font = `800 54px ${FONT_STACK}`;
-    ctx.fillText(fmtInt(data.rescatesTotal), pad + 20, cy + 104);
-    ctx.fillStyle = config.redesColorTextoSecundario;
-    ctx.font = `600 11.5px ${FONT_STACK}`;
-    ctx.fillText('Operaciones técnicas', pad + 20, cy + resH - 22);
+    ctx.fillText('RESCATES', pad + 20, cy + 42);
+
+    ctx.fillStyle = config.redesRescatesAccent;
+    if (showSubRescates) {
+      ctx.font = `800 50px ${FONT_STACK}`;
+      ctx.fillText(fmtInt(data.rescatesTotal), pad + 20, cy + 100);
+      ctx.fillStyle = resCardDark ? 'rgba(241,245,249,0.78)' : config.redesColorTextoSecundario;
+      ctx.font = `600 11.5px ${FONT_STACK}`;
+      ctx.fillText('Operaciones técnicas', pad + 20, cy + resH - 20);
+    } else {
+      ctx.font = `800 56px ${FONT_STACK}`;
+      ctx.fillText(fmtInt(data.rescatesTotal), pad + 20, cy + Math.round(resH * 0.72));
+    }
 
     const resGridX = pad + resLeftW;
     const resGridW = cw - resLeftW - 20;
     const resGap = 10;
     const resTileW = (resGridW - resGap * (data.rescatesSubs.length - 1)) / data.rescatesSubs.length;
-    const resTileH = resH - 36;
+    const resTileH = resH - 34;
+    const resInnerBorder = resInnerDark
+      ? 'rgba(255,255,255,0.14)'
+      : hexToRgba(config.redesRescatesAccent, 0.2);
 
     data.rescatesSubs.forEach((s, i) => {
       const rx = resGridX + i * (resTileW + resGap);
-      const ry = cy + 18;
+      const ry = cy + 17;
       roundedRectPath(ctx, rx, ry, resTileW, resTileH, 16);
-      ctx.fillStyle = hexToRgba(config.redesColorPrimario, darkMode ? 0.14 : 0.08);
+      ctx.fillStyle = config.redesRescatesInnerBg;
       ctx.fill();
-      ctx.strokeStyle = hexToRgba(config.redesColorPrimario, darkMode ? 0.25 : 0.15);
+      ctx.strokeStyle = resInnerBorder;
       ctx.lineWidth = 1;
       ctx.stroke();
 
       ctx.textAlign = 'center';
-      ctx.fillStyle = config.redesColorTextoSecundario;
-      ctx.font = `700 12px ${FONT_STACK}`;
-      ctx.fillText(truncateText(ctx, s.label.toUpperCase(), resTileW - 12), rx + resTileW / 2, ry + 40);
+      ctx.fillStyle = resInnerDark ? config.redesRescatesTitleColor : config.redesColorTextoSecundario;
+      ctx.font = `700 11.5px ${FONT_STACK}`;
+      ctx.fillText(truncateText(ctx, s.label.toUpperCase(), resTileW - 12), rx + resTileW / 2, ry + 36);
 
-      ctx.fillStyle = config.redesColorTexto;
-      ctx.font = `800 36px ${FONT_STACK}`;
-      ctx.fillText(fmtInt(s.count), rx + resTileW / 2, ry + resTileH - 32);
+      ctx.fillStyle = config.redesRescatesText;
+      ctx.font = `800 35px ${FONT_STACK}`;
+      ctx.fillText(fmtInt(s.count), rx + resTileW / 2, ry + resTileH - 28);
     });
     ctx.restore();
     cy += resH + gap;
 
-    // --- FILA 4: 5 Micro-tarjetas Operativas (h=158) ---
-    const microH = 158;
+    // --- FILA 4: 5 Micro-tarjetas Operativas (h=152) ---
+    const microH = 152;
     const microGap = 12;
     const microW = (cw - microGap * 4) / 5;
     const microItems = [
@@ -1421,36 +1721,46 @@ async function renderConsolidadoCanvas(
         title: 'Ginecoobst.',
         value: data.ginecoobstetrico,
         caption: 'Atención materna',
-        accent: config.redesColorSecundario,
-        tinted: false,
+        cardBg: config.redesGinecoBg,
+        titleColor: config.redesGinecoTitleColor,
+        accent: config.redesGinecoAccent,
+        textColor: config.redesGinecoText,
       },
       {
         title: 'Serv. Social',
         value: data.servicioSocialYAmbulancia,
         caption: `Amb ${fmtInt(data.ambulanciasCount)} · Soc ${fmtInt(data.servicioSocialCount)}`,
-        accent: config.redesColorPrimario,
-        tinted: false,
+        cardBg: config.redesServicioBg,
+        titleColor: config.redesServicioTitleColor,
+        accent: config.redesServicioAccent,
+        textColor: config.redesServicioText,
       },
       {
         title: 'Incendios',
         value: data.incendiosTotal,
         caption: `E ${data.incendiosSubs[0].count} · F ${data.incendiosSubs[1].count} · V ${data.incendiosSubs[2].count}`,
-        accent: config.redesColorAcentoHero,
-        tinted: false,
+        cardBg: config.redesIncendiosBg,
+        titleColor: config.redesIncendiosTitleColor,
+        accent: config.redesIncendiosAccent,
+        textColor: config.redesIncendiosText,
       },
       {
         title: 'Monitoreo',
         value: data.monitoreoYRiesgos,
         caption: 'Riesgos y lluvias',
-        accent: config.redesColorPrimario,
-        tinted: false,
+        cardBg: config.redesMonitoreoBg,
+        titleColor: config.redesMonitoreoTitleColor,
+        accent: config.redesMonitoreoAccent,
+        textColor: config.redesMonitoreoText,
       },
       {
         title: 'Falsa Alarma',
         value: data.falsaAlarma,
         caption: 'Sin incidente',
-        accent: config.redesColorAlerta,
-        tinted: true,
+        cardBg: config.redesFalsaBg,
+        titleColor: config.redesFalsaTitleColor,
+        accent: config.redesFalsaAccent,
+        textColor: config.redesFalsaText,
       },
     ];
 
@@ -1463,20 +1773,20 @@ async function renderConsolidadoCanvas(
         title: m.title,
         value: m.value,
         caption: m.caption,
+        showCaption: showSubMicro,
+        cardBg: m.cardBg,
+        titleColor: m.titleColor,
         accent: m.accent,
-        cardBg: config.redesColorTarjeta,
-        borderColor,
-        textColor: config.redesColorTexto,
+        textColor: m.textColor,
         subTextColor: config.redesColorTextoSecundario,
         darkMode,
-        tinted: m.tinted,
       });
     });
     cy += microH + gap;
 
-    // --- FILA 5: FALLECIDOS TOTAL (h=144) ---
+    // --- FILA 5: FALLECIDOS TOTAL (h=148) ---
     if (config.redesMostrarFallecidos) {
-      const fallH = 144;
+      const fallH = 148;
       drawFallecidosBar(ctx, {
         x: pad,
         y: cy,
@@ -1485,29 +1795,33 @@ async function renderConsolidadoCanvas(
         total: data.fallecidosTotal,
         subs: data.fallecidosSubs,
         bgColor: config.redesColorFallecidosBg,
-        accentHero: config.redesColorAcentoHero,
+        innerBg: config.redesFallecidosInnerBg,
+        titleColor: config.redesFallecidosTitleColor,
+        accentColor: config.redesFallecidosAccent,
+        textColor: config.redesFallecidosText,
+        showSubtext: showSubFallecidos,
         darkMode,
       });
       cy += fallH + gap;
     }
 
-    // --- FILA 6: RANKINGS BENTO GRID (hasta el pie) ---
-    const footH = 176;
+    // --- FILA 6: RANKINGS BENTO GRID ---
+    const footH = 190;
     const footY = H - pad - footH;
     const rankingsAvailH = footY - cy - gap;
 
-    const visibleRankings: Array<{ title: string; rows: Array<{ label: string; count: number }>; accent: string }> = [];
+    const visibleRankings: Array<{ title: string; rows: Array<{ label: string; count: number }> }> = [];
     if (config.redesMostrarSeccionales) {
-      visibleRankings.push({ title: 'SECCIONALES', rows: data.topSeccionales, accent: config.redesColorPrimario });
+      visibleRankings.push({ title: 'SECCIONALES', rows: data.topSeccionales });
     }
     if (config.redesMostrarDepartamentos) {
-      visibleRankings.push({ title: 'DEPARTAMENTOS', rows: data.topDepartamentos, accent: config.redesColorSecundario });
+      visibleRankings.push({ title: 'DEPARTAMENTOS', rows: data.topDepartamentos });
     }
     if (config.redesMostrarEquipos) {
-      visibleRankings.push({ title: 'EQUIPOS / AMBULANCIAS', rows: data.topEquipos, accent: config.redesColorPrimario });
+      visibleRankings.push({ title: 'EQUIPOS / AMBULANCIAS', rows: data.topEquipos });
     }
     if (config.redesMostrarTipos) {
-      visibleRankings.push({ title: 'TIPOS DE EMERGENCIA (TOP)', rows: data.topTipos, accent: config.redesColorSecundario });
+      visibleRankings.push({ title: 'TIPOS DE EMERGENCIA (TOP)', rows: data.topTipos });
     }
 
     if (visibleRankings.length > 0 && rankingsAvailH > 140) {
@@ -1515,7 +1829,7 @@ async function renderConsolidadoCanvas(
       const rowsCnt = Math.ceil(visibleRankings.length / cols);
       const cellW = (cw - gap * (cols - 1)) / cols;
       const cellH = (rankingsAvailH - gap * (rowsCnt - 1)) / rowsCnt;
-      const maxListRows = Math.max(5, Math.min(12, Math.floor((cellH - 54) / 31)));
+      const maxListRows = Math.max(4, Math.min(12, Math.floor((cellH - 58) / 29)));
 
       visibleRankings.forEach((rk, i) => {
         const col = i % cols;
@@ -1528,10 +1842,10 @@ async function renderConsolidadoCanvas(
           title: rk.title,
           rows: rk.rows,
           maxRows: maxListRows,
-          accent: rk.accent,
-          cardBg: config.redesColorTarjeta,
-          borderColor,
-          textColor: config.redesColorTexto,
+          barColor: config.redesRankingsBarColor,
+          cardBg: config.redesRankingsBg,
+          titleColor: config.redesRankingsTitleColor,
+          textColor: config.redesRankingsText,
           subTextColor: config.redesColorTextoSecundario,
           darkMode,
           compact: true,
@@ -1539,69 +1853,88 @@ async function renderConsolidadoCanvas(
       });
     }
 
-    // --- PIE INSTITUCIONAL VERTICAL (h=176) ---
-    drawCard(ctx, pad, footY, cw, footH, 24, config.redesColorTarjeta, borderColor, darkMode);
+    // --- PIE INSTITUCIONAL VERTICAL (h=190) ---
+    drawCard(
+      ctx,
+      pad,
+      footY,
+      cw,
+      footH,
+      24,
+      config.redesFooterBg,
+      getCardBorder(config.redesFooterBg, darkMode),
+      darkMode
+    );
 
     ctx.save();
     // Banda superior de nota con fecha y horas exactas
-    roundedRectPath(ctx, pad + 20, footY + 16, cw - 40, 56, 14);
-    ctx.fillStyle = hexToRgba(config.redesColorPrimario, darkMode ? 0.16 : 0.07);
+    const noteSurfaceDark = isDarkHex(config.redesFooterNoteBg);
+    roundedRectPath(ctx, pad + 20, footY + 15, cw - 40, 68, 14);
+    ctx.fillStyle = config.redesFooterNoteBg;
     ctx.fill();
 
     ctx.textAlign = 'center';
-    ctx.fillStyle = config.redesColorTexto;
-    ctx.font = `700 13.5px ${FONT_STACK}`;
-    ctx.fillText(truncateText(ctx, `NOTA: ${periodNote}`, cw - 72), W / 2, footY + 41);
-
-    ctx.fillStyle = config.redesColorTextoSecundario;
-    ctx.font = `600 12px ${FONT_STACK}`;
-    const subNote = data.dateRange.hourFilterNote
-      ? `${data.dateRange.hourFilterNote}  ·  ${config.redesFuente}`
-      : `${config.redesFuente}  ·  ${updatedText}`;
-    ctx.fillText(truncateText(ctx, subNote, cw - 72), W / 2, footY + 61);
+    ctx.fillStyle = noteSurfaceDark ? '#F8FAFC' : config.redesColorTexto;
+    ctx.font = `700 13px ${FONT_STACK}`;
+    const vNoteLines = wrapTextLines(ctx, `NOTA: ${periodNote}`, cw - 76, 2);
+    if (vNoteLines.length === 1) {
+      ctx.fillText(vNoteLines[0], W / 2, footY + 42);
+      ctx.fillStyle = noteSurfaceDark ? 'rgba(203,213,225,0.85)' : config.redesColorTextoSecundario;
+      ctx.font = `600 11.5px ${FONT_STACK}`;
+      const subNote = data.dateRange.hourFilterNote
+        ? `${data.dateRange.hourFilterNote}  ·  ${config.redesFuente}`
+        : `${config.redesFuente}  ·  ${updatedText}`;
+      ctx.fillText(truncateText(ctx, subNote, cw - 76), W / 2, footY + 66);
+    } else {
+      ctx.fillText(vNoteLines[0], W / 2, footY + 35);
+      ctx.fillText(vNoteLines[1], W / 2, footY + 53);
+      ctx.fillStyle = noteSurfaceDark ? 'rgba(203,213,225,0.85)' : config.redesColorTextoSecundario;
+      ctx.font = `600 11px ${FONT_STACK}`;
+      const subNote = data.dateRange.hourFilterNote
+        ? `${data.dateRange.hourFilterNote}  ·  ${config.redesFuente}`
+        : `${config.redesFuente}  ·  ${updatedText}`;
+      ctx.fillText(truncateText(ctx, subNote, cw - 76), W / 2, footY + 73);
+    }
 
     // Banda inferior: Teléfono + Web (izq) y Redes Sociales (der)
-    const botY = footY + 90;
+    const botY = footY + 100;
     ctx.textAlign = 'left';
     ctx.fillStyle = config.redesColorPrimario;
     ctx.font = `800 12px ${FONT_STACK}`;
     ctx.fillText('EMERGENCIAS 24/7', pad + 24, botY + 12);
 
-    roundedRectPath(ctx, pad + 24, botY + 20, 210, 44, 13);
-    ctx.fillStyle = config.redesColorAcentoHero;
+    roundedRectPath(ctx, pad + 24, botY + 21, 212, 46, 13);
+    ctx.fillStyle = config.redesFooterPhoneBg;
     ctx.fill();
-    ctx.fillStyle = '#FFFFFF';
+    ctx.fillStyle = config.redesFooterPhoneText;
     ctx.font = `800 26px ${FONT_STACK}`;
     ctx.textAlign = 'center';
-    ctx.fillText(config.redesTelefonoEmergencia || '2284-5792', pad + 24 + 105, botY + 51);
+    ctx.fillText(config.redesTelefonoEmergencia || '2284-5792', pad + 24 + 106, botY + 53);
 
     ctx.textAlign = 'left';
-    ctx.fillStyle = config.redesColorTexto;
+    ctx.fillStyle = footerTextColor;
     ctx.font = `700 14px ${FONT_STACK}`;
-    ctx.fillText(config.redesSitioWeb || 'www.cruzverdesv.org', pad + 250, botY + 46);
+    ctx.fillText(truncateText(ctx, config.redesSitioWeb || 'www.cruzverdesv.org', 360), pad + 252, botY + 43);
+    ctx.fillStyle = footerSubColor;
+    ctx.font = `500 12px ${FONT_STACK}`;
+    ctx.fillText(truncateText(ctx, config.redesFuente || 'Fuente: Cruz Verde Salvadoreña', 360), pad + 252, botY + 63);
 
-    // Redes a la derecha
-    const socX = pad + cw - 340;
-    const socials = [
-      { tag: 'X', val: config.redesTwitter },
-      { tag: 'FB', val: config.redesFacebook },
-      { tag: 'IG', val: config.redesInstagram },
-    ].filter((s) => s.val.trim());
-
+    // Redes a la derecha con logos subidos o badges
+    const socX = pad + cw - 344;
     socials.forEach((s, idx) => {
-      const sy = botY + 16 + idx * 23;
-      roundedRectPath(ctx, socX, sy - 13, 28, 18, 5);
-      ctx.fillStyle = hexToRgba(config.redesColorPrimario, darkMode ? 0.25 : 0.14);
-      ctx.fill();
-      ctx.fillStyle = config.redesColorPrimario;
-      ctx.font = `800 10px ${FONT_STACK}`;
-      ctx.textAlign = 'center';
-      ctx.fillText(s.tag, socX + 14, sy - 1);
-
-      ctx.textAlign = 'left';
-      ctx.fillStyle = config.redesColorTexto;
-      ctx.font = `600 13.5px ${FONT_STACK}`;
-      ctx.fillText(truncateText(ctx, s.val, 290), socX + 36, sy);
+      const sy = botY + 17 + idx * 24;
+      drawSocialRow(ctx, {
+        x: socX,
+        y: sy,
+        tag: s.tag,
+        label: s.val,
+        img: s.img,
+        maxTextW: 292,
+        accentColor: config.redesColorPrimario,
+        textColor: footerTextColor,
+        surfaceDark: footerSurfaceDark,
+        fontSize: 13.5,
+      });
     });
     ctx.restore();
   }
@@ -1627,6 +1960,7 @@ export default function EmergenciasConsolidadoRedesModal({
   const [subtitle, setSubtitle] = useState(reportConfig.redesSubtitulo);
   const [customPeriodNote, setCustomPeriodNote] = useState('');
   const [activePresetId, setActivePresetId] = useState(reportConfig.redesTemaPreset);
+  const [showSubtextsQuick, setShowSubtextsQuick] = useState(reportConfig.redesMostrarSubtextos);
   const [rendering, setRendering] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const [doneMsg, setDoneMsg] = useState<string | null>(null);
@@ -1645,6 +1979,7 @@ export default function EmergenciasConsolidadoRedesModal({
       setSubtitle(reportConfig.redesSubtitulo);
       setCustomPeriodNote(consolidadoData.dateRange.formalNote);
       setActivePresetId(reportConfig.redesTemaPreset);
+      setShowSubtextsQuick(reportConfig.redesMostrarSubtextos);
       setDoneMsg(null);
     }
   }, [
@@ -1654,16 +1989,24 @@ export default function EmergenciasConsolidadoRedesModal({
     reportConfig.redesTitulo,
     reportConfig.redesSubtitulo,
     reportConfig.redesTemaPreset,
+    reportConfig.redesMostrarSubtextos,
     consolidadoData.dateRange.formalNote,
   ]);
 
-  // Permite cambiar rápidamente de paleta iOS en el modal sin perder la configuración guardada
+  // Permite cambiar rápidamente de paleta iOS o alternar subtextos sin perder la configuración guardada
   const effectiveConfig = useMemo<EmergenciasReportConfig>(() => {
-    if (activePresetId === reportConfig.redesTemaPreset) return reportConfig;
-    const preset = REDES_COLOR_PRESETS.find((p) => p.id === activePresetId);
-    if (!preset) return reportConfig;
-    return { ...reportConfig, redesTemaPreset: preset.id, ...preset.colors };
-  }, [reportConfig, activePresetId]);
+    const base =
+      activePresetId === reportConfig.redesTemaPreset
+        ? reportConfig
+        : (() => {
+            const preset = REDES_COLOR_PRESETS.find((p) => p.id === activePresetId);
+            return preset ? { ...reportConfig, redesTemaPreset: preset.id, ...preset.colors } : reportConfig;
+          })();
+    return {
+      ...base,
+      redesMostrarSubtextos: showSubtextsQuick,
+    };
+  }, [reportConfig, activePresetId, showSubtextsQuick]);
 
   const effectiveLeftLogo = effectiveConfig.logoIzquierdoUrl || logos?.dashboard || '/logo.png';
 
@@ -1711,7 +2054,6 @@ export default function EmergenciasConsolidadoRedesModal({
     setDoneMsg(null);
     try {
       await redraw();
-      const mime = format === 'jpg' ? 'image/jpeg' : 'image/png';
       const dataUrl =
         format === 'jpg'
           ? canvasRef.current.toDataURL('image/jpeg', 0.94)
@@ -1729,7 +2071,6 @@ export default function EmergenciasConsolidadoRedesModal({
       setDoneMsg(
         `Consolidado descargado en ${dims} px (${format.toUpperCase()}) listo para publicar en redes.`
       );
-      void mime;
     } finally {
       setDownloading(false);
     }
@@ -1890,17 +2231,26 @@ export default function EmergenciasConsolidadoRedesModal({
                       <span className="flex items-center gap-0.5 shrink-0">
                         <span
                           className="w-2.5 h-2.5 rounded-full border border-slate-300"
-                          style={{ backgroundColor: p.colors.redesColorPrimario }}
+                          style={{ backgroundColor: p.colors.redesTransitoBg }}
                         />
                         <span
                           className="w-2.5 h-2.5 rounded-full border border-slate-300"
-                          style={{ backgroundColor: p.colors.redesColorFondo }}
+                          style={{ backgroundColor: p.colors.redesColorPrimario }}
                         />
                       </span>
                     </button>
                   );
                 })}
               </div>
+              <label className="flex items-center gap-2 pt-1 text-xs text-slate-700 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={showSubtextsQuick}
+                  onChange={(e) => setShowSubtextsQuick(e.target.checked)}
+                  className="rounded border-slate-300 text-emerald-700 focus:ring-emerald-600"
+                />
+                <span>Mostrar textos debajo de cifras</span>
+              </label>
             </div>
 
             {/* 4. Textos editables al vuelo */}

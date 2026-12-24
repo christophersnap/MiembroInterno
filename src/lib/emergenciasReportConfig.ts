@@ -35,45 +35,173 @@ export interface EmergenciasReportConfig {
   redesOrientacionDefault: RedesOrientation;
   redesFormatoDefault: RedesImageFormat;
   redesTemaPreset: string;
+
+  // Colores base generales
   redesColorPrimario: string;
   redesColorSecundario: string;
   redesColorAcentoHero: string;
   redesColorAlerta: string;
   redesColorFondo: string;
   redesColorTarjeta: string;
+  redesColorTitulos: string;
   redesColorTexto: string;
   redesColorTextoSecundario: string;
   redesColorFallecidosBg: string;
+
+  // Colores individuales por tarjeta, cuadros internos, títulos y textos
+  redesHeroBg: string;
+  redesHeroText: string;
+  redesTransitoBg: string;
+  redesTransitoInnerBg: string;
+  redesTransitoTitleColor: string;
+  redesTransitoAccent: string;
+  redesTransitoText: string;
+  redesMedicasBg: string;
+  redesMedicasInnerBg: string;
+  redesMedicasTitleColor: string;
+  redesMedicasAccent: string;
+  redesMedicasText: string;
+  redesRescatesBg: string;
+  redesRescatesInnerBg: string;
+  redesRescatesTitleColor: string;
+  redesRescatesAccent: string;
+  redesRescatesText: string;
+  redesGinecoBg: string;
+  redesGinecoTitleColor: string;
+  redesGinecoAccent: string;
+  redesGinecoText: string;
+  redesServicioBg: string;
+  redesServicioTitleColor: string;
+  redesServicioAccent: string;
+  redesServicioText: string;
+  redesIncendiosBg: string;
+  redesIncendiosTitleColor: string;
+  redesIncendiosAccent: string;
+  redesIncendiosText: string;
+  redesMonitoreoBg: string;
+  redesMonitoreoTitleColor: string;
+  redesMonitoreoAccent: string;
+  redesMonitoreoText: string;
+  redesFalsaBg: string;
+  redesFalsaTitleColor: string;
+  redesFalsaAccent: string;
+  redesFalsaText: string;
+  redesFallecidosInnerBg: string;
+  redesFallecidosTitleColor: string;
+  redesFallecidosAccent: string;
+  redesFallecidosText: string;
+  redesGeneroBg: string;
+  redesMujeresAccent: string;
+  redesHombresAccent: string;
+  redesGeneroText: string;
+  redesRankingsBg: string;
+  redesRankingsBarColor: string;
+  redesRankingsTitleColor: string;
+  redesRankingsText: string;
+  redesFooterBg: string;
+  redesFooterPhoneBg: string;
+  redesFooterPhoneText: string;
+  redesFooterNoteBg: string;
+
+  // Visibilidad de bloques
   redesMostrarGenero: boolean;
   redesMostrarSeccionales: boolean;
   redesMostrarDepartamentos: boolean;
   redesMostrarEquipos: boolean;
   redesMostrarTipos: boolean;
   redesMostrarFallecidos: boolean;
+
+  // Visibilidad de textos secundarios debajo de las cifras
+  redesMostrarSubtextos: boolean;
+  redesMostrarSubtextoHero: boolean;
+  redesMostrarSubtextoRescates: boolean;
+  redesMostrarSubtextoMicro: boolean;
+  redesMostrarSubtextoFallecidos: boolean;
+
+  // Pie institucional y redes sociales (con logos subibles por red)
   redesTelefonoEmergencia: string;
   redesSitioWeb: string;
   redesTwitter: string;
   redesFacebook: string;
   redesInstagram: string;
+  redesTwitterLogoUrl: string;
+  redesFacebookLogoUrl: string;
+  redesInstagramLogoUrl: string;
   redesFuente: string;
 }
+
+export type RedesPresetColors = Pick<
+  EmergenciasReportConfig,
+  | 'redesColorPrimario'
+  | 'redesColorSecundario'
+  | 'redesColorAcentoHero'
+  | 'redesColorAlerta'
+  | 'redesColorFondo'
+  | 'redesColorTarjeta'
+  | 'redesColorTitulos'
+  | 'redesColorTexto'
+  | 'redesColorTextoSecundario'
+  | 'redesColorFallecidosBg'
+  | 'redesHeroBg'
+  | 'redesHeroText'
+  | 'redesTransitoBg'
+  | 'redesTransitoInnerBg'
+  | 'redesTransitoTitleColor'
+  | 'redesTransitoAccent'
+  | 'redesTransitoText'
+  | 'redesMedicasBg'
+  | 'redesMedicasInnerBg'
+  | 'redesMedicasTitleColor'
+  | 'redesMedicasAccent'
+  | 'redesMedicasText'
+  | 'redesRescatesBg'
+  | 'redesRescatesInnerBg'
+  | 'redesRescatesTitleColor'
+  | 'redesRescatesAccent'
+  | 'redesRescatesText'
+  | 'redesGinecoBg'
+  | 'redesGinecoTitleColor'
+  | 'redesGinecoAccent'
+  | 'redesGinecoText'
+  | 'redesServicioBg'
+  | 'redesServicioTitleColor'
+  | 'redesServicioAccent'
+  | 'redesServicioText'
+  | 'redesIncendiosBg'
+  | 'redesIncendiosTitleColor'
+  | 'redesIncendiosAccent'
+  | 'redesIncendiosText'
+  | 'redesMonitoreoBg'
+  | 'redesMonitoreoTitleColor'
+  | 'redesMonitoreoAccent'
+  | 'redesMonitoreoText'
+  | 'redesFalsaBg'
+  | 'redesFalsaTitleColor'
+  | 'redesFalsaAccent'
+  | 'redesFalsaText'
+  | 'redesFallecidosInnerBg'
+  | 'redesFallecidosTitleColor'
+  | 'redesFallecidosAccent'
+  | 'redesFallecidosText'
+  | 'redesGeneroBg'
+  | 'redesMujeresAccent'
+  | 'redesHombresAccent'
+  | 'redesGeneroText'
+  | 'redesRankingsBg'
+  | 'redesRankingsBarColor'
+  | 'redesRankingsTitleColor'
+  | 'redesRankingsText'
+  | 'redesFooterBg'
+  | 'redesFooterPhoneBg'
+  | 'redesFooterPhoneText'
+  | 'redesFooterNoteBg'
+>;
 
 export interface RedesColorPreset {
   id: string;
   name: string;
   description: string;
-  colors: Pick<
-    EmergenciasReportConfig,
-    | 'redesColorPrimario'
-    | 'redesColorSecundario'
-    | 'redesColorAcentoHero'
-    | 'redesColorAlerta'
-    | 'redesColorFondo'
-    | 'redesColorTarjeta'
-    | 'redesColorTexto'
-    | 'redesColorTextoSecundario'
-    | 'redesColorFallecidosBg'
-  >;
+  colors: RedesPresetColors;
 }
 
 export const REDES_COLOR_PRESETS: RedesColorPreset[] = [
@@ -88,31 +216,139 @@ export const REDES_COLOR_PRESETS: RedesColorPreset[] = [
       redesColorAlerta: '#D97706',
       redesColorFondo: '#F2F2F7',
       redesColorTarjeta: '#FFFFFF',
+      redesColorTitulos: '#0F172A',
       redesColorTexto: '#0F172A',
       redesColorTextoSecundario: '#64748B',
       redesColorFallecidosBg: '#111827',
+      redesHeroBg: '#DC2626',
+      redesHeroText: '#FFFFFF',
+      redesTransitoBg: '#FFFFFF',
+      redesTransitoInnerBg: '#ECFDF5',
+      redesTransitoTitleColor: '#475569',
+      redesTransitoAccent: '#047857',
+      redesTransitoText: '#0F172A',
+      redesMedicasBg: '#FFFFFF',
+      redesMedicasInnerBg: '#F0FDFA',
+      redesMedicasTitleColor: '#475569',
+      redesMedicasAccent: '#0F766E',
+      redesMedicasText: '#0F172A',
+      redesRescatesBg: '#FFFFFF',
+      redesRescatesInnerBg: '#ECFDF5',
+      redesRescatesTitleColor: '#475569',
+      redesRescatesAccent: '#047857',
+      redesRescatesText: '#0F172A',
+      redesGinecoBg: '#FFFFFF',
+      redesGinecoTitleColor: '#475569',
+      redesGinecoAccent: '#0F766E',
+      redesGinecoText: '#0F172A',
+      redesServicioBg: '#FFFFFF',
+      redesServicioTitleColor: '#475569',
+      redesServicioAccent: '#047857',
+      redesServicioText: '#0F172A',
+      redesIncendiosBg: '#FFFFFF',
+      redesIncendiosTitleColor: '#475569',
+      redesIncendiosAccent: '#DC2626',
+      redesIncendiosText: '#0F172A',
+      redesMonitoreoBg: '#FFFFFF',
+      redesMonitoreoTitleColor: '#475569',
+      redesMonitoreoAccent: '#047857',
+      redesMonitoreoText: '#0F172A',
+      redesFalsaBg: '#FFFBEB',
+      redesFalsaTitleColor: '#B45309',
+      redesFalsaAccent: '#D97706',
+      redesFalsaText: '#78350F',
+      redesFallecidosInnerBg: '#1F2937',
+      redesFallecidosTitleColor: '#CBD5E1',
+      redesFallecidosAccent: '#EF4444',
+      redesFallecidosText: '#FFFFFF',
+      redesGeneroBg: '#FFFFFF',
+      redesMujeresAccent: '#0F766E',
+      redesHombresAccent: '#047857',
+      redesGeneroText: '#0F172A',
+      redesRankingsBg: '#FFFFFF',
+      redesRankingsBarColor: '#047857',
+      redesRankingsTitleColor: '#0F172A',
+      redesRankingsText: '#0F172A',
+      redesFooterBg: '#FFFFFF',
+      redesFooterPhoneBg: '#DC2626',
+      redesFooterPhoneText: '#FFFFFF',
+      redesFooterNoteBg: '#ECFDF5',
     },
   },
   {
-    id: 'esmeralda_minimal',
-    name: 'Esmeralda Minimal',
-    description: 'Tonos menta suave y contraste editorial de alta legibilidad',
+    id: 'cruz_verde_clasico',
+    name: 'Verde Institucional Sólido',
+    description: 'Tarjetas verdes sólidas inspiradas en el consolidado histórico con acabado iOS',
     colors: {
-      redesColorPrimario: '#059669',
-      redesColorSecundario: '#10B981',
-      redesColorAcentoHero: '#047857',
-      redesColorAlerta: '#EA580C',
-      redesColorFondo: '#F0FDF4',
+      redesColorPrimario: '#15803D',
+      redesColorSecundario: '#166534',
+      redesColorAcentoHero: '#B91C1C',
+      redesColorAlerta: '#F59E0B',
+      redesColorFondo: '#F3F4F6',
       redesColorTarjeta: '#FFFFFF',
-      redesColorTexto: '#064E3B',
-      redesColorTextoSecundario: '#475569',
-      redesColorFallecidosBg: '#1E293B',
+      redesColorTitulos: '#0F172A',
+      redesColorTexto: '#0F172A',
+      redesColorTextoSecundario: '#64748B',
+      redesColorFallecidosBg: '#09090B',
+      redesHeroBg: '#B91C1C',
+      redesHeroText: '#FFFFFF',
+      redesTransitoBg: '#15803D',
+      redesTransitoInnerBg: '#166534',
+      redesTransitoTitleColor: '#DCFCE7',
+      redesTransitoAccent: '#FFFFFF',
+      redesTransitoText: '#FFFFFF',
+      redesMedicasBg: '#15803D',
+      redesMedicasInnerBg: '#166534',
+      redesMedicasTitleColor: '#DCFCE7',
+      redesMedicasAccent: '#FFFFFF',
+      redesMedicasText: '#FFFFFF',
+      redesRescatesBg: '#15803D',
+      redesRescatesInnerBg: '#166534',
+      redesRescatesTitleColor: '#DCFCE7',
+      redesRescatesAccent: '#FFFFFF',
+      redesRescatesText: '#FFFFFF',
+      redesGinecoBg: '#15803D',
+      redesGinecoTitleColor: '#DCFCE7',
+      redesGinecoAccent: '#FFFFFF',
+      redesGinecoText: '#FFFFFF',
+      redesServicioBg: '#15803D',
+      redesServicioTitleColor: '#DCFCE7',
+      redesServicioAccent: '#FFFFFF',
+      redesServicioText: '#FFFFFF',
+      redesIncendiosBg: '#15803D',
+      redesIncendiosTitleColor: '#DCFCE7',
+      redesIncendiosAccent: '#FFFFFF',
+      redesIncendiosText: '#FFFFFF',
+      redesMonitoreoBg: '#15803D',
+      redesMonitoreoTitleColor: '#DCFCE7',
+      redesMonitoreoAccent: '#FFFFFF',
+      redesMonitoreoText: '#FFFFFF',
+      redesFalsaBg: '#F59E0B',
+      redesFalsaTitleColor: '#FEF3C7',
+      redesFalsaAccent: '#FFFFFF',
+      redesFalsaText: '#FFFFFF',
+      redesFallecidosInnerBg: '#18181B',
+      redesFallecidosTitleColor: '#D4D4D8',
+      redesFallecidosAccent: '#EF4444',
+      redesFallecidosText: '#FFFFFF',
+      redesGeneroBg: '#FFFFFF',
+      redesMujeresAccent: '#16A34A',
+      redesHombresAccent: '#15803D',
+      redesGeneroText: '#0F172A',
+      redesRankingsBg: '#FFFFFF',
+      redesRankingsBarColor: '#15803D',
+      redesRankingsTitleColor: '#0F172A',
+      redesRankingsText: '#0F172A',
+      redesFooterBg: '#FFFFFF',
+      redesFooterPhoneBg: '#DC2626',
+      redesFooterPhoneText: '#FFFFFF',
+      redesFooterNoteBg: '#F1F5F9',
     },
   },
   {
     id: 'azul_ejecutivo_ios',
     name: 'Azul Institucional iOS',
-    description: 'Estética limpia tipo Apple Health / Gobierno moderno',
+    description: 'Estética limpia tipo Apple Health / reporte ejecutivo moderno',
     colors: {
       redesColorPrimario: '#0369A1',
       redesColorSecundario: '#0D9488',
@@ -120,9 +356,63 @@ export const REDES_COLOR_PRESETS: RedesColorPreset[] = [
       redesColorAlerta: '#D97706',
       redesColorFondo: '#F1F5F9',
       redesColorTarjeta: '#FFFFFF',
+      redesColorTitulos: '#0F172A',
       redesColorTexto: '#0F172A',
       redesColorTextoSecundario: '#64748B',
       redesColorFallecidosBg: '#0F172A',
+      redesHeroBg: '#DC2626',
+      redesHeroText: '#FFFFFF',
+      redesTransitoBg: '#FFFFFF',
+      redesTransitoInnerBg: '#F0F9FF',
+      redesTransitoTitleColor: '#475569',
+      redesTransitoAccent: '#0369A1',
+      redesTransitoText: '#0F172A',
+      redesMedicasBg: '#FFFFFF',
+      redesMedicasInnerBg: '#F0FDFA',
+      redesMedicasTitleColor: '#475569',
+      redesMedicasAccent: '#0D9488',
+      redesMedicasText: '#0F172A',
+      redesRescatesBg: '#FFFFFF',
+      redesRescatesInnerBg: '#EFF6FF',
+      redesRescatesTitleColor: '#475569',
+      redesRescatesAccent: '#1D4ED8',
+      redesRescatesText: '#0F172A',
+      redesGinecoBg: '#FFFFFF',
+      redesGinecoTitleColor: '#475569',
+      redesGinecoAccent: '#0D9488',
+      redesGinecoText: '#0F172A',
+      redesServicioBg: '#FFFFFF',
+      redesServicioTitleColor: '#475569',
+      redesServicioAccent: '#0369A1',
+      redesServicioText: '#0F172A',
+      redesIncendiosBg: '#FFFFFF',
+      redesIncendiosTitleColor: '#475569',
+      redesIncendiosAccent: '#DC2626',
+      redesIncendiosText: '#0F172A',
+      redesMonitoreoBg: '#FFFFFF',
+      redesMonitoreoTitleColor: '#475569',
+      redesMonitoreoAccent: '#0369A1',
+      redesMonitoreoText: '#0F172A',
+      redesFalsaBg: '#FFFBEB',
+      redesFalsaTitleColor: '#B45309',
+      redesFalsaAccent: '#D97706',
+      redesFalsaText: '#78350F',
+      redesFallecidosInnerBg: '#1E293B',
+      redesFallecidosTitleColor: '#CBD5E1',
+      redesFallecidosAccent: '#EF4444',
+      redesFallecidosText: '#FFFFFF',
+      redesGeneroBg: '#FFFFFF',
+      redesMujeresAccent: '#0D9488',
+      redesHombresAccent: '#0369A1',
+      redesGeneroText: '#0F172A',
+      redesRankingsBg: '#FFFFFF',
+      redesRankingsBarColor: '#0369A1',
+      redesRankingsTitleColor: '#0F172A',
+      redesRankingsText: '#0F172A',
+      redesFooterBg: '#FFFFFF',
+      redesFooterPhoneBg: '#DC2626',
+      redesFooterPhoneText: '#FFFFFF',
+      redesFooterNoteBg: '#E0F2FE',
     },
   },
   {
@@ -136,9 +426,63 @@ export const REDES_COLOR_PRESETS: RedesColorPreset[] = [
       redesColorAlerta: '#F59E0B',
       redesColorFondo: '#0B1120',
       redesColorTarjeta: '#162033',
+      redesColorTitulos: '#F8FAFC',
       redesColorTexto: '#F8FAFC',
       redesColorTextoSecundario: '#94A3B8',
       redesColorFallecidosBg: '#020617',
+      redesHeroBg: '#DC2626',
+      redesHeroText: '#FFFFFF',
+      redesTransitoBg: '#162033',
+      redesTransitoInnerBg: '#1E2D45',
+      redesTransitoTitleColor: '#94A3B8',
+      redesTransitoAccent: '#10B981',
+      redesTransitoText: '#F8FAFC',
+      redesMedicasBg: '#162033',
+      redesMedicasInnerBg: '#1A2D3E',
+      redesMedicasTitleColor: '#94A3B8',
+      redesMedicasAccent: '#14B8A6',
+      redesMedicasText: '#F8FAFC',
+      redesRescatesBg: '#162033',
+      redesRescatesInnerBg: '#1E2D45',
+      redesRescatesTitleColor: '#94A3B8',
+      redesRescatesAccent: '#34D399',
+      redesRescatesText: '#F8FAFC',
+      redesGinecoBg: '#162033',
+      redesGinecoTitleColor: '#94A3B8',
+      redesGinecoAccent: '#2DD4BF',
+      redesGinecoText: '#F8FAFC',
+      redesServicioBg: '#162033',
+      redesServicioTitleColor: '#94A3B8',
+      redesServicioAccent: '#10B981',
+      redesServicioText: '#F8FAFC',
+      redesIncendiosBg: '#162033',
+      redesIncendiosTitleColor: '#94A3B8',
+      redesIncendiosAccent: '#F87171',
+      redesIncendiosText: '#F8FAFC',
+      redesMonitoreoBg: '#162033',
+      redesMonitoreoTitleColor: '#94A3B8',
+      redesMonitoreoAccent: '#34D399',
+      redesMonitoreoText: '#F8FAFC',
+      redesFalsaBg: '#2A2111',
+      redesFalsaTitleColor: '#FCD34D',
+      redesFalsaAccent: '#F59E0B',
+      redesFalsaText: '#FEF3C7',
+      redesFallecidosInnerBg: '#0F172A',
+      redesFallecidosTitleColor: '#94A3B8',
+      redesFallecidosAccent: '#EF4444',
+      redesFallecidosText: '#FFFFFF',
+      redesGeneroBg: '#162033',
+      redesMujeresAccent: '#14B8A6',
+      redesHombresAccent: '#10B981',
+      redesGeneroText: '#F8FAFC',
+      redesRankingsBg: '#162033',
+      redesRankingsBarColor: '#10B981',
+      redesRankingsTitleColor: '#F8FAFC',
+      redesRankingsText: '#F8FAFC',
+      redesFooterBg: '#162033',
+      redesFooterPhoneBg: '#DC2626',
+      redesFooterPhoneText: '#FFFFFF',
+      redesFooterNoteBg: '#1E293B',
     },
   },
 ];
@@ -171,11 +515,19 @@ export const DEFAULT_REPORT_CONFIG: EmergenciasReportConfig = {
   redesMostrarEquipos: true,
   redesMostrarTipos: true,
   redesMostrarFallecidos: true,
+  redesMostrarSubtextos: true,
+  redesMostrarSubtextoHero: true,
+  redesMostrarSubtextoRescates: true,
+  redesMostrarSubtextoMicro: true,
+  redesMostrarSubtextoFallecidos: true,
   redesTelefonoEmergencia: '2284-5792',
   redesSitioWeb: 'www.cruzverdesv.org',
   redesTwitter: '@CvsOficial',
   redesFacebook: 'Cruz Verde Salvadoreña',
   redesInstagram: '@CruzVerdeOficialSv',
+  redesTwitterLogoUrl: '',
+  redesFacebookLogoUrl: '',
+  redesInstagramLogoUrl: '',
   redesFuente: 'Fuente: Cruz Verde Salvadoreña',
 };
 

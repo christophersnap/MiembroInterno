@@ -390,13 +390,18 @@ async function verifySupabaseCaller(req: Request, skipCache = false): Promise<Ve
         ? rolePerms.view_estadisticas_emergencias
         : defaultRoleCanView);
 
-    const canConfigure =
-      isAdmin ||
-      (typeof customPerms.config_estadisticas_emergencias === 'boolean'
+    const canConfigureApi =
+      typeof customPerms.emergencias_config_api === 'boolean'
+        ? customPerms.emergencias_config_api
+        : typeof customPerms.config_estadisticas_emergencias === 'boolean'
         ? customPerms.config_estadisticas_emergencias
+        : typeof rolePerms.emergencias_config_api === 'boolean'
+        ? rolePerms.emergencias_config_api
         : typeof rolePerms.config_estadisticas_emergencias === 'boolean'
         ? rolePerms.config_estadisticas_emergencias
-        : false);
+        : false;
+
+    const canConfigure = isAdmin || canConfigureApi;
 
     const caller: VerifiedCaller = {
       userId,

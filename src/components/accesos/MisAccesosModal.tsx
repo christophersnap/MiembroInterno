@@ -383,9 +383,34 @@ const PERMISSION_DESCRIPTIONS: Record<string, PermissionMeta> = {
     desc: 'Consultar gráficas, comparativas anuales, reportes personalizados y tabla en vivo de emergencias.',
     category: 'Archivos y Red',
   },
+  emergencias_usar_filtros: {
+    label: 'Ajustar Filtros en Estadísticas de Emergencia',
+    desc: 'Usar el panel de filtros avanzados (fechas, horarios, turnos, seccional, ubicación, equipo y demografía).',
+    category: 'Archivos y Red',
+  },
+  emergencias_export_pdf: {
+    label: 'Descargar Reporte PDF de Emergencias',
+    desc: 'Emitir y descargar reportes ejecutivos en formato PDF desde Estadísticas de Emergencia.',
+    category: 'Archivos y Red',
+  },
+  emergencias_export_redes: {
+    label: 'Descargar Consolidado Digital Redes',
+    desc: 'Emitir y descargar láminas digitales en PNG/JPG (1920×1080 y 1080×1920) para redes sociales.',
+    category: 'Archivos y Red',
+  },
+  emergencias_config_reporte: {
+    label: 'Configurar Diseño de Reportes de Emergencia',
+    desc: 'Personalizar encabezados, logos, paleta de colores, subtextos y formato del PDF y Consolidado Redes.',
+    category: 'Administración',
+  },
+  emergencias_config_api: {
+    label: 'Configurar API REST y Campos de Emergencias',
+    desc: 'Administrar credenciales seguras de la API REST y ajustar el mapeo de columnas.',
+    category: 'Administración',
+  },
   config_estadisticas_emergencias: {
-    label: 'Configurar API de Estadísticas de Emergencia',
-    desc: 'Administrar de forma segura las credenciales de conexión a la API REST de Cruz Verde.',
+    label: 'Administrar Estadísticas de Emergencia',
+    desc: 'Acceso administrativo completo sobre configuración de API y reportes de emergencias.',
     category: 'Administración',
   },
   view_config: {

@@ -12,6 +12,7 @@ import {
   CheckCircle2,
   AlertCircle,
   Loader2,
+  Eye,
 } from 'lucide-react';
 import { useSettings } from '../../contexts/SettingsContext';
 import { formatFechaHoraSV } from '../../utils/dateUtils';
@@ -28,6 +29,8 @@ import {
 interface EmergenciasReportConfigTabProps {
   config: EmergenciasReportConfig;
   canSaveGlobal: boolean;
+  canExportPdf?: boolean;
+  canExportRedes?: boolean;
   configSource: 'supabase' | 'local';
   updatedAt?: string | null;
   updatedByNombre?: string | null;
@@ -37,9 +40,40 @@ interface EmergenciasReportConfigTabProps {
   onOpenRedesModal: () => void;
 }
 
+type ColorEditorGroup = 'general' | 'principales' | 'operativas' | 'rankings_pie';
+
+function ColorField({
+  label,
+  value,
+  onChange,
+}: {
+  label: string;
+  value: string;
+  onChange: (hex: string) => void;
+}) {
+  return (
+    <div className="space-y-1 min-w-0">
+      <label className="block text-[11px] font-medium text-slate-600 truncate" title={label}>
+        {label}
+      </label>
+      <div className="flex items-center gap-2 px-2 py-1.5 border border-slate-300 rounded-lg bg-white">
+        <input
+          type="color"
+          value={value || '#ffffff'}
+          onChange={(e) => onChange(e.target.value)}
+          className="w-6 h-5 rounded border-0 cursor-pointer bg-transparent shrink-0"
+        />
+        <span className="text-[10.5px] font-mono text-slate-700 uppercase truncate">{value}</span>
+      </div>
+    </div>
+  );
+}
+
 export default function EmergenciasReportConfigTab({
   config,
   canSaveGlobal,
+  canExportPdf = true,
+  canExportRedes = true,
   configSource,
   updatedAt,
   updatedByNombre,
@@ -50,17 +84,32 @@ export default function EmergenciasReportConfigTab({
 }: EmergenciasReportConfigTabProps) {
   const { logos } = useSettings();
   const [saving, setSaving] = useState(false);
-  const [uploadingSide, setUploadingSide] = useState<'left' | 'right' | null>(null);
+  const [uploadingKey, setUploadingKey] = useState<string | null>(null);
+  const [colorGroup, setColorGroup] = useState<ColorEditorGroup>('principales');
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'warn' | 'err'; text: string } | null>(null);
 
   const leftFileInputRef = useRef<HTMLInputElement | null>(null);
   const rightFileInputRef = useRef<HTMLInputElement | null>(null);
+  const twitterFileRef = useRef<HTMLInputElement | null>(null);
+  const facebookFileRef = useRef<HTMLInputElement | null>(null);
+  const instagramFileRef = useRef<HTMLInputElement | null>(null);
 
   const updateField = <K extends keyof EmergenciasReportConfig>(
     key: K,
     value: EmergenciasReportConfig[K]
   ) => {
     onChangeConfig({ ...config, [key]: value });
+  };
+
+  const updateColorField = (key: keyof EmergenciasReportConfig, hex: string) => {
+    const next: EmergenciasReportConfig = {
+      ...config,
+      redesTemaPreset: 'personalizado',
+      [key]: hex,
+    };
+    if (key === 'redesHeroBg') next.redesColorAcentoHero = hex;
+    if (key === 'redesColorAcentoHero') next.redesHeroBg = hex;
+    onChangeConfig(next);
   };
 
   const applyPreset = (presetId: string) => {
@@ -73,32 +122,38 @@ export default function EmergenciasReportConfigTab({
     });
   };
 
-  const handleUploadLogo = async (side: 'left' | 'right', file: File | null) => {
+  const handleUploadImage = async (
+    targetKey:
+      | 'logoIzquierdoUrl'
+      | 'logoDerechoUrl'
+      | 'redesTwitterLogoUrl'
+      | 'redesFacebookLogoUrl'
+      | 'redesInstagramLogoUrl',
+    file: File | null,
+    maxSize: number,
+    label: string
+  ) => {
     if (!file) return;
     if (!file.type.startsWith('image/')) {
       setFeedback({ type: 'err', text: 'Selecciona un archivo de imagen válido (PNG, JPG, WebP o SVG).' });
       return;
     }
-    setUploadingSide(side);
+    setUploadingKey(targetKey);
     setFeedback(null);
     try {
-      const dataUrl = await compressLogoFileToDataUrl(file, 420);
-      if (side === 'left') {
-        onChangeConfig({ ...config, logoIzquierdoUrl: dataUrl, mostrarLogoIzquierdo: true });
-      } else {
-        onChangeConfig({ ...config, logoDerechoUrl: dataUrl, mostrarLogoDerecho: true });
-      }
+      const dataUrl = await compressLogoFileToDataUrl(file, maxSize);
+      const patch: Partial<EmergenciasReportConfig> = { [targetKey]: dataUrl };
+      if (targetKey === 'logoIzquierdoUrl') patch.mostrarLogoIzquierdo = true;
+      if (targetKey === 'logoDerechoUrl') patch.mostrarLogoDerecho = true;
+      onChangeConfig({ ...config, ...patch });
       setFeedback({
         type: 'ok',
-        text:
-          side === 'left'
-            ? 'Logo izquierdo cargado y optimizado. Recuerda guardar los cambios.'
-            : 'Logo derecho cargado y optimizado. Recuerda guardar los cambios.',
+        text: `${label} cargado y optimizado. Pulsa "Guardar configuración" para conservarlo.`,
       });
     } catch (err: any) {
       setFeedback({ type: 'err', text: err?.message || 'No se pudo procesar la imagen.' });
     } finally {
-      setUploadingSide(null);
+      setUploadingKey(null);
     }
   };
 
@@ -116,8 +171,8 @@ export default function EmergenciasReportConfigTab({
         setFeedback({
           type: 'warn',
           text: canSaveGlobal
-            ? 'Guardado localmente en este navegador. Ejecuta la migración 85_estadisticas_emergencias_reportes_config.sql en Supabase para compartirlo con todo el equipo.'
-            : 'Ajustes aplicados en tu navegador para tus reportes actuales (solo administradores guardan la plantilla global).',
+            ? 'Guardado localmente en este navegador. Ejecuta las migraciones 85 y 86 en Supabase para compartirlo con todo el equipo.'
+            : 'Ajustes aplicados en tu navegador para tus reportes actuales (solo roles autorizados guardan la plantilla global).',
         });
       }
     } catch (err: any) {
@@ -146,7 +201,7 @@ export default function EmergenciasReportConfigTab({
             Configuración de Reporte PDF y Consolidado Digital para Redes
           </h2>
           <p className="text-xs text-slate-500">
-            Personaliza encabezados, títulos, doble logo (izquierdo y derecho), orientación, paleta de colores tipo iOS y pie institucional.
+            Personaliza encabezados, doble logo, colores individuales por cuadro y subcuadro, visibilidad de subtextos y logos de redes sociales.
           </p>
           <p className="text-[11px] text-slate-400 tabular-nums">
             Origen actual:{' '}
@@ -159,22 +214,26 @@ export default function EmergenciasReportConfigTab({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={onOpenPdfModal}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg cursor-pointer whitespace-nowrap"
-          >
-            <FileText className="w-3.5 h-3.5 text-emerald-700" />
-            Probar PDF
-          </button>
-          <button
-            type="button"
-            onClick={onOpenRedesModal}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg cursor-pointer whitespace-nowrap"
-          >
-            <ImageIcon className="w-3.5 h-3.5 text-emerald-700" />
-            Probar Consolidado Redes
-          </button>
+          {canExportPdf && (
+            <button
+              type="button"
+              onClick={onOpenPdfModal}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg cursor-pointer whitespace-nowrap"
+            >
+              <FileText className="w-3.5 h-3.5 text-emerald-700" />
+              Probar PDF
+            </button>
+          )}
+          {canExportRedes && (
+            <button
+              type="button"
+              onClick={onOpenRedesModal}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg cursor-pointer whitespace-nowrap"
+            >
+              <ImageIcon className="w-3.5 h-3.5 text-emerald-700" />
+              Probar Consolidado Redes
+            </button>
+          )}
           <button
             type="button"
             onClick={handleResetDefaults}
@@ -250,7 +309,6 @@ export default function EmergenciasReportConfigTab({
           </div>
         </div>
 
-        {/* Tarjetas de Logo Izquierdo y Logo Derecho */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           {/* Logo Izquierdo */}
           <div className="border border-slate-200 rounded-xl p-4 bg-slate-50/60 space-y-3">
@@ -273,11 +331,7 @@ export default function EmergenciasReportConfigTab({
             <div className="flex items-center gap-4">
               <div className="w-16 h-16 rounded-xl bg-white border border-slate-200 flex items-center justify-center p-1.5 shrink-0 overflow-hidden">
                 {effectiveLeftLogo ? (
-                  <img
-                    src={effectiveLeftLogo}
-                    alt="Logo izquierdo"
-                    className="max-w-full max-h-full object-contain"
-                  />
+                  <img src={effectiveLeftLogo} alt="Logo izquierdo" className="max-w-full max-h-full object-contain" />
                 ) : (
                   <span className="text-[10px] text-slate-400">Sin logo</span>
                 )}
@@ -291,18 +345,18 @@ export default function EmergenciasReportConfigTab({
                     className="hidden"
                     onChange={(e) => {
                       const f = e.target.files?.[0] || null;
-                      void handleUploadLogo('left', f);
+                      void handleUploadImage('logoIzquierdoUrl', f, 420, 'Logo izquierdo');
                       e.target.value = '';
                     }}
                   />
                   <button
                     type="button"
                     onClick={() => leftFileInputRef.current?.click()}
-                    disabled={uploadingSide === 'left'}
+                    disabled={uploadingKey === 'logoIzquierdoUrl'}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg cursor-pointer"
                   >
                     <Upload className="w-3.5 h-3.5" />
-                    {uploadingSide === 'left' ? 'Procesando...' : 'Subir logo'}
+                    {uploadingKey === 'logoIzquierdoUrl' ? 'Procesando...' : 'Subir logo'}
                   </button>
                   {config.logoIzquierdoUrl && (
                     <button
@@ -347,11 +401,7 @@ export default function EmergenciasReportConfigTab({
             <div className="flex items-center gap-4">
               <div className="w-16 h-16 rounded-xl bg-white border border-dashed border-slate-300 flex items-center justify-center p-1.5 shrink-0 overflow-hidden">
                 {config.logoDerechoUrl ? (
-                  <img
-                    src={config.logoDerechoUrl}
-                    alt="Logo derecho"
-                    className="max-w-full max-h-full object-contain"
-                  />
+                  <img src={config.logoDerechoUrl} alt="Logo derecho" className="max-w-full max-h-full object-contain" />
                 ) : (
                   <span className="text-[10px] text-slate-400 text-center leading-tight">Sin logo derecho</span>
                 )}
@@ -365,18 +415,18 @@ export default function EmergenciasReportConfigTab({
                     className="hidden"
                     onChange={(e) => {
                       const f = e.target.files?.[0] || null;
-                      void handleUploadLogo('right', f);
+                      void handleUploadImage('logoDerechoUrl', f, 420, 'Logo derecho');
                       e.target.value = '';
                     }}
                   />
                   <button
                     type="button"
                     onClick={() => rightFileInputRef.current?.click()}
-                    disabled={uploadingSide === 'right'}
+                    disabled={uploadingKey === 'logoDerechoUrl'}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg cursor-pointer"
                   >
                     <Upload className="w-3.5 h-3.5" />
-                    {uploadingSide === 'right' ? 'Procesando...' : 'Subir logo derecho'}
+                    {uploadingKey === 'logoDerechoUrl' ? 'Procesando...' : 'Subir logo derecho'}
                   </button>
                   {config.logoDerechoUrl && (
                     <button
@@ -463,79 +513,22 @@ export default function EmergenciasReportConfigTab({
                 <option value="landscape">Horizontal</option>
               </select>
             </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Color principal</label>
-              <div className="flex items-center gap-2 px-2 py-1.5 border border-slate-300 rounded-lg bg-white">
-                <input
-                  type="color"
-                  value={config.pdfColorPrimario}
-                  onChange={(e) => updateField('pdfColorPrimario', e.target.value)}
-                  className="w-6 h-5 rounded border-0 cursor-pointer bg-transparent"
-                />
-                <span className="text-[11px] font-mono text-slate-700 uppercase">{config.pdfColorPrimario}</span>
-              </div>
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Color secundario</label>
-              <div className="flex items-center gap-2 px-2 py-1.5 border border-slate-300 rounded-lg bg-white">
-                <input
-                  type="color"
-                  value={config.pdfColorSecundario}
-                  onChange={(e) => updateField('pdfColorSecundario', e.target.value)}
-                  className="w-6 h-5 rounded border-0 cursor-pointer bg-transparent"
-                />
-                <span className="text-[11px] font-mono text-slate-700 uppercase">{config.pdfColorSecundario}</span>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* Mini vista previa del encabezado PDF */}
-        <div className="space-y-1.5">
-          <p className="text-[11px] font-medium text-slate-500">Vista previa del encabezado del PDF</p>
-          <div
-            className="rounded-xl p-4 text-white flex items-center justify-between gap-4"
-            style={{ backgroundColor: config.pdfColorPrimario }}
-          >
-            {config.mostrarLogoIzquierdo && (
-              <div className="w-12 h-12 rounded-lg bg-white p-1.5 flex items-center justify-center shrink-0">
-                <img
-                  src={effectiveLeftLogo}
-                  alt="Logo izq"
-                  className="max-w-full max-h-full object-contain"
-                />
-              </div>
-            )}
-            <div className="flex-1 min-w-0">
-              <p className="text-[10px] font-semibold tracking-wider uppercase text-white/85 truncate">
-                {config.institucionNombre || 'CRUZ VERDE SALVADOREÑA'} ·{' '}
-                {config.subtituloInstitucional || 'CENTRO ESTADÍSTICO DE EMERGENCIAS'}
-              </p>
-              <p className="text-sm font-bold leading-snug truncate">
-                {config.pdfTitulo || 'Informe Estadístico de Emergencias Atendidas'}
-              </p>
-              {config.pdfSubtitulo && (
-                <p className="text-[11px] text-white/90 truncate">{config.pdfSubtitulo}</p>
-              )}
-              <p className="text-[10px] text-white/80 tabular-nums mt-0.5">
-                Rango automático con fecha y horas exactas según el filtro activo
-              </p>
-            </div>
-            {config.mostrarLogoDerecho && config.logoDerechoUrl && (
-              <div className="w-12 h-12 rounded-lg bg-white p-1.5 flex items-center justify-center shrink-0">
-                <img
-                  src={config.logoDerechoUrl}
-                  alt="Logo der"
-                  className="max-w-full max-h-full object-contain"
-                />
-              </div>
-            )}
+            <ColorField
+              label="Color principal PDF"
+              value={config.pdfColorPrimario}
+              onChange={(hex) => updateField('pdfColorPrimario', hex)}
+            />
+            <ColorField
+              label="Color secundario PDF"
+              value={config.pdfColorSecundario}
+              onChange={(hex) => updateField('pdfColorSecundario', hex)}
+            />
           </div>
         </div>
       </section>
 
-      {/* 3. CONSOLIDADO DIGITAL PARA REDES (ESTILO iOS) */}
-      <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-5">
+      {/* 3. CONSOLIDADO DIGITAL PARA REDES (ESTILO iOS + COLORES INDIVIDUALES + SUBTEXTOS + LOGOS REDES) */}
+      <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-6">
         <div className="flex items-center gap-2 border-b border-slate-100 pb-3">
           <Palette className="w-4 h-4 text-emerald-700" />
           <h3 className="text-sm font-semibold text-slate-900">
@@ -543,6 +536,7 @@ export default function EmergenciasReportConfigTab({
           </h3>
         </div>
 
+        {/* Textos y defaults */}
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
           <div className="lg:col-span-2">
             <label className="block text-xs font-medium text-slate-700 mb-1">
@@ -609,9 +603,11 @@ export default function EmergenciasReportConfigTab({
           </div>
         </div>
 
-        {/* Presets de paleta iOS */}
+        {/* Presets rápidos iOS */}
         <div className="space-y-2">
-          <p className="text-xs font-semibold text-slate-800">Paletas limpias estilo iOS (aplicación rápida)</p>
+          <p className="text-xs font-semibold text-slate-800">
+            Paletas base estilo iOS (aplican colores coherentes a todos los cuadros; luego puedes ajustar cada cuadro abajo)
+          </p>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             {REDES_COLOR_PRESETS.map((preset) => {
               const active = config.redesTemaPreset === preset.id;
@@ -635,11 +631,11 @@ export default function EmergenciasReportConfigTab({
                       />
                       <span
                         className="w-3.5 h-3.5 rounded-full border border-slate-300"
-                        style={{ backgroundColor: preset.colors.redesColorPrimario }}
+                        style={{ backgroundColor: preset.colors.redesTransitoBg }}
                       />
                       <span
                         className="w-3.5 h-3.5 rounded-full border border-slate-300"
-                        style={{ backgroundColor: preset.colors.redesColorAcentoHero }}
+                        style={{ backgroundColor: preset.colors.redesHeroBg }}
                       />
                     </div>
                   </div>
@@ -650,93 +646,502 @@ export default function EmergenciasReportConfigTab({
           </div>
         </div>
 
-        {/* Selectores finos de color */}
-        <div className="space-y-2">
-          <p className="text-xs font-semibold text-slate-800">Ajuste fino de colores del Consolidado Digital</p>
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
-            {(
-              [
-                ['redesColorPrimario', 'Primario (Emergencias)'],
-                ['redesColorSecundario', 'Secundario (Rescates)'],
-                ['redesColorAcentoHero', 'Hero (Casos Atendidos)'],
-                ['redesColorAlerta', 'Alerta (Falsa Alarma)'],
-                ['redesColorFallecidosBg', 'Bloque Fallecidos'],
-                ['redesColorFondo', 'Fondo del lienzo'],
-                ['redesColorTarjeta', 'Fondo de tarjetas'],
-                ['redesColorTexto', 'Texto principal'],
-                ['redesColorTextoSecundario', 'Texto secundario'],
-              ] as Array<[keyof EmergenciasReportConfig, string]>
-            ).map(([key, label]) => (
-              <div key={key} className="space-y-1">
-                <label className="block text-[11px] font-medium text-slate-600">{label}</label>
-                <div className="flex items-center gap-2 px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white">
-                  <input
-                    type="color"
-                    value={String(config[key])}
-                    onChange={(e) =>
-                      onChangeConfig({
-                        ...config,
-                        redesTemaPreset: 'personalizado',
-                        [key]: e.target.value,
-                      })
-                    }
-                    className="w-6 h-5 rounded border-0 cursor-pointer bg-transparent"
+        {/* Personalización INDIVIDUAL de colores por cuadro, cuadros internos, títulos y textos */}
+        <div className="space-y-4 border border-slate-200 rounded-xl p-4 bg-slate-50/60">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <p className="text-xs font-semibold text-slate-900">
+                Colores individuales por cuadro, subcuadros internos, títulos y textos
+              </p>
+              <p className="text-[11px] text-slate-500">
+                Ajusta cada bloque de forma independiente: fondo exterior, cuadros de adentro, títulos y cifras.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-1 p-1 bg-white border border-slate-200 rounded-lg">
+              {(
+                [
+                  { id: 'principales', label: 'Cuadros Principales' },
+                  { id: 'operativas', label: 'Tarjetas Operativas' },
+                  { id: 'rankings_pie', label: 'Género, Tablas y Pie' },
+                  { id: 'general', label: 'Lienzo y Encabezado' },
+                ] as Array<{ id: ColorEditorGroup; label: string }>
+              ).map((g) => (
+                <button
+                  key={g.id}
+                  type="button"
+                  onClick={() => setColorGroup(g.id)}
+                  className={`px-2.5 py-1.5 text-[11px] font-medium rounded-md cursor-pointer whitespace-nowrap ${
+                    colorGroup === g.id
+                      ? 'bg-emerald-700 text-white'
+                      : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+                  }`}
+                >
+                  {g.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {colorGroup === 'general' && (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="bg-white border border-slate-200 rounded-lg p-3.5 space-y-3">
+                <p className="text-xs font-semibold text-slate-800">Lienzo, Encabezado y Títulos Globales</p>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                  <ColorField
+                    label="Fondo del lienzo"
+                    value={config.redesColorFondo}
+                    onChange={(hex) => updateColorField('redesColorFondo', hex)}
                   />
-                  <span className="text-[11px] font-mono text-slate-700 uppercase">
-                    {String(config[key])}
-                  </span>
+                  <ColorField
+                    label="Título principal"
+                    value={config.redesColorTitulos}
+                    onChange={(hex) => updateColorField('redesColorTitulos', hex)}
+                  />
+                  <ColorField
+                    label="Acento encabezado"
+                    value={config.redesColorPrimario}
+                    onChange={(hex) => updateColorField('redesColorPrimario', hex)}
+                  />
+                  <ColorField
+                    label="Textos principales"
+                    value={config.redesColorTexto}
+                    onChange={(hex) => updateColorField('redesColorTexto', hex)}
+                  />
+                  <ColorField
+                    label="Textos secundarios"
+                    value={config.redesColorTextoSecundario}
+                    onChange={(hex) => updateColorField('redesColorTextoSecundario', hex)}
+                  />
+                  <ColorField
+                    label="Base tarjetas"
+                    value={config.redesColorTarjeta}
+                    onChange={(hex) => updateColorField('redesColorTarjeta', hex)}
+                  />
                 </div>
               </div>
-            ))}
-          </div>
+
+              <div className="bg-white border border-slate-200 rounded-lg p-3.5 space-y-3">
+                <p className="text-xs font-semibold text-slate-800">Tarjeta Hero «Casos Atendidos»</p>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <ColorField
+                    label="Fondo tarjeta Casos"
+                    value={config.redesHeroBg}
+                    onChange={(hex) => updateColorField('redesHeroBg', hex)}
+                  />
+                  <ColorField
+                    label="Texto y cifra Casos"
+                    value={config.redesHeroText}
+                    onChange={(hex) => updateColorField('redesHeroText', hex)}
+                  />
+                </div>
+              </div>
+            </div>
+          )}
+
+          {colorGroup === 'principales' && (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              {/* Accidentes de Tránsito */}
+              <div className="bg-white border border-slate-200 rounded-lg p-3.5 space-y-2.5">
+                <p className="text-xs font-semibold text-slate-800">Accidentes de Tránsito</p>
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                  <ColorField
+                    label="Fondo cuadro"
+                    value={config.redesTransitoBg}
+                    onChange={(hex) => updateColorField('redesTransitoBg', hex)}
+                  />
+                  <ColorField
+                    label="Cuadros internos"
+                    value={config.redesTransitoInnerBg}
+                    onChange={(hex) => updateColorField('redesTransitoInnerBg', hex)}
+                  />
+                  <ColorField
+                    label="Título"
+                    value={config.redesTransitoTitleColor}
+                    onChange={(hex) => updateColorField('redesTransitoTitleColor', hex)}
+                  />
+                  <ColorField
+                    label="Cifra / Acento"
+                    value={config.redesTransitoAccent}
+                    onChange={(hex) => updateColorField('redesTransitoAccent', hex)}
+                  />
+                  <ColorField
+                    label="Texto interno"
+                    value={config.redesTransitoText}
+                    onChange={(hex) => updateColorField('redesTransitoText', hex)}
+                  />
+                </div>
+              </div>
+
+              {/* Emergencias Médicas */}
+              <div className="bg-white border border-slate-200 rounded-lg p-3.5 space-y-2.5">
+                <p className="text-xs font-semibold text-slate-800">Emergencias Médicas</p>
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                  <ColorField
+                    label="Fondo cuadro"
+                    value={config.redesMedicasBg}
+                    onChange={(hex) => updateColorField('redesMedicasBg', hex)}
+                  />
+                  <ColorField
+                    label="Cuadros internos"
+                    value={config.redesMedicasInnerBg}
+                    onChange={(hex) => updateColorField('redesMedicasInnerBg', hex)}
+                  />
+                  <ColorField
+                    label="Título"
+                    value={config.redesMedicasTitleColor}
+                    onChange={(hex) => updateColorField('redesMedicasTitleColor', hex)}
+                  />
+                  <ColorField
+                    label="Cifra / Acento"
+                    value={config.redesMedicasAccent}
+                    onChange={(hex) => updateColorField('redesMedicasAccent', hex)}
+                  />
+                  <ColorField
+                    label="Texto interno"
+                    value={config.redesMedicasText}
+                    onChange={(hex) => updateColorField('redesMedicasText', hex)}
+                  />
+                </div>
+              </div>
+
+              {/* Rescates */}
+              <div className="bg-white border border-slate-200 rounded-lg p-3.5 space-y-2.5">
+                <p className="text-xs font-semibold text-slate-800">Rescates</p>
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                  <ColorField
+                    label="Fondo cuadro"
+                    value={config.redesRescatesBg}
+                    onChange={(hex) => updateColorField('redesRescatesBg', hex)}
+                  />
+                  <ColorField
+                    label="Cuadros internos"
+                    value={config.redesRescatesInnerBg}
+                    onChange={(hex) => updateColorField('redesRescatesInnerBg', hex)}
+                  />
+                  <ColorField
+                    label="Título"
+                    value={config.redesRescatesTitleColor}
+                    onChange={(hex) => updateColorField('redesRescatesTitleColor', hex)}
+                  />
+                  <ColorField
+                    label="Cifra / Acento"
+                    value={config.redesRescatesAccent}
+                    onChange={(hex) => updateColorField('redesRescatesAccent', hex)}
+                  />
+                  <ColorField
+                    label="Texto interno"
+                    value={config.redesRescatesText}
+                    onChange={(hex) => updateColorField('redesRescatesText', hex)}
+                  />
+                </div>
+              </div>
+
+              {/* Barra Fallecidos Total */}
+              <div className="bg-white border border-slate-200 rounded-lg p-3.5 space-y-2.5">
+                <p className="text-xs font-semibold text-slate-800">Bloque Fallecidos Total</p>
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                  <ColorField
+                    label="Fondo bloque"
+                    value={config.redesColorFallecidosBg}
+                    onChange={(hex) => updateColorField('redesColorFallecidosBg', hex)}
+                  />
+                  <ColorField
+                    label="Cuadros internos"
+                    value={config.redesFallecidosInnerBg}
+                    onChange={(hex) => updateColorField('redesFallecidosInnerBg', hex)}
+                  />
+                  <ColorField
+                    label="Títulos"
+                    value={config.redesFallecidosTitleColor}
+                    onChange={(hex) => updateColorField('redesFallecidosTitleColor', hex)}
+                  />
+                  <ColorField
+                    label="Barra acento"
+                    value={config.redesFallecidosAccent}
+                    onChange={(hex) => updateColorField('redesFallecidosAccent', hex)}
+                  />
+                  <ColorField
+                    label="Texto / Cifras"
+                    value={config.redesFallecidosText}
+                    onChange={(hex) => updateColorField('redesFallecidosText', hex)}
+                  />
+                </div>
+              </div>
+            </div>
+          )}
+
+          {colorGroup === 'operativas' && (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
+              {(
+                [
+                  {
+                    title: 'Ginecoobstétrico',
+                    bg: 'redesGinecoBg',
+                    titleCol: 'redesGinecoTitleColor',
+                    accent: 'redesGinecoAccent',
+                    text: 'redesGinecoText',
+                  },
+                  {
+                    title: 'Servicio Social / Ambulancia',
+                    bg: 'redesServicioBg',
+                    titleCol: 'redesServicioTitleColor',
+                    accent: 'redesServicioAccent',
+                    text: 'redesServicioText',
+                  },
+                  {
+                    title: 'Incendios',
+                    bg: 'redesIncendiosBg',
+                    titleCol: 'redesIncendiosTitleColor',
+                    accent: 'redesIncendiosAccent',
+                    text: 'redesIncendiosText',
+                  },
+                  {
+                    title: 'Monitoreo / Riesgos',
+                    bg: 'redesMonitoreoBg',
+                    titleCol: 'redesMonitoreoTitleColor',
+                    accent: 'redesMonitoreoAccent',
+                    text: 'redesMonitoreoText',
+                  },
+                  {
+                    title: 'Falsa Alarma',
+                    bg: 'redesFalsaBg',
+                    titleCol: 'redesFalsaTitleColor',
+                    accent: 'redesFalsaAccent',
+                    text: 'redesFalsaText',
+                  },
+                ] as Array<{
+                  title: string;
+                  bg: keyof EmergenciasReportConfig;
+                  titleCol: keyof EmergenciasReportConfig;
+                  accent: keyof EmergenciasReportConfig;
+                  text: keyof EmergenciasReportConfig;
+                }>
+              ).map((card) => (
+                <div key={card.title} className="bg-white border border-slate-200 rounded-lg p-3.5 space-y-2.5">
+                  <p className="text-xs font-semibold text-slate-800">{card.title}</p>
+                  <div className="grid grid-cols-2 gap-2">
+                    <ColorField
+                      label="Fondo cuadro"
+                      value={String(config[card.bg])}
+                      onChange={(hex) => updateColorField(card.bg, hex)}
+                    />
+                    <ColorField
+                      label="Título"
+                      value={String(config[card.titleCol])}
+                      onChange={(hex) => updateColorField(card.titleCol, hex)}
+                    />
+                    <ColorField
+                      label="Acento / Barra"
+                      value={String(config[card.accent])}
+                      onChange={(hex) => updateColorField(card.accent, hex)}
+                    />
+                    <ColorField
+                      label="Cifra / Texto"
+                      value={String(config[card.text])}
+                      onChange={(hex) => updateColorField(card.text, hex)}
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {colorGroup === 'rankings_pie' && (
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-3.5">
+              <div className="bg-white border border-slate-200 rounded-lg p-3.5 space-y-2.5">
+                <p className="text-xs font-semibold text-slate-800">Casos por Género</p>
+                <div className="grid grid-cols-2 gap-2">
+                  <ColorField
+                    label="Fondo tarjeta"
+                    value={config.redesGeneroBg}
+                    onChange={(hex) => updateColorField('redesGeneroBg', hex)}
+                  />
+                  <ColorField
+                    label="Texto / Cifras"
+                    value={config.redesGeneroText}
+                    onChange={(hex) => updateColorField('redesGeneroText', hex)}
+                  />
+                  <ColorField
+                    label="Arco Mujeres"
+                    value={config.redesMujeresAccent}
+                    onChange={(hex) => updateColorField('redesMujeresAccent', hex)}
+                  />
+                  <ColorField
+                    label="Arco Hombres"
+                    value={config.redesHombresAccent}
+                    onChange={(hex) => updateColorField('redesHombresAccent', hex)}
+                  />
+                </div>
+              </div>
+
+              <div className="bg-white border border-slate-200 rounded-lg p-3.5 space-y-2.5">
+                <p className="text-xs font-semibold text-slate-800">Tablas (Seccionales, Deptos, Equipos, Tipos)</p>
+                <div className="grid grid-cols-2 gap-2">
+                  <ColorField
+                    label="Fondo tablas"
+                    value={config.redesRankingsBg}
+                    onChange={(hex) => updateColorField('redesRankingsBg', hex)}
+                  />
+                  <ColorField
+                    label="Barra / Acento"
+                    value={config.redesRankingsBarColor}
+                    onChange={(hex) => updateColorField('redesRankingsBarColor', hex)}
+                  />
+                  <ColorField
+                    label="Títulos tabla"
+                    value={config.redesRankingsTitleColor}
+                    onChange={(hex) => updateColorField('redesRankingsTitleColor', hex)}
+                  />
+                  <ColorField
+                    label="Textos / Cifras"
+                    value={config.redesRankingsText}
+                    onChange={(hex) => updateColorField('redesRankingsText', hex)}
+                  />
+                </div>
+              </div>
+
+              <div className="bg-white border border-slate-200 rounded-lg p-3.5 space-y-2.5">
+                <p className="text-xs font-semibold text-slate-800">Pie Institucional</p>
+                <div className="grid grid-cols-2 gap-2">
+                  <ColorField
+                    label="Fondo pie"
+                    value={config.redesFooterBg}
+                    onChange={(hex) => updateColorField('redesFooterBg', hex)}
+                  />
+                  <ColorField
+                    label="Fondo nota período"
+                    value={config.redesFooterNoteBg}
+                    onChange={(hex) => updateColorField('redesFooterNoteBg', hex)}
+                  />
+                  <ColorField
+                    label="Fondo teléfono"
+                    value={config.redesFooterPhoneBg}
+                    onChange={(hex) => updateColorField('redesFooterPhoneBg', hex)}
+                  />
+                  <ColorField
+                    label="Texto teléfono"
+                    value={config.redesFooterPhoneText}
+                    onChange={(hex) => updateColorField('redesFooterPhoneText', hex)}
+                  />
+                </div>
+              </div>
+            </div>
+          )}
         </div>
 
-        {/* Bloques visibles */}
-        <div className="space-y-2">
-          <p className="text-xs font-semibold text-slate-800">Bloques visibles en la lámina digital</p>
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
-            {(
-              [
-                ['redesMostrarGenero', 'Casos por Género'],
-                ['redesMostrarSeccionales', 'Top Seccionales'],
-                ['redesMostrarDepartamentos', 'Departamentos'],
-                ['redesMostrarEquipos', 'Top Equipos / Amb.'],
-                ['redesMostrarTipos', 'Top Tipos'],
-                ['redesMostrarFallecidos', 'Barra Fallecidos'],
-              ] as Array<[keyof EmergenciasReportConfig, string]>
-            ).map(([key, label]) => (
-              <label
-                key={key}
-                className="flex items-center gap-2 px-3 py-2 rounded-lg border border-slate-200 hover:bg-slate-50 cursor-pointer text-xs text-slate-800"
-              >
+        {/* Visibilidad de bloques y textos debajo de las cifras */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <div className="border border-slate-200 rounded-xl p-4 space-y-2.5">
+            <p className="text-xs font-semibold text-slate-800">Bloques visibles en la lámina digital</p>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+              {(
+                [
+                  ['redesMostrarGenero', 'Casos por Género'],
+                  ['redesMostrarSeccionales', 'Top Seccionales'],
+                  ['redesMostrarDepartamentos', 'Departamentos'],
+                  ['redesMostrarEquipos', 'Top Equipos / Amb.'],
+                  ['redesMostrarTipos', 'Top Tipos'],
+                  ['redesMostrarFallecidos', 'Barra Fallecidos'],
+                ] as Array<[keyof EmergenciasReportConfig, string]>
+              ).map(([key, label]) => (
+                <label
+                  key={key}
+                  className="flex items-center gap-2 px-2.5 py-2 rounded-lg border border-slate-200 hover:bg-slate-50 cursor-pointer text-xs text-slate-800"
+                >
+                  <input
+                    type="checkbox"
+                    checked={Boolean(config[key])}
+                    onChange={(e) => updateField(key, e.target.checked as any)}
+                    className="rounded border-slate-300 text-emerald-700 focus:ring-emerald-600"
+                  />
+                  <span className="truncate">{label}</span>
+                </label>
+              ))}
+            </div>
+          </div>
+
+          {/* Control de subtextos debajo de los datos */}
+          <div className="border border-slate-200 rounded-xl p-4 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <Eye className="w-3.5 h-3.5 text-emerald-700" />
+                <p className="text-xs font-semibold text-slate-800">
+                  Textos debajo de los datos (subtextos)
+                </p>
+              </div>
+              <label className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-800 cursor-pointer">
                 <input
                   type="checkbox"
-                  checked={Boolean(config[key])}
-                  onChange={(e) => updateField(key, e.target.checked as any)}
+                  checked={config.redesMostrarSubtextos}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    onChangeConfig({
+                      ...config,
+                      redesMostrarSubtextos: checked,
+                      redesMostrarSubtextoHero: checked,
+                      redesMostrarSubtextoRescates: checked,
+                      redesMostrarSubtextoMicro: checked,
+                      redesMostrarSubtextoFallecidos: checked,
+                    });
+                  }}
                   className="rounded border-slate-300 text-emerald-700 focus:ring-emerald-600"
                 />
-                <span className="truncate">{label}</span>
+                Mostrar todos
               </label>
-            ))}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {(
+                [
+                  ['redesMostrarSubtextoHero', 'Casos Atendidos (% atención efectiva)'],
+                  ['redesMostrarSubtextoRescates', 'Rescates («Operaciones técnicas»)'],
+                  ['redesMostrarSubtextoMicro', 'Micro-tarjetas (Gineco, Serv., Inc., Mon., Falsa)'],
+                  ['redesMostrarSubtextoFallecidos', 'Fallecidos («Incluye recuperaciones»)'],
+                ] as Array<[keyof EmergenciasReportConfig, string]>
+              ).map(([key, label]) => (
+                <label
+                  key={key}
+                  className="flex items-center gap-2 px-2.5 py-2 rounded-lg border border-slate-200 hover:bg-slate-50 cursor-pointer text-xs text-slate-800"
+                >
+                  <input
+                    type="checkbox"
+                    checked={Boolean(config[key])}
+                    onChange={(e) => {
+                      const next = { ...config, [key]: e.target.checked };
+                      next.redesMostrarSubtextos = Boolean(
+                        next.redesMostrarSubtextoHero ||
+                          next.redesMostrarSubtextoRescates ||
+                          next.redesMostrarSubtextoMicro ||
+                          next.redesMostrarSubtextoFallecidos
+                      );
+                      onChangeConfig(next);
+                    }}
+                    className="rounded border-slate-300 text-emerald-700 focus:ring-emerald-600"
+                  />
+                  <span className="truncate" title={label}>{label}</span>
+                </label>
+              ))}
+            </div>
           </div>
         </div>
 
-        {/* Contacto y Redes Sociales */}
-        <div className="space-y-2 pt-2 border-t border-slate-100">
+        {/* Contacto y Redes Sociales con subida de logos por red */}
+        <div className="space-y-4 pt-3 border-t border-slate-100">
           <div className="flex items-center gap-1.5">
             <Share2 className="w-3.5 h-3.5 text-emerald-700" />
             <p className="text-xs font-semibold text-slate-800">
-              Línea de emergencias y redes sociales en el pie del consolidado
+              Línea de emergencias y Redes Sociales (puedes subir el logo/icono de cada red social)
             </p>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-[11px] font-medium text-slate-600 mb-1">Teléfono Emergencias</label>
               <input
                 type="text"
                 value={config.redesTelefonoEmergencia}
                 onChange={(e) => updateField('redesTelefonoEmergencia', e.target.value)}
-                className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-emerald-600"
+                className="w-full px-2.5 py-2 text-xs font-mono bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-emerald-600"
               />
             </div>
             <div>
@@ -745,36 +1150,105 @@ export default function EmergenciasReportConfigTab({
                 type="text"
                 value={config.redesSitioWeb}
                 onChange={(e) => updateField('redesSitioWeb', e.target.value)}
-                className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-emerald-600"
+                className="w-full px-2.5 py-2 text-xs bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-emerald-600"
               />
             </div>
-            <div>
-              <label className="block text-[11px] font-medium text-slate-600 mb-1">X / Twitter</label>
-              <input
-                type="text"
-                value={config.redesTwitter}
-                onChange={(e) => updateField('redesTwitter', e.target.value)}
-                className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-emerald-600"
-              />
-            </div>
-            <div>
-              <label className="block text-[11px] font-medium text-slate-600 mb-1">Facebook</label>
-              <input
-                type="text"
-                value={config.redesFacebook}
-                onChange={(e) => updateField('redesFacebook', e.target.value)}
-                className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-emerald-600"
-              />
-            </div>
-            <div>
-              <label className="block text-[11px] font-medium text-slate-600 mb-1">Instagram</label>
-              <input
-                type="text"
-                value={config.redesInstagram}
-                onChange={(e) => updateField('redesInstagram', e.target.value)}
-                className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-emerald-600"
-              />
-            </div>
+          </div>
+
+          {/* Tarjetas de las 3 redes sociales con handle + subida de logo */}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            {(
+              [
+                {
+                  name: 'X / Twitter',
+                  textKey: 'redesTwitter' as const,
+                  logoKey: 'redesTwitterLogoUrl' as const,
+                  inputRef: twitterFileRef,
+                  badge: 'X',
+                },
+                {
+                  name: 'Facebook',
+                  textKey: 'redesFacebook' as const,
+                  logoKey: 'redesFacebookLogoUrl' as const,
+                  inputRef: facebookFileRef,
+                  badge: 'FB',
+                },
+                {
+                  name: 'Instagram',
+                  textKey: 'redesInstagram' as const,
+                  logoKey: 'redesInstagramLogoUrl' as const,
+                  inputRef: instagramFileRef,
+                  badge: 'IG',
+                },
+              ]
+            ).map((soc) => {
+              const logoVal = config[soc.logoKey];
+              return (
+                <div
+                  key={soc.name}
+                  className="border border-slate-200 rounded-xl p-3 bg-slate-50/60 space-y-2.5"
+                >
+                  <div className="flex items-center gap-2.5">
+                    <div className="w-10 h-10 rounded-lg bg-white border border-slate-200 flex items-center justify-center p-1 shrink-0 overflow-hidden">
+                      {logoVal ? (
+                        <img
+                          src={logoVal}
+                          alt={`Logo ${soc.name}`}
+                          className="max-w-full max-h-full object-contain"
+                        />
+                      ) : (
+                        <span className="text-[11px] font-bold text-slate-500">{soc.badge}</span>
+                      )}
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <label className="block text-[11px] font-semibold text-slate-700 mb-0.5">
+                        {soc.name}
+                      </label>
+                      <input
+                        type="text"
+                        value={config[soc.textKey]}
+                        onChange={(e) => updateField(soc.textKey, e.target.value)}
+                        placeholder={`Usuario o página en ${soc.name}`}
+                        className="w-full px-2 py-1 text-xs bg-white border border-slate-300 rounded-md text-slate-900 focus:outline-none focus:border-emerald-600"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <input
+                      ref={soc.inputRef}
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp,image/svg+xml"
+                      className="hidden"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0] || null;
+                        void handleUploadImage(soc.logoKey, f, 160, `Logo de ${soc.name}`);
+                        e.target.value = '';
+                      }}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => soc.inputRef.current?.click()}
+                      disabled={uploadingKey === soc.logoKey}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md cursor-pointer"
+                    >
+                      <Upload className="w-3 h-3" />
+                      {uploadingKey === soc.logoKey ? 'Subiendo...' : logoVal ? 'Cambiar logo' : 'Subir logo'}
+                    </button>
+                    {logoVal && (
+                      <button
+                        type="button"
+                        onClick={() => updateField(soc.logoKey, '')}
+                        className="inline-flex items-center gap-1 px-2 py-1 text-[11px] text-rose-700 hover:bg-rose-50 rounded-md cursor-pointer"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        Quitar
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
           </div>
         </div>
       </section>

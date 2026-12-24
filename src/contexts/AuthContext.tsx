@@ -567,6 +567,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           edit_soporte_estado: permData.permissions.edit_soporte_estado ?? (currentRole === 'admin'),
           view_estadisticas_emergencias: permData.permissions.view_estadisticas_emergencias ?? (currentRole === 'admin' || currentRole === 'director' || currentRole === 'operador'),
           config_estadisticas_emergencias: permData.permissions.config_estadisticas_emergencias ?? (currentRole === 'admin'),
+          emergencias_usar_filtros: permData.permissions.emergencias_usar_filtros ?? permData.permissions.view_estadisticas_emergencias ?? (currentRole === 'admin' || currentRole === 'director' || currentRole === 'operador'),
+          emergencias_export_pdf: permData.permissions.emergencias_export_pdf ?? (currentRole === 'admin' || currentRole === 'director' || currentRole === 'operador'),
+          emergencias_export_redes: permData.permissions.emergencias_export_redes ?? (currentRole === 'admin' || currentRole === 'director' || currentRole === 'operador'),
+          emergencias_config_reporte: permData.permissions.emergencias_config_reporte ?? permData.permissions.config_estadisticas_emergencias ?? (currentRole === 'admin'),
+          emergencias_config_api: permData.permissions.emergencias_config_api ?? permData.permissions.config_estadisticas_emergencias ?? (currentRole === 'admin'),
           personalizar_colores: canPersonalizarColores,
           edit_dashboard_builder: canEditDashboardBuilder
         };
@@ -599,6 +604,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             view_meritos: true, create_meritos: true, edit_meritos: true, delete_meritos: true,
             view_soporte: true, crear_soporte: true, view_soporte_seccional: true, view_soporte_historial: true, edit_soporte_estado: true,
             view_estadisticas_emergencias: true, config_estadisticas_emergencias: true,
+            emergencias_usar_filtros: true, emergencias_export_pdf: true, emergencias_export_redes: true, emergencias_config_reporte: true, emergencias_config_api: true,
             personalizar_colores: true,
             edit_dashboard_builder: true
           };
@@ -630,6 +636,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             view_meritos: true, create_meritos: false, edit_meritos: false, delete_meritos: false,
             view_soporte: true, crear_soporte: true, view_soporte_seccional: false, view_soporte_historial: false, edit_soporte_estado: false,
             view_estadisticas_emergencias: false, config_estadisticas_emergencias: false,
+            emergencias_usar_filtros: false, emergencias_export_pdf: false, emergencias_export_redes: false, emergencias_config_reporte: false, emergencias_config_api: false,
             personalizar_colores: false,
             edit_dashboard_builder: false
           };
@@ -661,6 +668,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             view_meritos: true, create_meritos: true, edit_meritos: true, delete_meritos: false,
             view_soporte: true, crear_soporte: true, view_soporte_seccional: false, view_soporte_historial: false, edit_soporte_estado: false,
             view_estadisticas_emergencias: true, config_estadisticas_emergencias: false,
+            emergencias_usar_filtros: true, emergencias_export_pdf: true, emergencias_export_redes: true, emergencias_config_reporte: false, emergencias_config_api: false,
             personalizar_colores: false,
             edit_dashboard_builder: false
           };
@@ -692,6 +700,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             view_meritos: false, create_meritos: false, edit_meritos: false, delete_meritos: false,
             view_soporte: true, crear_soporte: true, view_soporte_seccional: false, view_soporte_historial: false, edit_soporte_estado: false,
             view_estadisticas_emergencias: false, config_estadisticas_emergencias: false,
+            emergencias_usar_filtros: false, emergencias_export_pdf: false, emergencias_export_redes: false, emergencias_config_reporte: false, emergencias_config_api: false,
             personalizar_colores: false,
             edit_dashboard_builder: false
           };

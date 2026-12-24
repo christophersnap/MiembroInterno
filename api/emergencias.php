@@ -287,8 +287,12 @@ function verifySupabaseCaller(): ?array {
 
     $canConfigure = $isAdmin;
     if (!$canConfigure) {
-        if (isset($customPerms['config_estadisticas_emergencias']) && is_bool($customPerms['config_estadisticas_emergencias'])) {
+        if (isset($customPerms['emergencias_config_api']) && is_bool($customPerms['emergencias_config_api'])) {
+            $canConfigure = $customPerms['emergencias_config_api'];
+        } elseif (isset($customPerms['config_estadisticas_emergencias']) && is_bool($customPerms['config_estadisticas_emergencias'])) {
             $canConfigure = $customPerms['config_estadisticas_emergencias'];
+        } elseif (isset($rolePerms['emergencias_config_api']) && is_bool($rolePerms['emergencias_config_api'])) {
+            $canConfigure = $rolePerms['emergencias_config_api'];
         } elseif (isset($rolePerms['config_estadisticas_emergencias']) && is_bool($rolePerms['config_estadisticas_emergencias'])) {
             $canConfigure = $rolePerms['config_estadisticas_emergencias'];
         }

@@ -1724,7 +1724,7 @@ export function EmergenciasTablaView({
   records: NormalizedEmergencia[];
   rawKeys: string[];
   schema?: ApiSchemaSummary | null;
-  onOpenPdfModal: () => void;
+  onOpenPdfModal?: () => void;
 }) {
   const [tableMode, setTableMode] = useState<'estructurada' | 'auto_api'>('estructurada');
   const [sortField, setSortField] = useState<SortField>('fecha');
@@ -1920,15 +1920,17 @@ export function EmergenciasTablaView({
             </div>
           )}
 
-          <button
-            type="button"
-            onClick={onOpenPdfModal}
-            disabled={sortedRecords.length === 0}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
-          >
-            <FileText className="w-3.5 h-3.5 text-emerald-700" />
-            PDF
-          </button>
+          {onOpenPdfModal && (
+            <button
+              type="button"
+              onClick={onOpenPdfModal}
+              disabled={sortedRecords.length === 0}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+            >
+              <FileText className="w-3.5 h-3.5 text-emerald-700" />
+              PDF
+            </button>
+          )}
 
           <button
             type="button"
