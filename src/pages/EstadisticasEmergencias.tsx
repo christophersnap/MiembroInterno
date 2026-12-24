@@ -148,7 +148,23 @@ export default function EstadisticasEmergencias() {
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
   const inFlightRef = useRef(false);
+  const rawKeysRef = useRef<string[]>([]);
+  const mappingOverridesRef = useRef<FieldMappingOverrides>(mappingOverrides);
+  const reportConfigRef = useRef<EmergenciasReportConfig>(reportConfig);
+  const processedNewFieldsRef = useRef<Set<string>>(new Set());
   const canConfigApi = status?.canConfigure ?? canConfigApiLocal;
+
+  useEffect(() => {
+    rawKeysRef.current = rawKeys;
+  }, [rawKeys]);
+
+  useEffect(() => {
+    mappingOverridesRef.current = mappingOverrides;
+  }, [mappingOverrides]);
+
+  useEffect(() => {
+    reportConfigRef.current = reportConfig;
+  }, [reportConfig]);
 
   useEffect(() => {
     if (!canConfigReporte && activeTab === 'config_reporte') {
@@ -166,14 +182,17 @@ export default function EstadisticasEmergencias() {
   const handleApplyFieldMapping = useCallback(
     (nextOverrides: FieldMappingOverrides, nextReportConfig?: EmergenciasReportConfig) => {
       saveFieldMappingOverrides(nextOverrides);
+      mappingOverridesRef.current = nextOverrides;
       setMappingOverrides(nextOverrides);
       if (rawRecords.length > 0) {
         const res = normalizeEmergenciasDataset(rawRecords, nextOverrides);
         setRecords(res.records);
+        rawKeysRef.current = res.rawKeys;
         setRawKeys(res.rawKeys);
         setSchema(res.schema);
       }
       if (nextReportConfig) {
+        reportConfigRef.current = nextReportConfig;
         setReportConfig(nextReportConfig);
         void saveEmergenciasReportConfig(nextReportConfig, {
           id: user?.id || null,
@@ -189,17 +208,18 @@ export default function EstadisticasEmergencias() {
 
   const loadData = useCallback(
     async (forceRefresh = false): Promise<string[]> => {
-      if (inFlightRef.current) return rawKeys;
+      if (inFlightRef.current) return rawKeysRef.current;
       inFlightRef.current = true;
       setDataLoading(true);
       setDataError(null);
       try {
         const result = await fetchEmergenciasDatos({
           refresh: forceRefresh,
-          mappingOverrides,
+          mappingOverrides: mappingOverridesRef.current,
         });
         setRawRecords(result.rawRecords);
         setRecords(result.records);
+        rawKeysRef.current = result.rawKeys;
         setRawKeys(result.rawKeys);
         setSchema(result.schema);
         setMeta(result.meta);
@@ -208,6 +228,7 @@ export default function EstadisticasEmergencias() {
         if (err?.code === 'NOT_CONFIGURED') {
           setRawRecords([]);
           setRecords([]);
+          rawKeysRef.current = [];
           setRawKeys([]);
           setSchema(null);
           setMeta(null);
@@ -221,7 +242,7 @@ export default function EstadisticasEmergencias() {
         inFlightRef.current = false;
       }
     },
-    [mappingOverrides, rawKeys]
+    []
   );
 
   const loadStatusAndData = useCallback(
@@ -235,6 +256,7 @@ export default function EstadisticasEmergencias() {
         } else {
           setRawRecords([]);
           setRecords([]);
+          rawKeysRef.current = [];
           setRawKeys([]);
           setSchema(null);
           setMeta(null);
@@ -283,25 +305,31 @@ export default function EstadisticasEmergencias() {
   // Detección automática de nuevas columnas de la API cuando las opciones automáticas están activas
   useEffect(() => {
     if (rawKeys.length === 0) return;
-    const known = reportConfig.knownApiFields || [];
+    const currentCfg = reportConfigRef.current;
+    const known = currentCfg.knownApiFields || [];
     if (known.length === 0) return;
     const knownSet = new Set(known);
-    const newlyFound = rawKeys.filter((k) => !knownSet.has(k));
+    const newlyFound = rawKeys.filter(
+      (k) => !knownSet.has(k) && !processedNewFieldsRef.current.has(k)
+    );
     if (newlyFound.length === 0) return;
 
-    const nextExtraPdf = reportConfig.autoIncludeNewFieldsPdf
-      ? Array.from(new Set([...(reportConfig.extraFieldsPdf || []), ...newlyFound]))
-      : reportConfig.extraFieldsPdf || [];
-    const nextExtraRedes = reportConfig.autoIncludeNewFieldsRedes
-      ? Array.from(new Set([...(reportConfig.extraFieldsRedes || []), ...newlyFound]))
-      : reportConfig.extraFieldsRedes || [];
+    newlyFound.forEach((k) => processedNewFieldsRef.current.add(k));
+
+    const nextExtraPdf = currentCfg.autoIncludeNewFieldsPdf
+      ? Array.from(new Set([...(currentCfg.extraFieldsPdf || []), ...newlyFound]))
+      : currentCfg.extraFieldsPdf || [];
+    const nextExtraRedes = currentCfg.autoIncludeNewFieldsRedes
+      ? Array.from(new Set([...(currentCfg.extraFieldsRedes || []), ...newlyFound]))
+      : currentCfg.extraFieldsRedes || [];
 
     const nextCfg: EmergenciasReportConfig = {
-      ...reportConfig,
+      ...currentCfg,
       knownApiFields: Array.from(new Set([...known, ...newlyFound])),
       extraFieldsPdf: nextExtraPdf,
       extraFieldsRedes: nextExtraRedes,
     };
+    reportConfigRef.current = nextCfg;
     setReportConfig(nextCfg);
     if (canConfigReporte || canConfigApi) {
       void saveEmergenciasReportConfig(nextCfg, {
@@ -309,12 +337,12 @@ export default function EstadisticasEmergencias() {
         name: userName || user?.email || 'Sistema',
       });
     }
-    if (reportConfig.autoIncludeNewFieldsPdf || reportConfig.autoIncludeNewFieldsRedes) {
+    if (currentCfg.autoIncludeNewFieldsPdf || currentCfg.autoIncludeNewFieldsRedes) {
       showToast(
         `Nuevos campos API detectados y agregados automáticamente: ${newlyFound.join(', ')}`
       );
     }
-  }, [rawKeys, reportConfig.knownApiFields, reportConfig.autoIncludeNewFieldsPdf, reportConfig.autoIncludeNewFieldsRedes]);
+  }, [rawKeys, canConfigReporte, canConfigApi, user?.id, user?.email, userName, showToast]);
 
   // Fecha máxima real del dataset (para que presets como "Último día / 7 días / 30 días" siempre cuadren con los datos reales)
   const datasetDateBounds = useMemo(() => {

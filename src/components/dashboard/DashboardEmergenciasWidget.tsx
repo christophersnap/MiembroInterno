@@ -234,13 +234,18 @@ export default function DashboardEmergenciasWidget({
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [notConfigured, setNotConfigured] = useState<boolean>(false);
+  const hasRecordsRef = React.useRef(false);
+
+  useEffect(() => {
+    hasRecordsRef.current = records.length > 0;
+  }, [records.length]);
 
   const loadData = useCallback(
     async (forceRefresh = false) => {
       if (forceRefresh) {
         setRefreshing(true);
-      } else {
-        setLoading((prev) => (records.length === 0 ? true : prev));
+      } else if (!hasRecordsRef.current) {
+        setLoading(true);
       }
       setErrorMsg(null);
       setNotConfigured(false);
@@ -268,7 +273,7 @@ export default function DashboardEmergenciasWidget({
         setRefreshing(false);
       }
     },
-    [cfg.refreshIntervalSec, records.length]
+    [cfg.refreshIntervalSec]
   );
 
   useEffect(() => {
