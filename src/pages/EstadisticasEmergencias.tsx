@@ -13,6 +13,8 @@ import {
   X,
   CheckCircle2,
   FileText,
+  Image as ImageIcon,
+  Sliders,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { formatFechaHoraSV } from '../utils/dateUtils';
@@ -46,6 +48,14 @@ import {
 import EmergenciasConfigModal from '../components/emergencias/EmergenciasConfigModal';
 import EmergenciasFieldMapperModal from '../components/emergencias/EmergenciasFieldMapperModal';
 import EmergenciasPdfReportModal from '../components/emergencias/EmergenciasPdfReportModal';
+import EmergenciasConsolidadoRedesModal from '../components/emergencias/EmergenciasConsolidadoRedesModal';
+import EmergenciasReportConfigTab from '../components/emergencias/EmergenciasReportConfigTab';
+import {
+  DEFAULT_REPORT_CONFIG,
+  EmergenciasReportConfig,
+  loadEmergenciasReportConfig,
+  saveEmergenciasReportConfig,
+} from '../lib/emergenciasReportConfig';
 import {
   EmergenciasResumenView,
   EmergenciasTerritorioDemografiaView,
@@ -55,7 +65,14 @@ import {
   EmergenciasTablaView,
 } from '../components/emergencias/EmergenciasChartsPanel';
 
-type ActiveTab = 'resumen' | 'territorio' | 'tipos' | 'anual' | 'personalizadas' | 'tabla';
+type ActiveTab =
+  | 'resumen'
+  | 'territorio'
+  | 'tipos'
+  | 'anual'
+  | 'personalizadas'
+  | 'tabla'
+  | 'config_reporte';
 
 const DATE_PRESETS: Array<{ key: DatePresetKey; label: string }> = [
   { key: 'todo', label: 'Todo' },
@@ -96,6 +113,11 @@ export default function EstadisticasEmergencias() {
   const [showConfigModal, setShowConfigModal] = useState(false);
   const [showFieldMapper, setShowFieldMapper] = useState(false);
   const [showPdfModal, setShowPdfModal] = useState(false);
+  const [showRedesModal, setShowRedesModal] = useState(false);
+  const [reportConfig, setReportConfig] = useState<EmergenciasReportConfig>(DEFAULT_REPORT_CONFIG);
+  const [reportConfigSource, setReportConfigSource] = useState<'supabase' | 'local'>('local');
+  const [reportConfigUpdatedAt, setReportConfigUpdatedAt] = useState<string | null>(null);
+  const [reportConfigUpdatedBy, setReportConfigUpdatedBy] = useState<string | null>(null);
 
   const [rawRecords, setRawRecords] = useState<Record<string, any>[]>([]);
   const [mappingOverrides, setMappingOverrides] = useState<FieldMappingOverrides>(() =>
@@ -209,6 +231,14 @@ export default function EstadisticasEmergencias() {
     let active = true;
     loadSavedEmergenciaViews().then((res) => {
       if (active) setSavedViews(res.views);
+    });
+    loadEmergenciasReportConfig().then((res) => {
+      if (active) {
+        setReportConfig(res.config);
+        setReportConfigSource(res.source);
+        setReportConfigUpdatedAt(res.updatedAt || null);
+        setReportConfigUpdatedBy(res.updatedByNombre || null);
+      }
     });
     return () => {
       active = false;
@@ -399,6 +429,24 @@ export default function EstadisticasEmergencias() {
     showToast(`Vista "${view.nombre}" eliminada.`);
   };
 
+  const handleSaveReportConfig = async (next: EmergenciasReportConfig) => {
+    setReportConfig(next);
+    const res = await saveEmergenciasReportConfig(next, {
+      id: user?.id || null,
+      name: userName || user?.email || 'Administrador',
+    });
+    if (res.savedToDb) {
+      setReportConfigSource('supabase');
+      setReportConfigUpdatedAt(new Date().toISOString());
+      setReportConfigUpdatedBy(userName || user?.email || 'Administrador');
+      showToast('Configuración de reporte y consolidado guardada en Supabase.');
+    } else {
+      setReportConfigSource('local');
+      showToast('Configuración de reporte guardada localmente.');
+    }
+    return res;
+  };
+
   return (
     <div className="w-full max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
       {/* Cabecera ejecutiva */}
@@ -436,15 +484,41 @@ export default function EstadisticasEmergencias() {
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           {status?.configured && records.length > 0 && (
-            <button
-              type="button"
-              onClick={() => setShowPdfModal(true)}
-              disabled={filteredRecords.length === 0}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
-            >
-              <FileText className="w-3.5 h-3.5" />
-              Emitir Reporte PDF
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => setShowPdfModal(true)}
+                disabled={filteredRecords.length === 0}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+              >
+                <FileText className="w-3.5 h-3.5" />
+                Emitir Reporte PDF
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowRedesModal(true)}
+                disabled={filteredRecords.length === 0}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+              >
+                <ImageIcon className="w-3.5 h-3.5" />
+                Emitir Consolidado Digital Redes
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveTab('config_reporte')}
+                className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  activeTab === 'config_reporte'
+                    ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                    : 'text-slate-700 bg-white border-slate-300 hover:bg-slate-50'
+                }`}
+                title="Personalizar encabezados, logos, colores y formatos del PDF y Consolidado Redes"
+              >
+                <Sliders className="w-3.5 h-3.5" />
+                Ajuste Reporte
+              </button>
+            </>
           )}
 
           {status?.configured && (
@@ -1076,6 +1150,7 @@ export default function EstadisticasEmergencias() {
                 { id: 'anual', label: 'Comparativa Anual' },
                 { id: 'personalizadas', label: 'Análisis Personalizado' },
                 { id: 'tabla', label: `Tabla de Datos (${formatInt(filteredRecords.length)})` },
+                { id: 'config_reporte', label: 'Configuración de Reporte' },
               ] as Array<{ id: ActiveTab; label: string }>
             ).map((tab) => (
               <button
@@ -1124,7 +1199,7 @@ export default function EstadisticasEmergencias() {
                 )}
               </div>
             </div>
-          ) : filteredRecords.length === 0 && activeTab !== 'anual' ? (
+          ) : filteredRecords.length === 0 && activeTab !== 'anual' && activeTab !== 'config_reporte' ? (
             <div className="bg-white border border-slate-200 rounded-xl p-10 text-center space-y-3">
               <p className="text-sm font-medium text-slate-800">
                 Ninguna emergencia coincide con los filtros seleccionados.
@@ -1193,6 +1268,19 @@ export default function EstadisticasEmergencias() {
                   onOpenPdfModal={() => setShowPdfModal(true)}
                 />
               )}
+              {activeTab === 'config_reporte' && (
+                <EmergenciasReportConfigTab
+                  config={reportConfig}
+                  canSaveGlobal={canConfigure}
+                  configSource={reportConfigSource}
+                  updatedAt={reportConfigUpdatedAt}
+                  updatedByNombre={reportConfigUpdatedBy}
+                  onChangeConfig={setReportConfig}
+                  onSaveConfig={handleSaveReportConfig}
+                  onOpenPdfModal={() => setShowPdfModal(true)}
+                  onOpenRedesModal={() => setShowRedesModal(true)}
+                />
+              )}
             </div>
           )}
         </>
@@ -1226,6 +1314,19 @@ export default function EstadisticasEmergencias() {
         summary={executiveSummary}
         filters={filters}
         issuedBy={userName || user?.email || 'Usuario'}
+        reportConfig={reportConfig}
+        onOpenConfigTab={() => setActiveTab('config_reporte')}
+      />
+
+      {/* Modal de Consolidado Digital para Redes Sociales (Estilo iOS) */}
+      <EmergenciasConsolidadoRedesModal
+        isOpen={showRedesModal}
+        onClose={() => setShowRedesModal(false)}
+        records={filteredRecords}
+        summary={executiveSummary}
+        filters={filters}
+        reportConfig={reportConfig}
+        onOpenConfigTab={() => setActiveTab('config_reporte')}
       />
     </div>
   );
