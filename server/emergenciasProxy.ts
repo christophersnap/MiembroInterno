@@ -633,6 +633,7 @@ function extractRecordsArray(
   }
 
   const candidateKeys = [
+    'datos_actual',
     'data',
     'emergencias',
     'registros',
@@ -947,8 +948,8 @@ async function fetchAllUpstreamRecords(
   baseUrl: string,
   config: { username: string; password: string; authMode: EmergenciasAuthMode; loginUrl: string },
   queryParams: Record<string, string>,
-  maxPages = 15,
-  maxRecords = 25_000
+  maxPages = 20,
+  maxRecords = 120_000
 ): Promise<{
   records: Record<string, any>[];
   pagesFetched: number;
@@ -958,6 +959,7 @@ async function fetchAllUpstreamRecords(
   hadPrefixNoise: boolean;
   rawTopKeys: string[];
   rawStructureHint: string;
+  upstreamTimestamp: string | null;
 }> {
   const urlObj = new URL(baseUrl);
   for (const [k, v] of Object.entries(queryParams)) {
@@ -974,6 +976,7 @@ async function fetchAllUpstreamRecords(
   let hadPrefixNoise = false;
   let rawTopKeys: string[] = [];
   let rawStructureHint = 'unknown';
+  let upstreamTimestamp: string | null = null;
 
   while (nextUrl && pagesFetched < maxPages && allRecords.length < maxRecords) {
     if (visited.has(nextUrl)) break;
@@ -1002,6 +1005,9 @@ async function fetchAllUpstreamRecords(
 
     if (pagesFetched === 0 && pageRes.json && typeof pageRes.json === 'object' && !Array.isArray(pageRes.json)) {
       rawTopKeys = Object.keys(pageRes.json).slice(0, 20);
+      if (typeof pageRes.json.timestamp === 'string' && pageRes.json.timestamp.trim()) {
+        upstreamTimestamp = pageRes.json.timestamp.trim();
+      }
     }
 
     const extracted = extractRecordsArray(pageRes.json);
@@ -1047,6 +1053,7 @@ async function fetchAllUpstreamRecords(
     hadPrefixNoise,
     rawTopKeys,
     rawStructureHint,
+    upstreamTimestamp,
   };
 }
 
@@ -1063,6 +1070,7 @@ interface DataCacheEntry {
     hadPrefixNoise: boolean;
     rawTopKeys: string[];
     rawStructureHint: string;
+    upstreamTimestamp: string | null;
   };
 }
 const dataCache = new Map<string, DataCacheEntry>();
@@ -1351,6 +1359,7 @@ export function registerEmergenciasRoutes(app: Express, db: Database.Database) {
               hadPrefixNoise: cached.payload.hadPrefixNoise,
               rawTopKeys: cached.payload.rawTopKeys,
               rawStructureHint: cached.payload.rawStructureHint,
+              upstreamTimestamp: cached.payload.upstreamTimestamp,
               fetchedAt: cached.fetchedAt,
               cached: true,
               sourceUrl: cfg.url,
@@ -1383,6 +1392,7 @@ export function registerEmergenciasRoutes(app: Express, db: Database.Database) {
           hadPrefixNoise: payload.hadPrefixNoise,
           rawTopKeys: payload.rawTopKeys,
           rawStructureHint: payload.rawStructureHint,
+          upstreamTimestamp: payload.upstreamTimestamp,
           fetchedAt,
           cached: false,
           sourceUrl: cfg.url,

@@ -24,6 +24,7 @@ import {
   Download,
   Eye,
   FileSpreadsheet,
+  FileText,
   Save,
   Trash2,
   X,
@@ -33,6 +34,7 @@ import {
 } from 'lucide-react';
 import {
   NormalizedEmergencia,
+  ExecutiveEmergenciasSummary,
   CustomAnalyticsConfig,
   CustomDimensionKey,
   CustomMetricKey,
@@ -41,12 +43,12 @@ import {
   ApiSchemaSummary,
   aggregateByDimension,
   buildCrossTabMatrix,
-  buildHourlyDistribution,
   buildTimelineSeries,
   buildYearlyComparison,
   exportEmergenciasToCsv,
   exportEmergenciasToExcel,
   formatRawFieldLabel,
+  formatGeneroLabel,
 } from '../../lib/emergenciasStats';
 
 const CHART_PALETTE = [
@@ -62,16 +64,24 @@ const CHART_PALETTE = [
   '#ea580c', // orange-600
 ];
 
+const GENDER_COLORS: Record<string, string> = {
+  Hombre: '#0f766e',
+  Mujer: '#047857',
+  'No definido (ND)': '#94a3b8',
+};
+
 const YEAR_COLORS = ['#047857', '#2563eb', '#d97706', '#dc2626', '#7c3aed', '#0891b2'];
 
 const STANDARD_DIMENSIONS: Array<{ value: CustomDimensionKey; label: string }> = [
   { value: 'tipo', label: 'Tipo de emergencia' },
-  { value: 'subtipo', label: 'Subtipo / Causa' },
+  { value: 'categoria_operativa', label: 'Categoría operativa' },
+  { value: 'condicion_atencion', label: 'Condición de atención' },
   { value: 'seccional', label: 'Seccional / Base' },
   { value: 'departamento', label: 'Departamento' },
-  { value: 'municipio', label: 'Municipio' },
-  { value: 'estado', label: 'Estado' },
-  { value: 'unidad', label: 'Unidad / Ambulancia' },
+  { value: 'distrito', label: 'Distrito' },
+  { value: 'equipo', label: 'Equipo / Unidad' },
+  { value: 'genero', label: 'Género' },
+  { value: 'grupo_etario', label: 'Grupo etario (Edad)' },
   { value: 'franja_horaria', label: 'Franja horaria (Turno)' },
   { value: 'hora', label: 'Hora del día (00h–23h)' },
   { value: 'dia_semana', label: 'Día de la semana' },
@@ -80,10 +90,10 @@ const STANDARD_DIMENSIONS: Array<{ value: CustomDimensionKey; label: string }> =
 ];
 
 const METRIC_LABELS: Record<CustomMetricKey, string> = {
-  conteo: 'Cantidad de emergencias',
-  pacientes: 'Pacientes atendidos',
-  trasladados: 'Pacientes trasladados',
-  fallecidos: 'Fallecidos reportados',
+  conteo: 'Total emergencias',
+  pacientes: 'Atenciones efectivas',
+  fallecidos: 'Fallecidos / Recuperación',
+  trasladados: 'Trasladados (si aplica)',
 };
 
 function formatNumber(n: number): string {
@@ -95,27 +105,22 @@ function formatPercent(p: number): string {
 }
 
 // ============================================================================
-// 1. VISTA RESUMEN & TENDENCIAS
+// 1. VISTA RESUMEN EJECUTIVO & TENDENCIAS
 // ============================================================================
 export function EmergenciasResumenView({
   records,
+  summary,
   onSelectTipo,
+  onSelectSeccional,
 }: {
   records: NormalizedEmergencia[];
+  summary: ExecutiveEmergenciasSummary;
   onSelectTipo: (tipo: string) => void;
+  onSelectSeccional: (seccional: string) => void;
 }) {
   const timeline = useMemo(() => buildTimelineSeries(records), [records]);
-  const hourly = useMemo(() => buildHourlyDistribution(records), [records]);
-  const topTipos = useMemo(() => aggregateByDimension(records, 'tipo', 'conteo', 8), [records]);
-  const topSeccionales = useMemo(() => aggregateByDimension(records, 'seccional', 'conteo', 8), [records]);
-
-  const peakHour = useMemo(() => {
-    let best = hourly[0];
-    for (const h of hourly) {
-      if (h.total > best.total) best = h;
-    }
-    return best;
-  }, [hourly]);
+  const topTipos = useMemo(() => summary.byTipo.slice(0, 8), [summary.byTipo]);
+  const topSeccionales = useMemo(() => summary.bySeccional.slice(0, 10), [summary.bySeccional]);
 
   const granularityLabel =
     timeline.granularity === 'hora'
@@ -131,15 +136,25 @@ export function EmergenciasResumenView({
         <div className="flex flex-wrap items-baseline justify-between gap-2 mb-4">
           <div>
             <h3 className="text-sm font-semibold text-slate-900">
-              Evolución de emergencias ({granularityLabel})
+              Evolución temporal de emergencias ({granularityLabel})
             </h3>
             <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
-              {formatNumber(records.length)} registros en el período seleccionado
+              {formatNumber(records.length)} registros · {summary.dateMin || '—'} al{' '}
+              {summary.dateMax || '—'}
             </p>
           </div>
-          <span className="text-xs text-slate-500 tabular-nums">
-            Hora pico: <strong className="text-slate-800">{peakHour?.hora || '-'}</strong> ({formatNumber(peakHour?.total || 0)})
-          </span>
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500 tabular-nums">
+            <span>
+              Hora pico: <strong className="text-slate-900">{summary.peakHour?.hora || '—'}</strong> (
+              {formatNumber(summary.peakHour?.total || 0)})
+            </span>
+            {summary.peakDay && (
+              <span>
+                Día pico: <strong className="text-slate-900">{summary.peakDay.label}</strong> (
+                {formatNumber(summary.peakDay.count)})
+              </span>
+            )}
+          </div>
         </div>
 
         <div className="h-72 w-full">
@@ -168,7 +183,7 @@ export function EmergenciasResumenView({
                   tick={{ fontSize: 11, fill: '#64748b' }}
                   tickLine={false}
                   axisLine={false}
-                  width={42}
+                  width={44}
                 />
                 <Tooltip
                   contentStyle={{
@@ -178,7 +193,7 @@ export function EmergenciasResumenView({
                   }}
                   formatter={(val: any, name: any) => [
                     formatNumber(Number(val) || 0),
-                    name === 'total' ? 'Emergencias' : 'Pacientes',
+                    name === 'total' ? 'Total emergencias' : 'Atenciones efectivas',
                   ]}
                 />
                 <Area
@@ -195,7 +210,7 @@ export function EmergenciasResumenView({
         </div>
       </section>
 
-      {/* Fila secundaria: Distribución por Tipo + Distribución por Hora (24h) */}
+      {/* Fila secundaria: Principales tipos + Distribución por Hora (24h) */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <section className="bg-white border border-slate-200 rounded-xl p-5">
           <div className="flex items-baseline justify-between gap-2 mb-4">
@@ -204,25 +219,26 @@ export function EmergenciasResumenView({
                 Principales tipos de emergencia
               </h3>
               <p className="text-xs text-slate-500 mt-0.5">
-                Haz clic en un tipo para filtrar el resto del panel
+                Haz clic en cualquier tipo para filtrar todo el centro estadístico
               </p>
             </div>
+            <span className="text-xs text-slate-500 tabular-nums">
+              {summary.byTipo.length} tipos
+            </span>
           </div>
           <div className="space-y-3">
             {topTipos.map((item, idx) => (
               <button
                 key={item.label}
                 type="button"
-                onClick={() => {
-                  if (!item.label.startsWith('Otros (')) onSelectTipo(item.label);
-                }}
+                onClick={() => onSelectTipo(item.label)}
                 className="w-full text-left group cursor-pointer"
               >
                 <div className="flex items-center justify-between text-xs mb-1 gap-2">
                   <span className="font-medium text-slate-800 group-hover:text-emerald-700 truncate">
                     {item.label}
                   </span>
-                  <span className="text-slate-600 tabular-nums shrink-0">
+                  <span className="text-slate-600 tabular-nums shrink-0 font-mono">
                     <strong className="text-slate-900">{formatNumber(item.count)}</strong> ·{' '}
                     {formatPercent(item.percentage)}
                   </span>
@@ -245,16 +261,16 @@ export function EmergenciasResumenView({
           <div className="flex items-baseline justify-between gap-2 mb-4">
             <div>
               <h3 className="text-sm font-semibold text-slate-900">
-                Distribución por hora del día (00h – 23h)
+                Distribución horaria de despachos (00h – 23h)
               </h3>
               <p className="text-xs text-slate-500 mt-0.5">
-                Hora oficial de El Salvador (UTC-6)
+                Hora oficial de El Salvador (UTC-6) según FECHA DE SALIDA
               </p>
             </div>
           </div>
           <div className="h-64 w-full">
             <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={hourly} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
+              <BarChart data={summary.hourly} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
                 <XAxis
                   dataKey="hora"
@@ -268,33 +284,47 @@ export function EmergenciasResumenView({
                   tick={{ fontSize: 11, fill: '#64748b' }}
                   tickLine={false}
                   axisLine={false}
-                  width={36}
+                  width={40}
                 />
                 <Tooltip
                   contentStyle={{ borderRadius: '8px', border: '1px solid #e2e8f0', fontSize: '12px' }}
                   formatter={(val: any) => [formatNumber(Number(val) || 0), 'Emergencias']}
                 />
-                <Bar dataKey="total" fill="#0f766e" radius={[4, 4, 0, 0]} />
+                <Bar dataKey="total" radius={[4, 4, 0, 0]}>
+                  {summary.hourly.map((entry) => (
+                    <Cell
+                      key={entry.hora}
+                      fill={
+                        entry.horaNum === summary.peakHour?.horaNum && entry.total > 0
+                          ? '#047857'
+                          : '#0f766e'
+                      }
+                      fillOpacity={
+                        entry.horaNum === summary.peakHour?.horaNum && entry.total > 0 ? 1 : 0.72
+                      }
+                    />
+                  ))}
+                </Bar>
               </BarChart>
             </ResponsiveContainer>
           </div>
         </section>
       </div>
 
-      {/* Distribución por Seccional */}
-      {topSeccionales.length > 1 && (
-        <section className="bg-white border border-slate-200 rounded-xl p-5">
+      {/* Fila terciaria: Top Seccionales + Distribución por Día de la Semana y Turnos */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <section className="lg:col-span-7 bg-white border border-slate-200 rounded-xl p-5">
           <div className="flex items-baseline justify-between gap-2 mb-4">
             <div>
               <h3 className="text-sm font-semibold text-slate-900">
-                Emergencias por seccional / base
+                Top {topSeccionales.length} seccionales por volumen operativo
               </h3>
               <p className="text-xs text-slate-500 mt-0.5">
-                Top {topSeccionales.length} seccionales con mayor volumen
+                {summary.seccionalesActivas} seccionales activas · Haz clic en una barra para filtrar
               </p>
             </div>
           </div>
-          <div className="h-64 w-full">
+          <div className="h-72 w-full">
             <ResponsiveContainer width="100%" height="100%">
               <BarChart
                 data={topSeccionales}
@@ -306,34 +336,353 @@ export function EmergenciasResumenView({
                 <YAxis
                   type="category"
                   dataKey="label"
-                  width={150}
+                  width={158}
                   tick={{ fontSize: 11, fill: '#334155' }}
                 />
                 <Tooltip
                   contentStyle={{ borderRadius: '8px', border: '1px solid #e2e8f0', fontSize: '12px' }}
                   formatter={(val: any) => [formatNumber(Number(val) || 0), 'Emergencias']}
                 />
-                <Bar dataKey="count" fill="#047857" radius={[0, 4, 4, 0]} />
+                <Bar
+                  dataKey="count"
+                  fill="#047857"
+                  radius={[0, 4, 4, 0]}
+                  className="cursor-pointer"
+                  onClick={(data: any) => {
+                    if (data?.label) onSelectSeccional(data.label);
+                  }}
+                />
               </BarChart>
             </ResponsiveContainer>
           </div>
         </section>
-      )}
+
+        <section className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-5 flex flex-col justify-between gap-5">
+          <div>
+            <h3 className="text-sm font-semibold text-slate-900">
+              Incidencia por día de la semana
+            </h3>
+            <p className="text-xs text-slate-500 mt-0.5 mb-3">
+              Patrón semanal de demanda de emergencias
+            </p>
+            <div className="h-44 w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={summary.byDiaSemana} margin={{ top: 6, right: 8, left: 0, bottom: 0 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
+                  <XAxis
+                    dataKey="label"
+                    tickFormatter={(v) => String(v).slice(0, 3)}
+                    tick={{ fontSize: 11, fill: '#64748b' }}
+                    tickLine={false}
+                  />
+                  <YAxis allowDecimals={false} tick={{ fontSize: 10, fill: '#64748b' }} width={36} />
+                  <Tooltip
+                    contentStyle={{ borderRadius: '8px', border: '1px solid #e2e8f0', fontSize: '12px' }}
+                    formatter={(val: any) => [formatNumber(Number(val) || 0), 'Emergencias']}
+                  />
+                  <Bar dataKey="count" fill="#2563eb" radius={[4, 4, 0, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          </div>
+
+          <div className="pt-3 border-t border-slate-100 space-y-2">
+            <p className="text-xs font-semibold text-slate-800">Distribución por turno / franja</p>
+            <div className="grid grid-cols-2 gap-2">
+              {summary.byFranja
+                .filter((f) => f.label !== 'Sin hora')
+                .map((f) => (
+                  <div
+                    key={f.label}
+                    className="px-3 py-2 rounded-lg bg-slate-50 border border-slate-200/80"
+                  >
+                    <p className="text-[11px] text-slate-500 truncate">{f.label.split(' ')[0]}</p>
+                    <p className="text-sm font-bold text-slate-900 font-mono tabular-nums mt-0.5">
+                      {formatNumber(f.count)}{' '}
+                      <span className="text-[11px] font-normal text-slate-500">
+                        ({formatPercent(f.percentage)})
+                      </span>
+                    </p>
+                  </div>
+                ))}
+            </div>
+          </div>
+        </section>
+      </div>
     </div>
   );
 }
 
 // ============================================================================
-// 2. VISTA ANÁLISIS POR TIPO DE EMERGENCIA
+// 2. VISTA TERRITORIO, DEMOGRAFÍA Y EQUIPOS (DATOS REALES DE LA API)
+// ============================================================================
+export function EmergenciasTerritorioDemografiaView({
+  summary,
+  onSelectDepartamento,
+  onSelectEquipo,
+}: {
+  summary: ExecutiveEmergenciasSummary;
+  onSelectDepartamento: (depto: string) => void;
+  onSelectEquipo: (equipo: string) => void;
+}) {
+  const topDistritos = useMemo(
+    () => summary.byDistrito.filter((d) => !d.label.startsWith('Otros (')).slice(0, 15),
+    [summary.byDistrito]
+  );
+  const topEquipos = useMemo(
+    () => summary.byEquipo.filter((e) => !e.label.startsWith('Otros (')).slice(0, 15),
+    [summary.byEquipo]
+  );
+
+  return (
+    <div className="space-y-6">
+      {/* Fila 1: 14 Departamentos de El Salvador + Top Distritos */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <section className="lg:col-span-7 bg-white border border-slate-200 rounded-xl p-5">
+          <div className="flex items-baseline justify-between gap-2 mb-4">
+            <div>
+              <h3 className="text-sm font-semibold text-slate-900">
+                Emergencias por departamento (El Salvador)
+              </h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Separado automáticamente desde DISTRITO/DEPTO · Haz clic para filtrar por departamento
+              </p>
+            </div>
+            <span className="text-xs text-slate-500 tabular-nums">
+              {summary.departamentosActivos} deptos.
+            </span>
+          </div>
+          <div className="h-80 w-full">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart
+                data={summary.byDepartamento}
+                layout="vertical"
+                margin={{ top: 4, right: 24, left: 8, bottom: 4 }}
+              >
+                <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" horizontal={false} />
+                <XAxis type="number" allowDecimals={false} tick={{ fontSize: 11, fill: '#64748b' }} />
+                <YAxis
+                  type="category"
+                  dataKey="label"
+                  width={120}
+                  tick={{ fontSize: 11, fill: '#334155' }}
+                />
+                <Tooltip
+                  contentStyle={{ borderRadius: '8px', border: '1px solid #e2e8f0', fontSize: '12px' }}
+                  formatter={(val: any) => [formatNumber(Number(val) || 0), 'Emergencias']}
+                />
+                <Bar
+                  dataKey="count"
+                  fill="#0f766e"
+                  radius={[0, 4, 4, 0]}
+                  className="cursor-pointer"
+                  onClick={(d: any) => {
+                    if (d?.label) onSelectDepartamento(d.label);
+                  }}
+                />
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+        </section>
+
+        <section className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-5 overflow-hidden">
+          <div className="mb-3">
+            <h3 className="text-sm font-semibold text-slate-900">
+              Top 15 distritos con mayor incidencia
+            </h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Distritos extraídos de DISTRITO/DEPTO (sin asterisco de cabecera)
+            </p>
+          </div>
+          <div className="overflow-y-auto max-h-80">
+            <table className="w-full text-xs">
+              <thead className="sticky top-0 bg-slate-50 border-y border-slate-200 text-slate-600">
+                <tr>
+                  <th className="text-left font-medium py-2 px-2.5">Distrito (Depto.)</th>
+                  <th className="text-right font-medium py-2 px-2.5">Eventos</th>
+                  <th className="text-right font-medium py-2 px-2.5">% Total</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {topDistritos.map((d) => (
+                  <tr key={d.label} className="hover:bg-slate-50">
+                    <td className="py-2 px-2.5 font-medium text-slate-800 truncate max-w-[210px]">
+                      {d.label}
+                    </td>
+                    <td className="py-2 px-2.5 text-right font-mono tabular-nums font-semibold text-slate-900">
+                      {formatNumber(d.count)}
+                    </td>
+                    <td className="py-2 px-2.5 text-right font-mono tabular-nums text-slate-600">
+                      {formatPercent(d.percentage)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+
+      {/* Fila 2: Perfil Demográfico (Género + Grupos Etarios) */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <section className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-5">
+          <h3 className="text-sm font-semibold text-slate-900">Distribución por género</h3>
+          <p className="text-xs text-slate-500 mt-0.5 mb-3">
+            Campo oficial GENERO ({formatNumber(summary.total)} registros)
+          </p>
+          <div className="h-56 w-full">
+            <ResponsiveContainer width="100%" height="100%">
+              <PieChart>
+                <Pie
+                  data={summary.byGenero}
+                  dataKey="count"
+                  nameKey="label"
+                  cx="50%"
+                  cy="50%"
+                  innerRadius={52}
+                  outerRadius={84}
+                  paddingAngle={2}
+                >
+                  {summary.byGenero.map((entry, idx) => (
+                    <Cell
+                      key={entry.label}
+                      fill={GENDER_COLORS[entry.label] || CHART_PALETTE[idx % CHART_PALETTE.length]}
+                    />
+                  ))}
+                </Pie>
+                <Tooltip
+                  contentStyle={{ borderRadius: '8px', border: '1px solid #e2e8f0', fontSize: '12px' }}
+                  formatter={(val: any, name: any) => [formatNumber(Number(val) || 0), String(name)]}
+                />
+                <Legend wrapperStyle={{ fontSize: '11px' }} />
+              </PieChart>
+            </ResponsiveContainer>
+          </div>
+          <div className="grid grid-cols-3 gap-2 pt-3 border-t border-slate-100">
+            {summary.byGenero.map((g) => (
+              <div key={g.label} className="text-center p-2 rounded-lg bg-slate-50">
+                <p className="text-[11px] text-slate-500 truncate">{g.label}</p>
+                <p className="text-sm font-bold text-slate-900 font-mono tabular-nums mt-0.5">
+                  {formatPercent(g.percentage)}
+                </p>
+                <p className="text-[10px] text-slate-500 font-mono tabular-nums">
+                  {formatNumber(g.count)}
+                </p>
+              </div>
+            ))}
+          </div>
+        </section>
+
+        <section className="lg:col-span-7 bg-white border border-slate-200 rounded-xl p-5">
+          <div className="flex flex-wrap items-baseline justify-between gap-2 mb-4">
+            <div>
+              <h3 className="text-sm font-semibold text-slate-900">
+                Distribución por grupos etarios (Edad)
+              </h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Rango válido 0–120 años (excluye valores atípicos de digitación del promedio)
+              </p>
+            </div>
+            <span className="text-xs text-slate-600 font-mono tabular-nums">
+              Edad promedio:{' '}
+              <strong className="text-slate-900">
+                {summary.edadPromedio !== null ? `${summary.edadPromedio.toFixed(1)} años` : '—'}
+              </strong>
+            </span>
+          </div>
+          <div className="h-64 w-full">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart data={summary.byGrupoEtario} margin={{ top: 8, right: 12, left: 0, bottom: 16 }}>
+                <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
+                <XAxis
+                  dataKey="label"
+                  tickFormatter={(v) => String(v).split('·')[0].trim()}
+                  tick={{ fontSize: 11, fill: '#475569' }}
+                  tickLine={false}
+                />
+                <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: '#64748b' }} width={42} />
+                <Tooltip
+                  contentStyle={{ borderRadius: '8px', border: '1px solid #e2e8f0', fontSize: '12px' }}
+                  formatter={(val: any) => [formatNumber(Number(val) || 0), 'Personas']}
+                />
+                <Bar dataKey="count" fill="#047857" radius={[4, 4, 0, 0]} />
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+        </section>
+      </div>
+
+      {/* Fila 3: Top Equipos / Unidades */}
+      <section className="bg-white border border-slate-200 rounded-xl p-5">
+        <div className="flex flex-wrap items-baseline justify-between gap-2 mb-3">
+          <div>
+            <h3 className="text-sm font-semibold text-slate-900">
+              Top 15 equipos y unidades operativas con mayor despliegue
+            </h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              {summary.equiposActivos} unidades/ambulancias registradas en el campo EQUIPO
+            </p>
+          </div>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-xs">
+            <thead className="bg-slate-50 border-y border-slate-200 text-slate-600">
+              <tr>
+                <th className="text-left font-medium py-2.5 px-3">Equipo / Unidad</th>
+                <th className="text-right font-medium py-2.5 px-3">Despachos</th>
+                <th className="text-right font-medium py-2.5 px-3">% Total</th>
+                <th className="text-right font-medium py-2.5 px-3">Atenc. efectivas</th>
+                <th className="text-right font-medium py-2.5 px-3">Fallecidos</th>
+                <th className="text-right font-medium py-2.5 px-3">Acción</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {topEquipos.map((eq) => (
+                <tr key={eq.label} className="hover:bg-slate-50">
+                  <td className="py-2.5 px-3 font-mono font-medium text-slate-900">{eq.label}</td>
+                  <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-slate-900">
+                    {formatNumber(eq.count)}
+                  </td>
+                  <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-600">
+                    {formatPercent(eq.percentage)}
+                  </td>
+                  <td className="py-2.5 px-3 text-right font-mono tabular-nums text-emerald-700">
+                    {formatNumber(eq.pacientes)}
+                  </td>
+                  <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-600">
+                    {formatNumber(eq.fallecidos)}
+                  </td>
+                  <td className="py-2.5 px-3 text-right">
+                    <button
+                      type="button"
+                      onClick={() => onSelectEquipo(eq.label)}
+                      className="text-emerald-700 hover:text-emerald-900 font-medium cursor-pointer whitespace-nowrap"
+                    >
+                      Filtrar
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+  );
+}
+
+// ============================================================================
+// 3. VISTA ANÁLISIS POR TIPO DE EMERGENCIA
 // ============================================================================
 export function EmergenciasPorTipoView({
   records,
+  summary,
   onSelectTipo,
 }: {
   records: NormalizedEmergencia[];
+  summary: ExecutiveEmergenciasSummary;
   onSelectTipo: (tipo: string) => void;
 }) {
-  const allTipos = useMemo(() => aggregateByDimension(records, 'tipo', 'conteo', 0), [records]);
   const topForPie = useMemo(() => aggregateByDimension(records, 'tipo', 'conteo', 8), [records]);
   const crossByBand = useMemo(
     () => buildCrossTabMatrix(records, 'tipo', 'franja_horaria', 'conteo', 10, 4),
@@ -342,11 +691,41 @@ export function EmergenciasPorTipoView({
 
   return (
     <div className="space-y-6">
+      {/* Resumen por Categoría Operativa */}
+      <section className="bg-white border border-slate-200 rounded-xl p-5">
+        <div className="mb-3">
+          <h3 className="text-sm font-semibold text-slate-900">
+            Resumen por categoría operativa
+          </h3>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Agrupación ejecutiva de los {summary.byTipo.length} tipos de emergencia registrados
+          </p>
+        </div>
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
+          {summary.byCategoria.map((cat) => (
+            <div
+              key={cat.label}
+              className="p-3.5 rounded-lg bg-slate-50 border border-slate-200/80"
+            >
+              <p className="text-xs font-medium text-slate-600 truncate" title={cat.label}>
+                {cat.label}
+              </p>
+              <p className="text-xl font-bold text-slate-900 font-mono tabular-nums mt-1">
+                {formatNumber(cat.count)}
+              </p>
+              <p className="text-[11px] text-slate-500 tabular-nums mt-0.5">
+                {formatPercent(cat.percentage)} del total
+              </p>
+            </div>
+          ))}
+        </div>
+      </section>
+
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         <section className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-5">
           <h3 className="text-sm font-semibold text-slate-900">Participación por tipo</h3>
           <p className="text-xs text-slate-500 mt-0.5 mb-4">
-            Proporción sobre el total filtrado ({formatNumber(records.length)})
+            Top 8 tipos sobre {formatNumber(records.length)} registros filtrados
           </p>
           <div className="h-72 w-full">
             <ResponsiveContainer width="100%" height="100%">
@@ -379,10 +758,10 @@ export function EmergenciasPorTipoView({
           <div className="flex items-baseline justify-between gap-2 mb-3">
             <div>
               <h3 className="text-sm font-semibold text-slate-900">
-                Desglose completo por tipo de emergencia
+                Catálogo completo por tipo de emergencia
               </h3>
               <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
-                {allTipos.length} tipos distintos detectados
+                {summary.byTipo.length} tipos distintos detectados en la API
               </p>
             </div>
           </div>
@@ -393,13 +772,13 @@ export function EmergenciasPorTipoView({
                   <th className="text-left font-medium py-2.5 px-3">Tipo de emergencia</th>
                   <th className="text-right font-medium py-2.5 px-3">Eventos</th>
                   <th className="text-right font-medium py-2.5 px-3">% Total</th>
-                  <th className="text-right font-medium py-2.5 px-3">Pacientes</th>
-                  <th className="text-right font-medium py-2.5 px-3">Trasladados</th>
+                  <th className="text-right font-medium py-2.5 px-3">Efectivas</th>
+                  <th className="text-right font-medium py-2.5 px-3">Fallecidos</th>
                   <th className="text-right font-medium py-2.5 px-3">Acción</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {allTipos.map((row) => (
+                {summary.byTipo.map((row) => (
                   <tr key={row.label} className="hover:bg-slate-50/80 transition-colors">
                     <td className="py-2.5 px-3 font-medium text-slate-900">{row.label}</td>
                     <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-900 font-semibold">
@@ -408,11 +787,11 @@ export function EmergenciasPorTipoView({
                     <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-600">
                       {formatPercent(row.percentage)}
                     </td>
-                    <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-600">
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums text-emerald-700">
                       {formatNumber(row.pacientes)}
                     </td>
-                    <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-600">
-                      {formatNumber(row.trasladados)}
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums text-rose-700">
+                      {row.fallecidos > 0 ? formatNumber(row.fallecidos) : '0'}
                     </td>
                     <td className="py-2.5 px-3 text-right">
                       <button
@@ -482,7 +861,7 @@ export function EmergenciasPorTipoView({
 }
 
 // ============================================================================
-// 3. VISTA COMPARATIVA POR AÑO
+// 4. VISTA COMPARATIVA POR AÑO Y TRIMESTRES
 // ============================================================================
 export function EmergenciasComparativaAnualView({
   allRecords,
@@ -520,6 +899,26 @@ export function EmergenciasComparativaAnualView({
     [allRecords, activeYears]
   );
 
+  // Resumen trimestral para el año más reciente (útil especialmente cuando la API entrega el año en curso)
+  const latestYear = comparison.years[comparison.years.length - 1];
+  const quarterlySummary = useMemo(() => {
+    if (!latestYear) return [];
+    const qs = [
+      { label: 'T1 (Ene – Mar)', months: [1, 2, 3], total: 0 },
+      { label: 'T2 (Abr – Jun)', months: [4, 5, 6], total: 0 },
+      { label: 'T3 (Jul – Sep)', months: [7, 8, 9], total: 0 },
+      { label: 'T4 (Oct – Dic)', months: [10, 11, 12], total: 0 },
+    ];
+    for (const row of comparison.monthlySeries) {
+      const m = Number(row.mesNum);
+      const val = Number(row[`y_${latestYear}`] || 0);
+      const q = qs.find((item) => item.months.includes(m));
+      if (q) q.total += val;
+    }
+    const yearTotal = comparison.yearTotals[latestYear]?.total || 1;
+    return qs.map((q) => ({ ...q, pct: (q.total / yearTotal) * 100 }));
+  }, [comparison, latestYear]);
+
   if (availableYears.length === 0) {
     return (
       <div className="bg-white border border-slate-200 rounded-xl p-10 text-center text-sm text-slate-500">
@@ -528,7 +927,6 @@ export function EmergenciasComparativaAnualView({
     );
   }
 
-  const latestYear = comparison.years[comparison.years.length - 1];
   const prevYear = comparison.years.length >= 2 ? comparison.years[comparison.years.length - 2] : null;
   const latestTotal = latestYear ? comparison.yearTotals[latestYear]?.total || 0 : 0;
   const prevTotal = prevYear ? comparison.yearTotals[prevYear]?.total || 0 : 0;
@@ -537,15 +935,16 @@ export function EmergenciasComparativaAnualView({
 
   return (
     <div className="space-y-6">
-      {/* Selector de años y estilo de gráfica */}
       <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
             <h3 className="text-sm font-semibold text-slate-900">
-              Comparativa interanual de emergencias
+              Comparativa interanual y trimestral de emergencias
             </h3>
             <p className="text-xs text-slate-500 mt-0.5">
-              Selecciona hasta 6 años para comparar mes a mes y por tipo de emergencia
+              {availableYears.length > 1
+                ? 'Selecciona hasta 6 años para comparar mes a mes y por tipo de emergencia'
+                : `La API devuelve actualmente datos del año ${latestYear} (clave datos_actual). Cuando incluya años históricos se habilitará el cruce interanual automático.`}
             </p>
           </div>
           <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
@@ -558,7 +957,7 @@ export function EmergenciasComparativaAnualView({
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              Barras agrupadas
+              Barras
             </button>
             <button
               type="button"
@@ -569,13 +968,13 @@ export function EmergenciasComparativaAnualView({
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              Líneas de tendencia
+              Líneas
             </button>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <span className="text-xs text-slate-500 mr-1">Años a comparar:</span>
+          <span className="text-xs text-slate-500 mr-1">Años disponibles:</span>
           {availableYears.map((y) => {
             const isSelected = activeYears.includes(y);
             const idx = comparison.years.indexOf(y);
@@ -601,38 +1000,49 @@ export function EmergenciasComparativaAnualView({
           })}
         </div>
 
-        {/* Resumen KPI por año seleccionado */}
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 pt-2 border-t border-slate-100">
+        {/* Resumen por año + trimestres del año activo */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-5 gap-3 pt-2 border-t border-slate-100">
           {comparison.years.map((y, idx) => {
             const totals = comparison.yearTotals[y];
             const isLatest = y === latestYear && overallDelta !== null;
             return (
-              <div key={y} className="p-3 rounded-lg bg-slate-50 border border-slate-200/80">
-                <div className="flex items-center justify-between text-xs text-slate-500">
-                  <span className="font-semibold text-slate-800 tabular-nums">{y}</span>
+              <div key={y} className="p-3 rounded-lg bg-emerald-50/70 border border-emerald-200/80">
+                <div className="flex items-center justify-between text-xs text-slate-600">
+                  <span className="font-semibold text-emerald-950 tabular-nums">Año {y}</span>
                   <span
                     className="w-2.5 h-2.5 rounded-xs"
                     style={{ backgroundColor: YEAR_COLORS[idx % YEAR_COLORS.length] }}
                   />
                 </div>
-                <p className="text-xl font-bold text-slate-900 tabular-nums mt-1">
+                <p className="text-xl font-bold text-slate-900 font-mono tabular-nums mt-1">
                   {formatNumber(totals?.total || 0)}
                 </p>
-                <p className="text-[11px] text-slate-500 tabular-nums mt-0.5">
+                <p className="text-[11px] text-slate-600 tabular-nums mt-0.5">
                   {isLatest && overallDelta !== null
                     ? `${overallDelta >= 0 ? '+' : ''}${overallDelta.toFixed(1)}% vs ${prevYear}`
-                    : `${formatNumber(totals?.pacientes || 0)} pacientes`}
+                    : `${formatNumber(totals?.pacientes || 0)} efectivas`}
                 </p>
               </div>
             );
           })}
+          {quarterlySummary.map((q) => (
+            <div key={q.label} className="p-3 rounded-lg bg-slate-50 border border-slate-200/80">
+              <p className="text-xs font-medium text-slate-600">{q.label}</p>
+              <p className="text-xl font-bold text-slate-900 font-mono tabular-nums mt-1">
+                {formatNumber(q.total)}
+              </p>
+              <p className="text-[11px] text-slate-500 font-mono tabular-nums mt-0.5">
+                {formatPercent(q.pct)} de {latestYear}
+              </p>
+            </div>
+          ))}
         </div>
       </div>
 
       {/* Gráfica mensual comparativa */}
       <section className="bg-white border border-slate-200 rounded-xl p-5">
         <h3 className="text-sm font-semibold text-slate-900 mb-1">
-          Comparativa mensual (Enero – Diciembre)
+          Comportamiento mensual (Enero – Diciembre)
         </h3>
         <p className="text-xs text-slate-500 mb-4">
           Total de emergencias registradas por mes en cada año seleccionado
@@ -643,7 +1053,7 @@ export function EmergenciasComparativaAnualView({
               <BarChart data={comparison.monthlySeries} margin={{ top: 8, right: 16, left: 0, bottom: 0 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
                 <XAxis dataKey="mes" tick={{ fontSize: 11, fill: '#64748b' }} />
-                <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: '#64748b' }} width={42} />
+                <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: '#64748b' }} width={44} />
                 <Tooltip
                   contentStyle={{ borderRadius: '8px', border: '1px solid #e2e8f0', fontSize: '12px' }}
                   formatter={(val: any, name: any) => [
@@ -658,7 +1068,7 @@ export function EmergenciasComparativaAnualView({
                     dataKey={`y_${y}`}
                     name={`y_${y}`}
                     fill={YEAR_COLORS[idx % YEAR_COLORS.length]}
-                    radius={[3, 3, 0, 0]}
+                    radius={[4, 4, 0, 0]}
                   />
                 ))}
               </BarChart>
@@ -666,7 +1076,7 @@ export function EmergenciasComparativaAnualView({
               <LineChart data={comparison.monthlySeries} margin={{ top: 8, right: 16, left: 0, bottom: 0 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
                 <XAxis dataKey="mes" tick={{ fontSize: 11, fill: '#64748b' }} />
-                <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: '#64748b' }} width={42} />
+                <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: '#64748b' }} width={44} />
                 <Tooltip
                   contentStyle={{ borderRadius: '8px', border: '1px solid #e2e8f0', fontSize: '12px' }}
                   formatter={(val: any, name: any) => [
@@ -697,17 +1107,17 @@ export function EmergenciasComparativaAnualView({
       <section className="bg-white border border-slate-200 rounded-xl p-5">
         <div className="mb-3">
           <h3 className="text-sm font-semibold text-slate-900">
-            Variación interanual por tipo de emergencia
+            Acumulado anual por tipo de emergencia
           </h3>
           <p className="text-xs text-slate-500 mt-0.5">
             {prevYear
               ? `Comparación directa de cada tipo entre ${prevYear} y ${latestYear}`
-              : 'Distribución anual por tipo de emergencia'}
+              : `Distribución anual completa del año ${latestYear}`}
           </p>
         </div>
-        <div className="overflow-x-auto">
+        <div className="overflow-x-auto max-h-96 overflow-y-auto">
           <table className="w-full text-xs">
-            <thead className="bg-slate-50 border-y border-slate-200 text-slate-600">
+            <thead className="sticky top-0 bg-slate-50 border-y border-slate-200 text-slate-600">
               <tr>
                 <th className="text-left font-medium py-2.5 px-3">Tipo de emergencia</th>
                 {comparison.years.map((y) => (
@@ -770,7 +1180,7 @@ export function EmergenciasComparativaAnualView({
 }
 
 // ============================================================================
-// 4. VISTA ESTADÍSTICAS PERSONALIZADAS + VISTAS GUARDADAS
+// 5. VISTA ESTADÍSTICAS PERSONALIZADAS + VISTAS GUARDADAS
 // ============================================================================
 export function EmergenciasPersonalizadasView({
   records,
@@ -843,15 +1253,14 @@ export function EmergenciasPersonalizadasView({
 
   return (
     <div className="space-y-6">
-      {/* Constructor interactivo */}
       <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h3 className="text-sm font-semibold text-slate-900">
-              Constructor de estadísticas personalizadas
+              Constructor de análisis personalizado
             </h3>
             <p className="text-xs text-slate-500 mt-0.5">
-              Agrupa por cualquier campo de la API, cruza dos variables y guarda tus reportes favoritos
+              Cruza cualquier variable (Departamento, Distrito, Género, Grupo Etario, Equipo, Tipo, Turno) y guarda vistas en Supabase
             </p>
           </div>
           <button
@@ -864,20 +1273,19 @@ export function EmergenciasPersonalizadasView({
           </button>
         </div>
 
-        {/* Formulario inline para guardar vista */}
         {showSaveForm && (
           <form
             onSubmit={handleSaveSubmit}
             className="p-4 rounded-lg bg-slate-50 border border-slate-200 grid grid-cols-1 md:grid-cols-12 gap-3 items-end"
           >
             <div className="md:col-span-4 space-y-1">
-              <label className="block text-xs font-medium text-slate-700">Nombre del reporte</label>
+              <label className="block text-xs font-medium text-slate-700">Nombre de la vista</label>
               <input
                 type="text"
                 required
                 value={viewName}
                 onChange={(e) => setViewName(e.target.value)}
-                placeholder="Ej. Accidentes nocturnos por seccional"
+                placeholder="Ej. Accidentes de tránsito por departamento y turno"
                 className="w-full px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-600"
               />
             </div>
@@ -923,7 +1331,6 @@ export function EmergenciasPersonalizadasView({
           </form>
         )}
 
-        {/* Controles del constructor */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
           <div className="space-y-1">
             <label className="block text-xs font-medium text-slate-700">Agrupar por (Eje principal)</label>
@@ -934,7 +1341,7 @@ export function EmergenciasPersonalizadasView({
               }
               className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-emerald-600"
             >
-              <optgroup label="Campos estandarizados">
+              <optgroup label="Dimensiones del centro estadístico">
                 {allDimensions.standard.map((d) => (
                   <option key={d.value} value={d.value}>
                     {d.label}
@@ -966,7 +1373,7 @@ export function EmergenciasPersonalizadasView({
               className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-emerald-600"
             >
               <option value="">Sin cruce secundario</option>
-              <optgroup label="Campos estandarizados">
+              <optgroup label="Dimensiones del centro estadístico">
                 {allDimensions.standard.map((d) => (
                   <option key={d.value} value={d.value}>
                     {d.label}
@@ -994,9 +1401,9 @@ export function EmergenciasPersonalizadasView({
               }
               className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-emerald-600"
             >
-              {Object.entries(METRIC_LABELS).map(([k, label]) => (
+              {(['conteo', 'pacientes', 'fallecidos'] as CustomMetricKey[]).map((k) => (
                 <option key={k} value={k}>
-                  {label}
+                  {METRIC_LABELS[k]}
                 </option>
               ))}
             </select>
@@ -1035,7 +1442,6 @@ export function EmergenciasPersonalizadasView({
         </div>
       </section>
 
-      {/* Vistas guardadas */}
       {savedViews.length > 0 && (
         <section className="bg-white border border-slate-200 rounded-xl p-5">
           <h3 className="text-sm font-semibold text-slate-900 mb-3">
@@ -1087,7 +1493,6 @@ export function EmergenciasPersonalizadasView({
         </section>
       )}
 
-      {/* Visualización generada */}
       <section className="bg-white border border-slate-200 rounded-xl p-5">
         <div className="flex flex-wrap items-baseline justify-between gap-2 mb-4">
           <div>
@@ -1120,7 +1525,7 @@ export function EmergenciasPersonalizadasView({
                   <YAxis
                     type="category"
                     dataKey="label"
-                    width={165}
+                    width={175}
                     tick={{ fontSize: 11, fill: '#334155' }}
                   />
                   <Tooltip
@@ -1139,7 +1544,7 @@ export function EmergenciasPersonalizadasView({
                     height={56}
                     tick={{ fontSize: 10, fill: '#475569' }}
                   />
-                  <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: '#64748b' }} width={42} />
+                  <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: '#64748b' }} width={44} />
                   <Tooltip
                     contentStyle={{ borderRadius: '8px', border: '1px solid #e2e8f0', fontSize: '12px' }}
                     formatter={(val: any) => [formatNumber(Number(val) || 0), METRIC_LABELS[config.metric]]}
@@ -1156,7 +1561,7 @@ export function EmergenciasPersonalizadasView({
                     height={56}
                     tick={{ fontSize: 10, fill: '#475569' }}
                   />
-                  <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: '#64748b' }} width={42} />
+                  <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: '#64748b' }} width={44} />
                   <Tooltip
                     contentStyle={{ borderRadius: '8px', border: '1px solid #e2e8f0', fontSize: '12px' }}
                     formatter={(val: any) => [formatNumber(Number(val) || 0), METRIC_LABELS[config.metric]]}
@@ -1173,7 +1578,7 @@ export function EmergenciasPersonalizadasView({
                     height={56}
                     tick={{ fontSize: 10, fill: '#475569' }}
                   />
-                  <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: '#64748b' }} width={42} />
+                  <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: '#64748b' }} width={44} />
                   <Tooltip
                     contentStyle={{ borderRadius: '8px', border: '1px solid #e2e8f0', fontSize: '12px' }}
                     formatter={(val: any) => [formatNumber(Number(val) || 0), METRIC_LABELS[config.metric]]}
@@ -1215,7 +1620,6 @@ export function EmergenciasPersonalizadasView({
         </div>
       </section>
 
-      {/* Tabla pivote o tabla de resumen */}
       <section className="bg-white border border-slate-200 rounded-xl p-5">
         <h3 className="text-sm font-semibold text-slate-900 mb-3">
           {crossTab ? 'Tabla pivote cruzada' : 'Tabla resumen de resultados'}
@@ -1257,8 +1661,8 @@ export function EmergenciasPersonalizadasView({
                   <th className="text-left font-medium py-2.5 px-3">Categoría</th>
                   <th className="text-right font-medium py-2.5 px-3">{METRIC_LABELS[config.metric]}</th>
                   <th className="text-right font-medium py-2.5 px-3">% Participación</th>
-                  <th className="text-right font-medium py-2.5 px-3">Registros</th>
-                  <th className="text-right font-medium py-2.5 px-3">Pacientes</th>
+                  <th className="text-right font-medium py-2.5 px-3">Atenc. efectivas</th>
+                  <th className="text-right font-medium py-2.5 px-3">Fallecidos</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -1271,11 +1675,11 @@ export function EmergenciasPersonalizadasView({
                     <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-600">
                       {formatPercent(item.percentage)}
                     </td>
-                    <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-600">
-                      {formatNumber(item.count)}
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums text-emerald-700">
+                      {formatNumber(item.pacientes)}
                     </td>
                     <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-600">
-                      {formatNumber(item.pacientes)}
+                      {formatNumber(item.fallecidos)}
                     </td>
                   </tr>
                 ))}
@@ -1289,9 +1693,17 @@ export function EmergenciasPersonalizadasView({
 }
 
 // ============================================================================
-// 5. VISTA TABLA DETALLADA DE REGISTROS + MODO CAMPOS REALES API + EXPORTACIÓN
+// 6. VISTA TABLA DETALLADA DE REGISTROS (ESTRUCTURADA + CAMPOS DIRECTOS API)
 // ============================================================================
-type SortField = 'fecha' | 'tipo' | 'seccional' | 'departamento' | 'estado' | 'pacientes' | `raw:${string}`;
+type SortField =
+  | 'fecha'
+  | 'tipo'
+  | 'seccional'
+  | 'departamento'
+  | 'equipo'
+  | 'edad'
+  | 'genero'
+  | `raw:${string}`;
 
 function formatCellRaw(val: any): string {
   if (val === null || val === undefined || val === '') return '—';
@@ -1307,33 +1719,25 @@ export function EmergenciasTablaView({
   records,
   rawKeys,
   schema,
+  onOpenPdfModal,
 }: {
   records: NormalizedEmergencia[];
   rawKeys: string[];
   schema?: ApiSchemaSummary | null;
+  onOpenPdfModal: () => void;
 }) {
-  // Si la API trae campos que no coinciden con los estándar principales, iniciar en modo columnas directas de la API
-  const autoPreferApiCols = Boolean(
-    rawKeys.length > 0 && schema && !schema.hasStandardMatches
-  );
-  const [tableMode, setTableMode] = useState<'auto_api' | 'estandar'>(
-    autoPreferApiCols ? 'auto_api' : 'auto_api'
-  );
+  const [tableMode, setTableMode] = useState<'estructurada' | 'auto_api'>('estructurada');
   const [sortField, setSortField] = useState<SortField>('fecha');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
   const [selectedApiCols, setSelectedApiCols] = useState<string[]>([]);
-  const [extraCols, setExtraCols] = useState<string[]>([]);
   const [showColPicker, setShowColPicker] = useState(false);
   const [detailRow, setDetailRow] = useState<NormalizedEmergencia | null>(null);
 
-  // Columnas directas visibles por defecto: prioriza las que tienen datos reales (hasta 10 columnas)
   const defaultApiCols = useMemo(() => {
     if (schema && schema.profiles.length > 0) {
-      const withData = schema.profiles
-        .filter((p) => p.nonEmptyCount > 0)
-        .map((p) => p.key);
+      const withData = schema.profiles.filter((p) => p.nonEmptyCount > 0).map((p) => p.key);
       return (withData.length > 0 ? withData : rawKeys).slice(0, 10);
     }
     return rawKeys.slice(0, 10);
@@ -1351,7 +1755,7 @@ export function EmergenciasTablaView({
       setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
     } else {
       setSortField(field);
-      setSortDir(field === 'fecha' || field === 'pacientes' ? 'desc' : 'asc');
+      setSortDir(field === 'fecha' || field === 'edad' ? 'desc' : 'asc');
     }
     setPage(1);
   };
@@ -1382,11 +1786,13 @@ export function EmergenciasTablaView({
         case 'seccional':
           return a.seccional.localeCompare(b.seccional, 'es') * mult;
         case 'departamento':
-          return a.departamento.localeCompare(b.departamento, 'es') * mult;
-        case 'estado':
-          return a.estado.localeCompare(b.estado, 'es') * mult;
-        case 'pacientes':
-          return (a.pacientes - b.pacientes) * mult;
+          return `${a.departamento} ${a.distrito}`.localeCompare(`${b.departamento} ${b.distrito}`, 'es') * mult;
+        case 'equipo':
+          return a.equipo.localeCompare(b.equipo, 'es', { numeric: true }) * mult;
+        case 'genero':
+          return a.genero.localeCompare(b.genero, 'es') * mult;
+        case 'edad':
+          return ((a.edadNum ?? -1) - (b.edadNum ?? -1)) * mult;
         default:
           return 0;
       }
@@ -1402,38 +1808,17 @@ export function EmergenciasTablaView({
   }, [sortedRecords, safePage, pageSize]);
 
   const toggleColumn = (col: string) => {
-    if (isApiColsMode) {
-      setSelectedApiCols((prev) => {
-        const base = prev.length > 0 ? prev : defaultApiCols;
-        if (base.includes(col)) {
-          return base.length > 1 ? base.filter((c) => c !== col) : base;
-        }
-        return [...base, col];
-      });
-    } else {
-      setExtraCols((prev) =>
-        prev.includes(col) ? prev.filter((c) => c !== col) : [...prev, col].slice(0, 10)
-      );
-    }
-  };
-
-  const selectAllApiCols = () => {
-    if (isApiColsMode) {
-      setSelectedApiCols([...rawKeys]);
-    }
-  };
-
-  const resetApiCols = () => {
-    if (isApiColsMode) {
-      setSelectedApiCols([]);
-    } else {
-      setExtraCols([]);
-    }
+    setSelectedApiCols((prev) => {
+      const base = prev.length > 0 ? prev : defaultApiCols;
+      if (base.includes(col)) {
+        return base.length > 1 ? base.filter((c) => c !== col) : base;
+      }
+      return [...base, col];
+    });
   };
 
   return (
     <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-      {/* Barra superior de la tabla */}
       <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-3">
           <div className="text-xs text-slate-600 tabular-nums">
@@ -1445,6 +1830,17 @@ export function EmergenciasTablaView({
             <div className="inline-flex items-center p-0.5 bg-slate-100 rounded-lg text-[11px]">
               <button
                 type="button"
+                onClick={() => setTableMode('estructurada')}
+                className={`px-2.5 py-1 font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                  !isApiColsMode
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Vista estructurada
+              </button>
+              <button
+                type="button"
                 onClick={() => setTableMode('auto_api')}
                 className={`px-2.5 py-1 font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
                   isApiColsMode
@@ -1452,25 +1848,14 @@ export function EmergenciasTablaView({
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                Campos reales de la API ({activeApiCols.length}/{rawKeys.length})
-              </button>
-              <button
-                type="button"
-                onClick={() => setTableMode('estandar')}
-                className={`px-2.5 py-1 font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-                  !isApiColsMode
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                Vista resumida
+                Columnas originales API ({activeApiCols.length})
               </button>
             </div>
           )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2 relative">
-          {rawKeys.length > 0 && (
+          {isApiColsMode && rawKeys.length > 0 && (
             <div className="relative">
               <button
                 type="button"
@@ -1478,9 +1863,7 @@ export function EmergenciasTablaView({
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Columns className="w-3.5 h-3.5" />
-                {isApiColsMode
-                  ? `Columnas (${activeApiCols.length}/${rawKeys.length})`
-                  : `Columnas API ${extraCols.length > 0 ? `(+${extraCols.length})` : ''}`}
+                Columnas ({activeApiCols.length}/{rawKeys.length})
               </button>
 
               {showColPicker && (
@@ -1497,52 +1880,55 @@ export function EmergenciasTablaView({
                       <X className="w-3.5 h-3.5" />
                     </button>
                   </div>
-                  <div className="flex items-center gap-2 mb-2 text-[11px]">
-                    {isApiColsMode && (
-                      <button
-                        type="button"
-                        onClick={selectAllApiCols}
-                        className="text-emerald-700 hover:text-emerald-900 font-medium cursor-pointer"
-                      >
-                        Mostrar todas
-                      </button>
-                    )}
+                  <div className="flex items-center gap-3 mb-2 text-[11px]">
                     <button
                       type="button"
-                      onClick={resetApiCols}
+                      onClick={() => setSelectedApiCols([...rawKeys])}
+                      className="text-emerald-700 hover:text-emerald-900 font-medium cursor-pointer"
+                    >
+                      Mostrar todas
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedApiCols([])}
                       className="text-slate-500 hover:text-slate-800 cursor-pointer"
                     >
                       Restablecer
                     </button>
                   </div>
                   <div className="space-y-1.5">
-                    {rawKeys.map((k) => {
-                      const checked = isApiColsMode
-                        ? activeApiCols.includes(k)
-                        : extraCols.includes(k);
-                      return (
-                        <label
-                          key={k}
-                          className="flex items-center justify-between gap-2 text-xs text-slate-700 cursor-pointer hover:text-slate-950"
-                        >
-                          <span className="flex items-center gap-2 min-w-0">
-                            <input
-                              type="checkbox"
-                              checked={checked}
-                              onChange={() => toggleColumn(k)}
-                              className="rounded border-slate-300 text-emerald-700 focus:ring-emerald-600 shrink-0"
-                            />
-                            <span className="truncate">{formatRawFieldLabel(k)}</span>
-                          </span>
-                          <span className="font-mono text-[10px] text-slate-400 shrink-0">{k}</span>
-                        </label>
-                      );
-                    })}
+                    {rawKeys.map((k) => (
+                      <label
+                        key={k}
+                        className="flex items-center justify-between gap-2 text-xs text-slate-700 cursor-pointer hover:text-slate-950"
+                      >
+                        <span className="flex items-center gap-2 min-w-0">
+                          <input
+                            type="checkbox"
+                            checked={activeApiCols.includes(k)}
+                            onChange={() => toggleColumn(k)}
+                            className="rounded border-slate-300 text-emerald-700 focus:ring-emerald-600 shrink-0"
+                          />
+                          <span className="truncate">{formatRawFieldLabel(k)}</span>
+                        </span>
+                        <span className="font-mono text-[10px] text-slate-400 shrink-0">{k}</span>
+                      </label>
+                    ))}
                   </div>
                 </div>
               )}
             </div>
           )}
+
+          <button
+            type="button"
+            onClick={onOpenPdfModal}
+            disabled={sortedRecords.length === 0}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+          >
+            <FileText className="w-3.5 h-3.5 text-emerald-700" />
+            PDF
+          </button>
 
           <button
             type="button"
@@ -1561,7 +1947,7 @@ export function EmergenciasTablaView({
             onClick={() =>
               exportEmergenciasToExcel(
                 sortedRecords,
-                isApiColsMode ? activeApiCols : extraCols,
+                isApiColsMode ? activeApiCols : [],
                 'estadisticas_emergencias',
                 isApiColsMode
               )
@@ -1570,12 +1956,11 @@ export function EmergenciasTablaView({
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
           >
             <FileSpreadsheet className="w-3.5 h-3.5" />
-            Exportar Excel
+            Excel
           </button>
         </div>
       </div>
 
-      {/* Tabla */}
       <div className="overflow-x-auto">
         {isApiColsMode ? (
           <table className="w-full text-xs">
@@ -1613,7 +1998,7 @@ export function EmergenciasTablaView({
                         <td
                           key={col}
                           className="py-2.5 px-3 text-slate-700 max-w-[220px] truncate"
-                          title={str.length > 28 ? str : undefined}
+                          title={str.length > 26 ? str : undefined}
                         >
                           {str}
                         </td>
@@ -1638,7 +2023,6 @@ export function EmergenciasTablaView({
           <table className="w-full text-xs">
             <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
               <tr>
-                <th className="text-left font-medium py-2.5 px-3 whitespace-nowrap">ID</th>
                 <th className="text-left font-medium py-2.5 px-3 whitespace-nowrap">
                   <button
                     type="button"
@@ -1672,77 +2056,93 @@ export function EmergenciasTablaView({
                     onClick={() => toggleSort('departamento')}
                     className="inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer"
                   >
-                    Ubicación <ArrowUpDown className="w-3 h-3" />
+                    Departamento / Distrito <ArrowUpDown className="w-3 h-3" />
                   </button>
                 </th>
                 <th className="text-left font-medium py-2.5 px-3 whitespace-nowrap">
                   <button
                     type="button"
-                    onClick={() => toggleSort('estado')}
+                    onClick={() => toggleSort('equipo')}
                     className="inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer"
                   >
-                    Estado <ArrowUpDown className="w-3 h-3" />
+                    Equipo <ArrowUpDown className="w-3 h-3" />
+                  </button>
+                </th>
+                <th className="text-left font-medium py-2.5 px-3 whitespace-nowrap">
+                  <button
+                    type="button"
+                    onClick={() => toggleSort('genero')}
+                    className="inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer"
+                  >
+                    Género <ArrowUpDown className="w-3 h-3" />
                   </button>
                 </th>
                 <th className="text-right font-medium py-2.5 px-3 whitespace-nowrap">
                   <button
                     type="button"
-                    onClick={() => toggleSort('pacientes')}
+                    onClick={() => toggleSort('edad')}
                     className="inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer"
                   >
-                    Pacientes <ArrowUpDown className="w-3 h-3" />
+                    Edad <ArrowUpDown className="w-3 h-3" />
                   </button>
                 </th>
-                {extraCols.map((col) => (
-                  <th key={col} className="text-left font-medium py-2.5 px-3 whitespace-nowrap font-mono">
-                    {col}
-                  </th>
-                ))}
+                <th className="text-left font-medium py-2.5 px-3 whitespace-nowrap">Paciente</th>
                 <th className="text-right font-medium py-2.5 px-3 whitespace-nowrap">Detalle</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {pageSlice.length === 0 ? (
                 <tr>
-                  <td colSpan={8 + extraCols.length} className="py-12 text-center text-slate-400">
+                  <td colSpan={9} className="py-12 text-center text-slate-400">
                     No hay registros para mostrar con los filtros actuales.
                   </td>
                 </tr>
               ) : (
                 pageSlice.map((row, idx) => (
                   <tr key={`${row.id}-${idx}`} className="hover:bg-slate-50/80 transition-colors">
-                    <td className="py-2.5 px-3 font-mono tabular-nums text-slate-600 whitespace-nowrap">
-                      {row.id}
-                    </td>
                     <td className="py-2.5 px-3 font-mono tabular-nums text-slate-900 whitespace-nowrap">
                       {row.fechaISO || '—'}
                       {row.hora24 ? <span className="text-slate-500 ml-1.5">{row.hora24}</span> : null}
                     </td>
-                    <td className="py-2.5 px-3 max-w-xs">
-                      <div className="font-medium text-slate-900 truncate">{row.tipo}</div>
-                      {row.subtipo && (
-                        <div className="text-[11px] text-slate-500 truncate">{row.subtipo}</div>
-                      )}
+                    <td className="py-2.5 px-3 max-w-[230px]">
+                      <div className="font-medium text-slate-900 truncate" title={row.tipo}>
+                        {row.tipo}
+                      </div>
+                      <div
+                        className={`text-[11px] truncate ${
+                          row.condicionAtencion === 'Fallecido / Recuperación'
+                            ? 'text-rose-700 font-medium'
+                            : row.condicionAtencion === 'Falsa alarma' ||
+                              row.condicionAtencion === 'No atendido'
+                            ? 'text-amber-700'
+                            : 'text-slate-500'
+                        }`}
+                      >
+                        {row.categoriaOperativa}
+                      </div>
                     </td>
                     <td className="py-2.5 px-3 text-slate-700 whitespace-nowrap">{row.seccional}</td>
-                    <td className="py-2.5 px-3 max-w-xs">
-                      <div className="text-slate-800 truncate">{row.departamento}</div>
-                      {row.ubicacion && row.ubicacion !== row.departamento && (
-                        <div className="text-[11px] text-slate-500 truncate">{row.ubicacion}</div>
+                    <td className="py-2.5 px-3 max-w-[200px]">
+                      <div className="text-slate-900 font-medium truncate">{row.departamento}</div>
+                      {row.distrito && (
+                        <div className="text-[11px] text-slate-500 truncate">{row.distrito}</div>
                       )}
                     </td>
-                    <td className="py-2.5 px-3 text-slate-700 whitespace-nowrap">{row.estado}</td>
-                    <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-900">
-                      {formatNumber(row.pacientes)}
+                    <td className="py-2.5 px-3 font-mono text-slate-700 whitespace-nowrap">
+                      {row.equipo || '—'}
                     </td>
-                    {extraCols.map((col) => {
-                      const str = formatCellRaw(row.raw?.[col]);
-                      return (
-                        <td key={col} className="py-2.5 px-3 text-slate-600 max-w-[180px] truncate">
-                          {str}
-                        </td>
-                      );
-                    })}
+                    <td className="py-2.5 px-3 text-slate-700 whitespace-nowrap">
+                      {formatGeneroLabel(row.genero)}
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-900 whitespace-nowrap">
+                      {row.edadNum !== null ? `${row.edadNum}` : row.edadRaw || '—'}
+                    </td>
+                    <td
+                      className="py-2.5 px-3 text-slate-700 max-w-[180px] truncate"
+                      title={row.nombrePaciente || undefined}
+                    >
+                      {row.nombrePaciente || '—'}
+                    </td>
                     <td className="py-2.5 px-3 text-right whitespace-nowrap">
                       <button
                         type="button"
@@ -1804,7 +2204,7 @@ export function EmergenciasTablaView({
         </div>
       </div>
 
-      {/* Modal de detalle completo del registro de la API */}
+      {/* Modal de detalle completo del registro */}
       {detailRow && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4"
@@ -1815,10 +2215,11 @@ export function EmergenciasTablaView({
             <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between gap-3">
               <div className="min-w-0">
                 <h3 className="text-sm font-semibold text-slate-900 truncate">
-                  Detalle del registro #{detailRow.id}
+                  Ficha de emergencia · {detailRow.tipo}
                 </h3>
-                <p className="text-xs text-slate-500 tabular-nums mt-0.5">
-                  {detailRow.fechaISO || 'Sin fecha'} {detailRow.hora24 ? `· ${detailRow.hora24}` : ''} · {detailRow.tipo}
+                <p className="text-xs text-slate-500 font-mono tabular-nums mt-0.5">
+                  {detailRow.fechaISO || 'Sin fecha'} {detailRow.hora24 ? `· ${detailRow.hora24}` : ''} ·{' '}
+                  {detailRow.seccional}
                 </p>
               </div>
               <button
@@ -1830,17 +2231,56 @@ export function EmergenciasTablaView({
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="p-6 max-h-[75vh] overflow-y-auto">
-              <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-3 text-xs">
-                {Object.entries(detailRow.raw || {}).map(([k, v]) => (
-                  <div key={k} className="border-b border-slate-100 pb-2">
-                    <dt className="font-mono text-[11px] text-slate-500">{k}</dt>
-                    <dd className="text-slate-900 font-medium mt-0.5 break-words">
-                      {formatCellRaw(v)}
+            <div className="p-6 max-h-[75vh] overflow-y-auto space-y-5">
+              <div>
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 mb-2">
+                  Campos analizados
+                </p>
+                <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-2.5 text-xs">
+                  <div className="border-b border-slate-100 pb-2">
+                    <dt className="text-slate-500">Categoría / Condición</dt>
+                    <dd className="text-slate-900 font-medium mt-0.5">
+                      {detailRow.categoriaOperativa} · {detailRow.condicionAtencion}
                     </dd>
                   </div>
-                ))}
-              </dl>
+                  <div className="border-b border-slate-100 pb-2">
+                    <dt className="text-slate-500">Ubicación geográfica</dt>
+                    <dd className="text-slate-900 font-medium mt-0.5">
+                      {detailRow.departamento}
+                      {detailRow.distrito ? ` — ${detailRow.distrito}` : ''}
+                    </dd>
+                  </div>
+                  <div className="border-b border-slate-100 pb-2">
+                    <dt className="text-slate-500">Demografía</dt>
+                    <dd className="text-slate-900 font-medium mt-0.5">
+                      {formatGeneroLabel(detailRow.genero)} ·{' '}
+                      {detailRow.edadNum !== null ? `${detailRow.edadNum} años (${detailRow.grupoEtario})` : detailRow.edadRaw || 'Edad N/D'}
+                    </dd>
+                  </div>
+                  <div className="border-b border-slate-100 pb-2">
+                    <dt className="text-slate-500">Equipo / Unidad</dt>
+                    <dd className="text-slate-900 font-mono font-medium mt-0.5">
+                      {detailRow.equipo || '—'}
+                    </dd>
+                  </div>
+                </dl>
+              </div>
+
+              <div>
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 mb-2">
+                  Datos originales recibidos de la API
+                </p>
+                <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-2.5 text-xs">
+                  {Object.entries(detailRow.raw || {}).map(([k, v]) => (
+                    <div key={k} className="border-b border-slate-100 pb-2">
+                      <dt className="font-mono text-[11px] text-slate-500">{k}</dt>
+                      <dd className="text-slate-900 font-medium mt-0.5 break-words">
+                        {formatCellRaw(v)}
+                      </dd>
+                    </div>
+                  ))}
+                </dl>
+              </div>
             </div>
           </div>
         </div>

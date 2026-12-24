@@ -12,6 +12,7 @@ import {
   Filter,
   X,
   CheckCircle2,
+  FileText,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { formatFechaHoraSV } from '../utils/dateUtils';
@@ -27,6 +28,8 @@ import {
   FieldMappingOverrides,
   DEFAULT_FILTERS,
   DEFAULT_CUSTOM_CONFIG,
+  DIAS_SEMANA,
+  GRUPOS_ETARIOS_ORDEN,
   fetchEmergenciasStatus,
   fetchEmergenciasDatos,
   normalizeEmergenciasDataset,
@@ -34,39 +37,47 @@ import {
   saveFieldMappingOverrides,
   resolveDatePresetRange,
   applyEmergenciasFilters,
-  aggregateByDimension,
-  buildHourlyDistribution,
+  computeExecutiveSummary,
+  formatGeneroLabel,
   loadSavedEmergenciaViews,
   saveEmergenciaView,
   deleteEmergenciaView,
 } from '../lib/emergenciasStats';
 import EmergenciasConfigModal from '../components/emergencias/EmergenciasConfigModal';
 import EmergenciasFieldMapperModal from '../components/emergencias/EmergenciasFieldMapperModal';
+import EmergenciasPdfReportModal from '../components/emergencias/EmergenciasPdfReportModal';
 import {
   EmergenciasResumenView,
+  EmergenciasTerritorioDemografiaView,
   EmergenciasPorTipoView,
   EmergenciasComparativaAnualView,
   EmergenciasPersonalizadasView,
   EmergenciasTablaView,
 } from '../components/emergencias/EmergenciasChartsPanel';
 
-type ActiveTab = 'resumen' | 'tipos' | 'anual' | 'personalizadas' | 'tabla';
+type ActiveTab = 'resumen' | 'territorio' | 'tipos' | 'anual' | 'personalizadas' | 'tabla';
 
 const DATE_PRESETS: Array<{ key: DatePresetKey; label: string }> = [
   { key: 'todo', label: 'Todo' },
-  { key: 'hoy', label: 'Hoy' },
-  { key: 'ultimas_24h', label: '24 h' },
+  { key: 'hoy', label: 'Último día' },
   { key: 'ultimos_7d', label: '7 días' },
   { key: 'ultimos_30d', label: '30 días' },
-  { key: 'este_mes', label: 'Este mes' },
+  { key: 'este_mes', label: 'Mes actual' },
   { key: 'mes_anterior', label: 'Mes ant.' },
-  { key: 'este_anio', label: 'Este año' },
-  { key: 'anio_anterior', label: 'Año ant.' },
+  { key: 'este_anio', label: 'Año actual' },
+];
+
+const SHIFT_PRESETS: Array<{ label: string; start: string; end: string }> = [
+  { label: 'Madrugada (00–06h)', start: '00:00', end: '05:59' },
+  { label: 'Mañana (06–12h)', start: '06:00', end: '11:59' },
+  { label: 'Tarde (12–18h)', start: '12:00', end: '17:59' },
+  { label: 'Noche (18–00h)', start: '18:00', end: '23:59' },
+  { label: 'Diurno (06–18h)', start: '06:00', end: '17:59' },
+  { label: 'Nocturno (18–06h)', start: '18:00', end: '05:59' },
 ];
 
 const AUTO_REFRESH_OPTIONS = [
   { seconds: 0, label: 'Manual' },
-  { seconds: 30, label: 'Cada 30s' },
   { seconds: 60, label: 'Cada 1 min' },
   { seconds: 300, label: 'Cada 5 min' },
 ];
@@ -84,6 +95,7 @@ export default function EstadisticasEmergencias() {
   const [statusLoading, setStatusLoading] = useState(true);
   const [showConfigModal, setShowConfigModal] = useState(false);
   const [showFieldMapper, setShowFieldMapper] = useState(false);
+  const [showPdfModal, setShowPdfModal] = useState(false);
 
   const [rawRecords, setRawRecords] = useState<Record<string, any>[]>([]);
   const [mappingOverrides, setMappingOverrides] = useState<FieldMappingOverrides>(() =>
@@ -99,14 +111,13 @@ export default function EstadisticasEmergencias() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('resumen');
   const [filters, setFilters] = useState<EmergenciasFilterState>(DEFAULT_FILTERS);
   const [customConfig, setCustomConfig] = useState<CustomAnalyticsConfig>(DEFAULT_CUSTOM_CONFIG);
-  const [autoRefreshSec, setAutoRefreshSec] = useState<number>(60);
+  const [autoRefreshSec, setAutoRefreshSec] = useState<number>(300);
   const [showAdvancedFilters, setShowAdvancedFilters] = useState<boolean>(true);
 
   const [savedViews, setSavedViews] = useState<SavedEmergenciaView[]>([]);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
   const inFlightRef = useRef(false);
-
   const canConfigure = status?.canConfigure ?? canConfigureLocal;
 
   const showToast = useCallback((msg: string) => {
@@ -204,7 +215,6 @@ export default function EstadisticasEmergencias() {
     };
   }, []);
 
-  // Auto-actualización en tiempo real (solo cuando la pestaña está visible y API configurada)
   useEffect(() => {
     if (!status?.configured || autoRefreshSec <= 0) return;
     const timer = setInterval(() => {
@@ -215,27 +225,63 @@ export default function EstadisticasEmergencias() {
     return () => clearInterval(timer);
   }, [status?.configured, autoRefreshSec, loadData]);
 
-  // Opciones únicas para filtros desplegables
+  // Fecha máxima real del dataset (para que presets como "Último día / 7 días / 30 días" siempre cuadren con los datos reales)
+  const datasetDateBounds = useMemo(() => {
+    let min = '';
+    let max = '';
+    for (const r of records) {
+      if (!r.fechaISO) continue;
+      if (!min || r.fechaISO < min) min = r.fechaISO;
+      if (!max || r.fechaISO > max) max = r.fechaISO;
+    }
+    return { min, max };
+  }, [records]);
+
+  // Catálogos únicos derivados de la API (incluyendo distritos en cascada según departamento)
   const filterOptions = useMemo(() => {
     const tipos = new Set<string>();
+    const categorias = new Set<string>();
     const seccionales = new Set<string>();
     const departamentos = new Set<string>();
-    const estados = new Set<string>();
+    const distritosByDepto = new Map<string, Set<string>>();
+    const allDistritos = new Set<string>();
+    const equipos = new Set<string>();
+    const generos = new Set<string>();
 
     for (const r of records) {
       if (r.tipo) tipos.add(r.tipo);
+      if (r.categoriaOperativa) categorias.add(r.categoriaOperativa);
       if (r.seccional) seccionales.add(r.seccional);
       if (r.departamento) departamentos.add(r.departamento);
-      if (r.estado) estados.add(r.estado);
+      if (r.distrito) {
+        allDistritos.add(r.distrito);
+        if (r.departamento) {
+          let set = distritosByDepto.get(r.departamento);
+          if (!set) {
+            set = new Set<string>();
+            distritosByDepto.set(r.departamento, set);
+          }
+          set.add(r.distrito);
+        }
+      }
+      if (r.equipo) equipos.add(r.equipo);
+      if (r.genero) generos.add(r.genero);
     }
+
+    const activeDistritos = filters.departamento
+      ? Array.from(distritosByDepto.get(filters.departamento) || [])
+      : Array.from(allDistritos);
 
     return {
       tipos: Array.from(tipos).sort((a, b) => a.localeCompare(b, 'es')),
+      categorias: Array.from(categorias).sort((a, b) => a.localeCompare(b, 'es')),
       seccionales: Array.from(seccionales).sort((a, b) => a.localeCompare(b, 'es')),
       departamentos: Array.from(departamentos).sort((a, b) => a.localeCompare(b, 'es')),
-      estados: Array.from(estados).sort((a, b) => a.localeCompare(b, 'es')),
+      distritos: activeDistritos.sort((a, b) => a.localeCompare(b, 'es')),
+      equipos: Array.from(equipos).sort((a, b) => a.localeCompare(b, 'es', { numeric: true })),
+      generos: Array.from(generos).sort((a, b) => a.localeCompare(b, 'es')),
     };
-  }, [records]);
+  }, [records, filters.departamento]);
 
   // Registros filtrados
   const filteredRecords = useMemo(
@@ -243,54 +289,34 @@ export default function EstadisticasEmergencias() {
     [records, filters]
   );
 
-  // KPIs calculados sobre registros filtrados
-  const kpis = useMemo(() => {
-    const total = filteredRecords.length;
-    let totalPacientes = 0;
-    let totalTrasladados = 0;
-    const uniqueDays = new Set<string>();
+  // Resumen ejecutivo integral (alimenta KPIs, gráficas y el generador de Reporte PDF)
+  const executiveSummary = useMemo(
+    () => computeExecutiveSummary(filteredRecords),
+    [filteredRecords]
+  );
 
-    for (const r of filteredRecords) {
-      totalPacientes += r.pacientes;
-      totalTrasladados += r.trasladados;
-      if (r.fechaISO) uniqueDays.add(r.fechaISO);
-    }
-
-    const avgPerDay = uniqueDays.size > 0 ? total / uniqueDays.size : 0;
-    const topTipo = aggregateByDimension(filteredRecords, 'tipo', 'conteo', 1)[0] || null;
-    const hourly = buildHourlyDistribution(filteredRecords);
-    let peakHour = hourly[0];
-    for (const h of hourly) {
-      if (h.total > peakHour.total) peakHour = h;
-    }
-
-    return {
-      total,
-      totalPacientes,
-      totalTrasladados,
-      activeDays: uniqueDays.size,
-      avgPerDay,
-      topTipo,
-      peakHour,
-    };
-  }, [filteredRecords]);
-
-  const hasActiveFilters = useMemo(() => {
-    return Boolean(
-      filters.fechaInicio ||
-        filters.fechaFin ||
-        filters.horaInicio ||
-        filters.horaFin ||
-        filters.tipos.length > 0 ||
-        filters.seccional ||
-        filters.departamento ||
-        filters.estado ||
-        filters.busqueda.trim()
-    );
+  // Conteo de filtros activos
+  const activeFilterCount = useMemo(() => {
+    let n = 0;
+    if (filters.fechaInicio || filters.fechaFin) n++;
+    if (filters.horaInicio || filters.horaFin) n++;
+    if (filters.diaSemana !== '') n++;
+    if (filters.tipos.length > 0) n += filters.tipos.length;
+    if (filters.categoriaOperativa) n++;
+    if (filters.condicionAtencion) n++;
+    if (filters.seccional) n++;
+    if (filters.departamento) n++;
+    if (filters.distrito) n++;
+    if (filters.equipo) n++;
+    if (filters.genero) n++;
+    if (filters.grupoEtario) n++;
+    if (filters.edadMin || filters.edadMax) n++;
+    if (filters.busqueda.trim()) n++;
+    return n;
   }, [filters]);
 
   const applyDatePreset = (preset: DatePresetKey) => {
-    const range = resolveDatePresetRange(preset);
+    const range = resolveDatePresetRange(preset, datasetDateBounds.max || undefined);
     setFilters((prev) => ({
       ...prev,
       preset,
@@ -311,6 +337,28 @@ export default function EstadisticasEmergencias() {
         tipos: exists ? prev.tipos.filter((t) => t !== tipo) : [...prev.tipos, tipo],
       };
     });
+  };
+
+  const handleSelectDepartamento = (depto: string) => {
+    setFilters((prev) => ({
+      ...prev,
+      departamento: prev.departamento === depto ? '' : depto,
+      distrito: '',
+    }));
+  };
+
+  const handleSelectSeccional = (secc: string) => {
+    setFilters((prev) => ({
+      ...prev,
+      seccional: prev.seccional === secc ? '' : secc,
+    }));
+  };
+
+  const handleSelectEquipo = (eq: string) => {
+    setFilters((prev) => ({
+      ...prev,
+      equipo: prev.equipo === eq ? '' : eq,
+    }));
   };
 
   const resetFilters = () => {
@@ -353,14 +401,22 @@ export default function EstadisticasEmergencias() {
 
   return (
     <div className="w-full max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
-      {/* Cabecera principal (3 zonas limpias) */}
+      {/* Cabecera ejecutiva */}
       <header className="flex flex-wrap items-start justify-between gap-4 pb-5 border-b border-slate-200">
         <div className="min-w-0 space-y-1">
           <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900">
-            Estadísticas de Emergencia en Tiempo Real
+            Centro Estadístico de Emergencias en Tiempo Real
           </h1>
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500 tabular-nums">
             <span>Fuente: API REST Cruz Verde (solo lectura)</span>
+            {datasetDateBounds.min && datasetDateBounds.max && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span>
+                  Cobertura: {datasetDateBounds.min} al {datasetDateBounds.max}
+                </span>
+              </>
+            )}
             {meta?.fetchedAt && (
               <>
                 <span aria-hidden="true">·</span>
@@ -370,16 +426,8 @@ export default function EstadisticasEmergencias() {
             {status?.configured && (
               <>
                 <span aria-hidden="true">·</span>
-                <span>
+                <span className="font-medium text-slate-700">
                   {formatInt(filteredRecords.length)} de {formatInt(records.length)} registros
-                </span>
-              </>
-            )}
-            {meta?.truncated && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span className="text-amber-700 font-medium">
-                  Límite de carga alcanzado ({formatInt(meta.count)})
                 </span>
               </>
             )}
@@ -387,6 +435,18 @@ export default function EstadisticasEmergencias() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {status?.configured && records.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowPdfModal(true)}
+              disabled={filteredRecords.length === 0}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+            >
+              <FileText className="w-3.5 h-3.5" />
+              Emitir Reporte PDF
+            </button>
+          )}
+
           {status?.configured && (
             <>
               <select
@@ -406,7 +466,7 @@ export default function EstadisticasEmergencias() {
                 type="button"
                 onClick={() => void loadData(true)}
                 disabled={dataLoading}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${dataLoading ? 'animate-spin' : ''}`} />
                 {dataLoading ? 'Actualizando...' : 'Actualizar'}
@@ -414,14 +474,15 @@ export default function EstadisticasEmergencias() {
             </>
           )}
 
-          {rawKeys.length > 0 && (
+          {canConfigure && rawKeys.length > 0 && (
             <button
               type="button"
               onClick={() => setShowFieldMapper(true)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              title="Revisar o ajustar mapeo de columnas de la API"
             >
               <SlidersHorizontal className="w-3.5 h-3.5" />
-              Adaptar campos ({rawKeys.length})
+              Campos ({rawKeys.length})
             </button>
           )}
 
@@ -429,16 +490,16 @@ export default function EstadisticasEmergencias() {
             <button
               type="button"
               onClick={() => setShowConfigModal(true)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Settings2 className="w-3.5 h-3.5" />
-              Configurar API
+              API
             </button>
           )}
         </div>
       </header>
 
-      {/* Notificación breve de confirmación */}
+      {/* Toast breve */}
       {toastMsg && (
         <div className="flex items-center justify-between gap-3 px-4 py-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-900">
           <div className="flex items-center gap-2">
@@ -473,7 +534,6 @@ export default function EstadisticasEmergencias() {
           <div className="h-72 rounded-xl bg-white border border-slate-200 animate-pulse" />
         </div>
       ) : !status?.configured ? (
-        /* Estado sin credenciales configuradas */
         <section className="bg-white border border-slate-200 rounded-xl p-8 sm:p-12 max-w-2xl mx-auto text-center space-y-4">
           <div className="w-12 h-12 rounded-xl bg-emerald-50 border border-emerald-100 text-emerald-700 flex items-center justify-center mx-auto">
             <Lock className="w-6 h-6" />
@@ -483,9 +543,11 @@ export default function EstadisticasEmergencias() {
               Conecta la API REST de Emergencias
             </h2>
             <p className="text-sm text-slate-600 max-w-lg mx-auto">
-              Para consultar en tiempo real la base de datos de emergencias de Cruz Verde
-              (<span className="font-mono text-xs text-slate-800">cruzverdesv.org/panel/api/v1/datos/emergencias</span>),
-              es necesario ingresar las credenciales de acceso de solo lectura en el servidor.
+              Para consultar en tiempo real la base de datos de emergencias de Cruz Verde (
+              <span className="font-mono text-xs text-slate-800">
+                cruzverdesv.org/panel/api/v1/datos/emergencias
+              </span>
+              ), ingresa las credenciales de solo lectura en el servidor.
             </p>
           </div>
           {canConfigure ? (
@@ -505,13 +567,13 @@ export default function EstadisticasEmergencias() {
           ) : (
             <p className="text-xs text-slate-500 pt-2">
               Solicita a un administrador del sistema que configure el usuario y contraseña de la
-              API REST para habilitar estas estadísticas.
+              API REST para habilitar este centro estadístico.
             </p>
           )}
         </section>
       ) : (
         <>
-          {/* Error de conexión con recuperación directa */}
+          {/* Error de conexión */}
           {dataError && (
             <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 flex flex-wrap items-start justify-between gap-3 text-xs text-rose-900">
               <div className="flex items-start gap-2.5 min-w-0">
@@ -542,9 +604,9 @@ export default function EstadisticasEmergencias() {
             </div>
           )}
 
-          {/* Barra de Filtros: Rango de fecha, rango de hora, tipos, seccional, búsqueda */}
+          {/* Panel de Filtros Avanzados adaptado a los 8 campos reales de la API */}
           <section className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-4">
-            {/* Presets de fecha + botón mostrar/ocultar filtros */}
+            {/* Presets de fecha + controles de colapso/limpieza */}
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg">
                 {DATE_PRESETS.map((p) => (
@@ -564,14 +626,14 @@ export default function EstadisticasEmergencias() {
               </div>
 
               <div className="flex items-center gap-2">
-                {hasActiveFilters && (
+                {activeFilterCount > 0 && (
                   <button
                     type="button"
                     onClick={resetFilters}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 hover:text-slate-950 hover:bg-slate-100 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     <RotateCcw className="w-3.5 h-3.5" />
-                    Limpiar filtros
+                    Limpiar ({activeFilterCount})
                   </button>
                 )}
                 <button
@@ -586,8 +648,8 @@ export default function EstadisticasEmergencias() {
             </div>
 
             {showAdvancedFilters && (
-              <div className="space-y-3 pt-3 border-t border-slate-100">
-                {/* Fila 1: Rango de fecha + Rango de hora + Turnos rápidos */}
+              <div className="space-y-3.5 pt-3 border-t border-slate-100">
+                {/* Fila 1: Fecha desde/hasta, Hora desde/hasta, Día de semana, Búsqueda libre */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3 items-end">
                   <div className="lg:col-span-2 space-y-1">
                     <label className="flex items-center gap-1 text-xs font-medium text-slate-700">
@@ -597,6 +659,8 @@ export default function EstadisticasEmergencias() {
                     <input
                       type="date"
                       value={filters.fechaInicio}
+                      min={datasetDateBounds.min || undefined}
+                      max={datasetDateBounds.max || undefined}
                       onChange={(e) =>
                         setFilters((prev) => ({
                           ...prev,
@@ -616,6 +680,8 @@ export default function EstadisticasEmergencias() {
                     <input
                       type="date"
                       value={filters.fechaFin}
+                      min={datasetDateBounds.min || undefined}
+                      max={datasetDateBounds.max || undefined}
                       onChange={(e) =>
                         setFilters((prev) => ({
                           ...prev,
@@ -657,60 +723,108 @@ export default function EstadisticasEmergencias() {
                     />
                   </div>
 
-                  <div className="lg:col-span-4 space-y-1">
-                    <span className="block text-xs font-medium text-slate-700">
-                      Franjas rápidas de hora
-                    </span>
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => applyShiftHours('06:00', '17:59')}
-                        className={`px-2.5 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                          filters.horaInicio === '06:00' && filters.horaFin === '17:59'
-                            ? 'bg-slate-900 text-white border-slate-900'
-                            : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
-                        }`}
-                      >
-                        Diurno (06–18h)
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => applyShiftHours('18:00', '05:59')}
-                        className={`px-2.5 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                          filters.horaInicio === '18:00' && filters.horaFin === '05:59'
-                            ? 'bg-slate-900 text-white border-slate-900'
-                            : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
-                        }`}
-                      >
-                        Nocturno (18–06h)
-                      </button>
-                      {(filters.horaInicio || filters.horaFin) && (
-                        <button
-                          type="button"
-                          onClick={() => applyShiftHours('', '')}
-                          className="px-2 py-1.5 text-xs text-slate-500 hover:text-slate-900 cursor-pointer whitespace-nowrap"
-                        >
-                          Todas
-                        </button>
-                      )}
+                  <div className="lg:col-span-2 space-y-1">
+                    <label className="block text-xs font-medium text-slate-700">
+                      Día de la semana
+                    </label>
+                    <select
+                      value={filters.diaSemana}
+                      onChange={(e) =>
+                        setFilters((prev) => ({ ...prev, diaSemana: e.target.value }))
+                      }
+                      className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-emerald-600"
+                    >
+                      <option value="">Todos los días</option>
+                      {DIAS_SEMANA.map((d, idx) => (
+                        <option key={d} value={String(idx)}>
+                          {d}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="lg:col-span-2 space-y-1">
+                    <label className="block text-xs font-medium text-slate-700">
+                      Búsqueda rápida
+                    </label>
+                    <div className="relative">
+                      <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="search"
+                        value={filters.busqueda}
+                        onChange={(e) =>
+                          setFilters((prev) => ({ ...prev, busqueda: e.target.value }))
+                        }
+                        placeholder="Paciente, distrito, equipo..."
+                        className="w-full pl-8 pr-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-emerald-600"
+                      />
                     </div>
                   </div>
                 </div>
 
-                {/* Fila 2: Tipo, Seccional, Departamento, Estado, Búsqueda */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+                {/* Franjas rápidas de turno */}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] font-medium text-slate-500 mr-1">Turnos rápidos:</span>
+                  {SHIFT_PRESETS.map((s) => {
+                    const active = filters.horaInicio === s.start && filters.horaFin === s.end;
+                    return (
+                      <button
+                        key={s.label}
+                        type="button"
+                        onClick={() =>
+                          active ? applyShiftHours('', '') : applyShiftHours(s.start, s.end)
+                        }
+                        className={`px-2.5 py-1 text-[11px] font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                          active
+                            ? 'bg-slate-900 text-white border-slate-900'
+                            : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50 hover:text-slate-900'
+                        }`}
+                      >
+                        {s.label}
+                      </button>
+                    );
+                  })}
+                  {(filters.horaInicio || filters.horaFin) && (
+                    <button
+                      type="button"
+                      onClick={() => applyShiftHours('', '')}
+                      className="px-2 py-1 text-[11px] text-slate-500 hover:text-slate-900 cursor-pointer whitespace-nowrap"
+                    >
+                      Quitar horario
+                    </button>
+                  )}
+                </div>
+
+                {/* Fila 2: Operativo y Geográfico (Categoría, Tipo, Condición, Seccional, Departamento, Distrito en cascada) */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5">
+                  <select
+                    aria-label="Filtrar por categoría operativa"
+                    value={filters.categoriaOperativa}
+                    onChange={(e) =>
+                      setFilters((prev) => ({ ...prev, categoriaOperativa: e.target.value }))
+                    }
+                    className="w-full px-2.5 py-2 text-xs bg-white border border-slate-300 rounded-lg text-slate-800 focus:outline-none focus:border-emerald-600"
+                  >
+                    <option value="">Todas las categorías</option>
+                    {filterOptions.categorias.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+
                   <select
                     aria-label="Agregar filtro por tipo de emergencia"
                     value=""
                     onChange={(e) => {
                       if (e.target.value) handleToggleTipoFilter(e.target.value);
                     }}
-                    className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg text-slate-800 focus:outline-none focus:border-emerald-600"
+                    className="w-full px-2.5 py-2 text-xs bg-white border border-slate-300 rounded-lg text-slate-800 focus:outline-none focus:border-emerald-600"
                   >
                     <option value="">
                       {filters.tipos.length > 0
-                        ? `Tipos seleccionados (${filters.tipos.length}) + agregar`
-                        : 'Todos los tipos de emergencia'}
+                        ? `Tipos (${filters.tipos.length}) + agregar`
+                        : `Todos los tipos (${filterOptions.tipos.length})`}
                     </option>
                     {filterOptions.tipos.map((t) => (
                       <option key={t} value={t}>
@@ -720,12 +834,27 @@ export default function EstadisticasEmergencias() {
                   </select>
 
                   <select
+                    aria-label="Filtrar por condición de atención"
+                    value={filters.condicionAtencion}
+                    onChange={(e) =>
+                      setFilters((prev) => ({ ...prev, condicionAtencion: e.target.value }))
+                    }
+                    className="w-full px-2.5 py-2 text-xs bg-white border border-slate-300 rounded-lg text-slate-800 focus:outline-none focus:border-emerald-600"
+                  >
+                    <option value="">Todas las condiciones</option>
+                    <option value="Atención efectiva">Atención efectiva</option>
+                    <option value="Fallecido / Recuperación">Fallecido / Recuperación</option>
+                    <option value="No atendido">No atendido</option>
+                    <option value="Falsa alarma">Falsa alarma</option>
+                  </select>
+
+                  <select
                     aria-label="Filtrar por seccional"
                     value={filters.seccional}
                     onChange={(e) => setFilters((prev) => ({ ...prev, seccional: e.target.value }))}
-                    className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg text-slate-800 focus:outline-none focus:border-emerald-600"
+                    className="w-full px-2.5 py-2 text-xs bg-white border border-slate-300 rounded-lg text-slate-800 focus:outline-none focus:border-emerald-600"
                   >
-                    <option value="">Todas las seccionales</option>
+                    <option value="">Todas las seccionales ({filterOptions.seccionales.length})</option>
                     {filterOptions.seccionales.map((s) => (
                       <option key={s} value={s}>
                         {s}
@@ -737,11 +866,15 @@ export default function EstadisticasEmergencias() {
                     aria-label="Filtrar por departamento"
                     value={filters.departamento}
                     onChange={(e) =>
-                      setFilters((prev) => ({ ...prev, departamento: e.target.value }))
+                      setFilters((prev) => ({
+                        ...prev,
+                        departamento: e.target.value,
+                        distrito: '',
+                      }))
                     }
-                    className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg text-slate-800 focus:outline-none focus:border-emerald-600"
+                    className="w-full px-2.5 py-2 text-xs bg-white border border-slate-300 rounded-lg text-slate-800 focus:outline-none focus:border-emerald-600"
                   >
-                    <option value="">Todos los departamentos</option>
+                    <option value="">Todos los deptos. ({filterOptions.departamentos.length})</option>
                     {filterOptions.departamentos.map((d) => (
                       <option key={d} value={d}>
                         {d}
@@ -750,34 +883,101 @@ export default function EstadisticasEmergencias() {
                   </select>
 
                   <select
-                    aria-label="Filtrar por estado"
-                    value={filters.estado}
-                    onChange={(e) => setFilters((prev) => ({ ...prev, estado: e.target.value }))}
-                    className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg text-slate-800 focus:outline-none focus:border-emerald-600"
+                    aria-label="Filtrar por distrito"
+                    value={filters.distrito}
+                    onChange={(e) => setFilters((prev) => ({ ...prev, distrito: e.target.value }))}
+                    className="w-full px-2.5 py-2 text-xs bg-white border border-slate-300 rounded-lg text-slate-800 focus:outline-none focus:border-emerald-600"
                   >
-                    <option value="">Todos los estados</option>
-                    {filterOptions.estados.map((est) => (
-                      <option key={est} value={est}>
-                        {est}
+                    <option value="">
+                      {filters.departamento
+                        ? `Distritos de ${filters.departamento} (${filterOptions.distritos.length})`
+                        : `Todos los distritos (${filterOptions.distritos.length})`}
+                    </option>
+                    {filterOptions.distritos.map((dist) => (
+                      <option key={dist} value={dist}>
+                        {dist}
                       </option>
                     ))}
                   </select>
+                </div>
 
-                  <div className="relative">
-                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                    <input
-                      type="search"
-                      value={filters.busqueda}
+                {/* Fila 3: Equipo/Unidad + Demografía (Género, Grupo Etario, Rango de Edad Mín/Máx) */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2.5">
+                  <div className="lg:col-span-3">
+                    <select
+                      aria-label="Filtrar por equipo o unidad"
+                      value={filters.equipo}
+                      onChange={(e) => setFilters((prev) => ({ ...prev, equipo: e.target.value }))}
+                      className="w-full px-2.5 py-2 text-xs bg-white border border-slate-300 rounded-lg text-slate-800 focus:outline-none focus:border-emerald-600"
+                    >
+                      <option value="">Todos los equipos ({filterOptions.equipos.length})</option>
+                      {filterOptions.equipos.map((eq) => (
+                        <option key={eq} value={eq}>
+                          Equipo {eq}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="lg:col-span-3">
+                    <select
+                      aria-label="Filtrar por género"
+                      value={filters.genero}
+                      onChange={(e) => setFilters((prev) => ({ ...prev, genero: e.target.value }))}
+                      className="w-full px-2.5 py-2 text-xs bg-white border border-slate-300 rounded-lg text-slate-800 focus:outline-none focus:border-emerald-600"
+                    >
+                      <option value="">Todos los géneros</option>
+                      {filterOptions.generos.map((g) => (
+                        <option key={g} value={g}>
+                          {formatGeneroLabel(g)}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="lg:col-span-3">
+                    <select
+                      aria-label="Filtrar por grupo etario"
+                      value={filters.grupoEtario}
                       onChange={(e) =>
-                        setFilters((prev) => ({ ...prev, busqueda: e.target.value }))
+                        setFilters((prev) => ({ ...prev, grupoEtario: e.target.value }))
                       }
-                      placeholder="Buscar folio, lugar, detalle..."
-                      className="w-full pl-8 pr-3 py-2 text-xs bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-emerald-600"
+                      className="w-full px-2.5 py-2 text-xs bg-white border border-slate-300 rounded-lg text-slate-800 focus:outline-none focus:border-emerald-600"
+                    >
+                      <option value="">Todos los grupos de edad</option>
+                      {GRUPOS_ETARIOS_ORDEN.map((g) => (
+                        <option key={g} value={g}>
+                          {g}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="lg:col-span-3 grid grid-cols-2 gap-2">
+                    <input
+                      type="number"
+                      min={0}
+                      max={120}
+                      value={filters.edadMin}
+                      onChange={(e) => setFilters((prev) => ({ ...prev, edadMin: e.target.value }))}
+                      placeholder="Edad mín."
+                      aria-label="Edad mínima"
+                      className="w-full px-2.5 py-2 text-xs font-mono tabular-nums bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-emerald-600"
+                    />
+                    <input
+                      type="number"
+                      min={0}
+                      max={120}
+                      value={filters.edadMax}
+                      onChange={(e) => setFilters((prev) => ({ ...prev, edadMax: e.target.value }))}
+                      placeholder="Edad máx."
+                      aria-label="Edad máxima"
+                      className="w-full px-2.5 py-2 text-xs font-mono tabular-nums bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-emerald-600"
                     />
                   </div>
                 </div>
 
-                {/* Controles removibles si hay tipos seleccionados */}
+                {/* Tipos seleccionados removibles */}
                 {filters.tipos.length > 0 && (
                   <div className="flex flex-wrap items-center gap-1.5 pt-1">
                     <span className="text-xs text-slate-500">Tipos filtrados:</span>
@@ -798,69 +998,83 @@ export default function EstadisticasEmergencias() {
             )}
           </section>
 
-          {/* Franja de 4 KPIs (Single-elevation, tabular-nums) */}
+          {/* Franja Ejecutiva de 4 KPIs reales (Single-elevation, tabular-nums) */}
           <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <div className="bg-white border border-slate-200 rounded-xl p-4">
               <p className="text-xs font-medium text-slate-500">Total emergencias</p>
-              <p className="text-2xl font-bold text-slate-900 tabular-nums mt-1">
-                {formatInt(kpis.total)}
+              <p className="text-2xl font-bold text-slate-900 font-mono tabular-nums mt-1">
+                {formatInt(executiveSummary.total)}
               </p>
               <p className="text-xs text-slate-500 tabular-nums mt-1">
-                {kpis.activeDays > 0
-                  ? `${kpis.avgPerDay.toFixed(1)} por día activo (${kpis.activeDays} días)`
+                {executiveSummary.activeDays > 0
+                  ? `${executiveSummary.avgPerDay.toFixed(1)} prom./día · ${executiveSummary.activeDays} días activos`
                   : 'Sin días activos en el filtro'}
               </p>
             </div>
 
             <div className="bg-white border border-slate-200 rounded-xl p-4">
-              <p className="text-xs font-medium text-slate-500">Tipo más frecuente</p>
+              <p className="text-xs font-medium text-slate-500">Atenciones efectivas</p>
+              <div className="flex items-baseline gap-2 mt-1">
+                <p className="text-2xl font-bold text-emerald-700 font-mono tabular-nums">
+                  {formatInt(executiveSummary.atencionesEfectivas)}
+                </p>
+                <span className="text-xs font-mono font-semibold text-slate-600 tabular-nums">
+                  ({executiveSummary.tasaEfectividadPct.toFixed(1)}%)
+                </span>
+              </div>
+              <p className="text-xs text-slate-500 tabular-nums mt-1">
+                {formatInt(executiveSummary.noAtendidos)} no atend. ·{' '}
+                {formatInt(executiveSummary.falsasAlarmas)} falsas alarmas
+              </p>
+            </div>
+
+            <div className="bg-white border border-slate-200 rounded-xl p-4">
+              <p className="text-xs font-medium text-slate-500">Fallecidos / Recuperación</p>
+              <div className="flex items-baseline gap-2 mt-1">
+                <p className="text-2xl font-bold text-rose-700 font-mono tabular-nums">
+                  {formatInt(executiveSummary.fallecidos)}
+                </p>
+                <span className="text-xs font-mono text-slate-500 tabular-nums">
+                  ({executiveSummary.total > 0
+                    ? ((executiveSummary.fallecidos / executiveSummary.total) * 100).toFixed(1)
+                    : '0.0'}
+                  %)
+                </span>
+              </div>
               <p
-                className="text-lg font-bold text-slate-900 truncate mt-1.5"
-                title={kpis.topTipo?.label || '—'}
+                className="text-xs text-slate-500 truncate mt-1"
+                title={executiveSummary.topTipo?.label || ''}
               >
-                {kpis.topTipo?.label || '—'}
-              </p>
-              <p className="text-xs text-slate-500 tabular-nums mt-1">
-                {kpis.topTipo
-                  ? `${formatInt(kpis.topTipo.count)} eventos · ${kpis.topTipo.percentage.toFixed(1)}%`
-                  : 'Sin datos'}
+                Principal: {executiveSummary.topTipo?.label || '—'}
               </p>
             </div>
 
             <div className="bg-white border border-slate-200 rounded-xl p-4">
-              <p className="text-xs font-medium text-slate-500">Hora con mayor incidencia</p>
-              <p className="text-2xl font-bold text-slate-900 tabular-nums mt-1">
-                {kpis.peakHour && kpis.peakHour.total > 0 ? kpis.peakHour.hora : '—'}
+              <p className="text-xs font-medium text-slate-500">Perfil demográfico y cobertura</p>
+              <p className="text-2xl font-bold text-slate-900 font-mono tabular-nums mt-1">
+                {executiveSummary.edadPromedio !== null
+                  ? `${executiveSummary.edadPromedio.toFixed(1)} años`
+                  : '—'}
               </p>
               <p className="text-xs text-slate-500 tabular-nums mt-1">
-                {kpis.peakHour && kpis.peakHour.total > 0
-                  ? `${formatInt(kpis.peakHour.total)} emergencias en esa franja`
-                  : 'Sin hora registrada'}
-              </p>
-            </div>
-
-            <div className="bg-white border border-slate-200 rounded-xl p-4">
-              <p className="text-xs font-medium text-slate-500">Pacientes atendidos</p>
-              <p className="text-2xl font-bold text-slate-900 tabular-nums mt-1">
-                {formatInt(kpis.totalPacientes)}
-              </p>
-              <p className="text-xs text-slate-500 tabular-nums mt-1">
-                {formatInt(kpis.totalTrasladados)} trasladados en el período
+                H {executiveSummary.hombrePct.toFixed(0)}% · M {executiveSummary.mujerPct.toFixed(0)}% ·{' '}
+                {executiveSummary.seccionalesActivas} secc. · {executiveSummary.equiposActivos} eq.
               </p>
             </div>
           </section>
 
           {/* Navegación segmentada de vistas */}
           <nav
-            aria-label="Vistas de estadísticas de emergencia"
+            aria-label="Vistas del centro estadístico de emergencias"
             className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-xl w-fit"
           >
             {(
               [
-                { id: 'resumen', label: 'Resumen y Tendencias' },
+                { id: 'resumen', label: 'Resumen Ejecutivo' },
+                { id: 'territorio', label: 'Territorio, Demografía y Equipos' },
                 { id: 'tipos', label: 'Por Tipo de Emergencia' },
-                { id: 'anual', label: 'Comparativa por Año' },
-                { id: 'personalizadas', label: 'Estadísticas Personalizadas' },
+                { id: 'anual', label: 'Comparativa Anual' },
+                { id: 'personalizadas', label: 'Análisis Personalizado' },
                 { id: 'tabla', label: `Tabla de Datos (${formatInt(filteredRecords.length)})` },
               ] as Array<{ id: ActiveTab; label: string }>
             ).map((tab) => (
@@ -889,16 +1103,6 @@ export default function EstadisticasEmergencias() {
               <p className="text-sm font-medium text-slate-800">
                 La API respondió correctamente, pero no devolvió registros de emergencias.
               </p>
-              <p className="text-xs text-slate-500 max-w-xl mx-auto">
-                Verifica que el usuario de la API tenga permisos de consulta sobre emergencias en{' '}
-                <span className="font-mono">cruzverdesv.org/panel</span> o revisa el enlace y el
-                método de autenticación en Configurar API.
-              </p>
-              {meta?.rawTopKeys && meta.rawTopKeys.length > 0 && (
-                <p className="text-[11px] text-slate-500 font-mono">
-                  Claves recibidas en la respuesta: {meta.rawTopKeys.join(', ')}
-                </p>
-              )}
               <div className="flex items-center justify-center gap-2 pt-1">
                 <button
                   type="button"
@@ -915,7 +1119,7 @@ export default function EstadisticasEmergencias() {
                     className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg cursor-pointer"
                   >
                     <Settings2 className="w-3.5 h-3.5" />
-                    Probar en Configurar API
+                    Configurar API
                   </button>
                 )}
               </div>
@@ -939,26 +1143,33 @@ export default function EstadisticasEmergencias() {
               {activeTab === 'resumen' && (
                 <EmergenciasResumenView
                   records={filteredRecords}
+                  summary={executiveSummary}
                   onSelectTipo={handleToggleTipoFilter}
+                  onSelectSeccional={handleSelectSeccional}
+                />
+              )}
+              {activeTab === 'territorio' && (
+                <EmergenciasTerritorioDemografiaView
+                  summary={executiveSummary}
+                  onSelectDepartamento={handleSelectDepartamento}
+                  onSelectEquipo={handleSelectEquipo}
                 />
               )}
               {activeTab === 'tipos' && (
                 <EmergenciasPorTipoView
                   records={filteredRecords}
+                  summary={executiveSummary}
                   onSelectTipo={handleToggleTipoFilter}
                 />
               )}
               {activeTab === 'anual' && (
                 <EmergenciasComparativaAnualView
-                  allRecords={
-                    // En comparativa anual respetamos filtros de tipo/seccional/depto/hora/estado, pero dejamos todos los años disponibles
-                    applyEmergenciasFilters(records, {
-                      ...filters,
-                      preset: 'todo',
-                      fechaInicio: '',
-                      fechaFin: '',
-                    })
-                  }
+                  allRecords={applyEmergenciasFilters(records, {
+                    ...filters,
+                    preset: 'todo',
+                    fechaInicio: '',
+                    fechaFin: '',
+                  })}
                 />
               )}
               {activeTab === 'personalizadas' && (
@@ -979,6 +1190,7 @@ export default function EstadisticasEmergencias() {
                   records={filteredRecords}
                   rawKeys={rawKeys}
                   schema={schema}
+                  onOpenPdfModal={() => setShowPdfModal(true)}
                 />
               )}
             </div>
@@ -986,7 +1198,7 @@ export default function EstadisticasEmergencias() {
         </>
       )}
 
-      {/* Modal seguro de credenciales API (solo Admin / permiso config) */}
+      {/* Modal seguro de credenciales API */}
       <EmergenciasConfigModal
         isOpen={showConfigModal}
         status={status}
@@ -1004,6 +1216,16 @@ export default function EstadisticasEmergencias() {
         overrides={mappingOverrides}
         onClose={() => setShowFieldMapper(false)}
         onApply={handleApplyFieldMapping}
+      />
+
+      {/* Modal de Generador de Reporte PDF Ejecutivo */}
+      <EmergenciasPdfReportModal
+        isOpen={showPdfModal}
+        onClose={() => setShowPdfModal(false)}
+        records={filteredRecords}
+        summary={executiveSummary}
+        filters={filters}
+        issuedBy={userName || user?.email || 'Usuario'}
       />
     </div>
   );

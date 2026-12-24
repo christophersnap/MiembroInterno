@@ -30,6 +30,7 @@ export interface EmergenciasFetchMeta {
   hadPrefixNoise?: boolean;
   rawTopKeys?: string[];
   rawStructureHint?: string;
+  upstreamTimestamp?: string | null;
   fetchedAt: string;
   cached: boolean;
   sourceUrl: string;
@@ -47,6 +48,9 @@ export type CanonicalFieldRole =
   | 'ubicacion'
   | 'estado'
   | 'unidad'
+  | 'nombre'
+  | 'edad'
+  | 'genero'
   | 'pacientes'
   | 'trasladados'
   | 'fallecidos'
@@ -72,6 +76,12 @@ export interface ApiSchemaSummary {
   unmappedPrimary: CanonicalFieldRole[];
 }
 
+export type CondicionAtencion =
+  | 'Atención efectiva'
+  | 'Fallecido / Recuperación'
+  | 'No atendido'
+  | 'Falsa alarma';
+
 export interface NormalizedEmergencia {
   id: string;
   fechaDate: Date | null;
@@ -84,13 +94,24 @@ export interface NormalizedEmergencia {
   mes: number | null; // 1..12
   diaSemana: number | null; // 0=Dom .. 6=Sab
   tipo: string;
+  categoriaOperativa: string;
+  condicionAtencion: CondicionAtencion;
   subtipo: string;
   seccional: string;
   departamento: string;
-  municipio: string;
+  distrito: string;
+  municipio: string; // alias de distrito para compatibilidad
+  distritoDepto: string;
+  esCabecera: boolean;
   ubicacion: string;
   estado: string;
-  unidad: string;
+  equipo: string;
+  unidad: string; // alias de equipo para compatibilidad
+  nombrePaciente: string;
+  edadRaw: string;
+  edadNum: number | null; // 0..120 válido
+  grupoEtario: string;
+  genero: string; // HOMBRE | MUJER | ND | ...
   pacientes: number;
   trasladados: number;
   fallecidos: number;
@@ -116,21 +137,36 @@ export interface EmergenciasFilterState {
   fechaFin: string; // YYYY-MM-DD or ''
   horaInicio: string; // HH:mm or ''
   horaFin: string; // HH:mm or ''
+  diaSemana: string; // '' or '0'..'6'
   tipos: string[];
+  categoriaOperativa: string;
+  condicionAtencion: string;
   seccional: string;
   departamento: string;
+  distrito: string;
+  equipo: string;
+  genero: string;
+  grupoEtario: string;
+  edadMin: string;
+  edadMax: string;
   estado: string;
   busqueda: string;
 }
 
 export type CustomDimensionKey =
   | 'tipo'
+  | 'categoria_operativa'
+  | 'condicion_atencion'
   | 'subtipo'
   | 'seccional'
   | 'departamento'
+  | 'distrito'
   | 'municipio'
-  | 'estado'
+  | 'equipo'
   | 'unidad'
+  | 'genero'
+  | 'grupo_etario'
+  | 'estado'
   | 'anio'
   | 'mes'
   | 'dia_semana'
@@ -138,7 +174,7 @@ export type CustomDimensionKey =
   | 'hora'
   | `raw:${string}`;
 
-export type CustomMetricKey = 'conteo' | 'pacientes' | 'trasladados' | 'fallecidos';
+export type CustomMetricKey = 'conteo' | 'pacientes' | 'fallecidos' | 'trasladados';
 export type CustomChartType = 'bar' | 'horizontal_bar' | 'line' | 'area' | 'pie';
 
 export interface CustomAnalyticsConfig {
@@ -169,9 +205,18 @@ export const DEFAULT_FILTERS: EmergenciasFilterState = {
   fechaFin: '',
   horaInicio: '',
   horaFin: '',
+  diaSemana: '',
   tipos: [],
+  categoriaOperativa: '',
+  condicionAtencion: '',
   seccional: '',
   departamento: '',
+  distrito: '',
+  equipo: '',
+  genero: '',
+  grupoEtario: '',
+  edadMin: '',
+  edadMax: '',
   estado: '',
   busqueda: '',
 };
@@ -194,10 +239,41 @@ export const MESES_LARGOS = [
   'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre',
 ];
 
-export const DIAS_SEMANA = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
+export const DIAS_SEMANA = [
+  'Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado',
+];
+
+export const GRUPOS_ETARIOS_ORDEN = [
+  '0–12 · Niñez',
+  '13–17 · Adolescencia',
+  '18–29 · Juventud',
+  '30–44 · Adulto joven',
+  '45–59 · Adulto',
+  '60+ · Adulto mayor',
+  'No especificado',
+];
+
+export const FRANJAS_HORARIAS_ORDEN = [
+  'Madrugada (00:00–05:59)',
+  'Mañana (06:00–11:59)',
+  'Tarde (12:00–17:59)',
+  'Noche (18:00–23:59)',
+  'Sin hora',
+];
 
 const LOCAL_VIEWS_STORAGE_KEY = 'cvs_estadisticas_emergencias_vistas_v1';
 const FIELD_MAPPING_STORAGE_KEY = 'cvs_estadisticas_emergencias_mapping_v1';
+
+// Instancia única de Intl.DateTimeFormat para el fallback de fechas con zona horaria
+const SV_DATE_PARTS_DTF = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'America/El_Salvador',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  hour12: false,
+});
 
 export function loadFieldMappingOverrides(): FieldMappingOverrides {
   try {
@@ -223,13 +299,35 @@ export function saveFieldMappingOverrides(overrides: FieldMappingOverrides): voi
 }
 
 export function formatRawFieldLabel(key: string): string {
-  return String(key || '')
-    .replace(/^(cat|tbl|emg|emer|srv|inc|reg)_?/i, '')
-    .replace(/_id$/i, '')
-    .replace(/[._-]+/g, ' ')
-    .replace(/([a-z])([A-Z])/g, '$1 $2')
-    .trim()
-    .replace(/\b\w/g, (ch) => ch.toUpperCase()) || key;
+  const cleaned = String(key || '').trim();
+  const knownLabels: Record<string, string> = {
+    'FECHA DE SALIDA': 'Fecha de Salida',
+    NOMBRE: 'Paciente / Nombre',
+    EDAD: 'Edad',
+    GENERO: 'Género',
+    'DISTRITO/DEPTO': 'Depto / Distrito',
+    'TIPO DE EMERGENCIA': 'Tipo de Emergencia',
+    SECCIONAL: 'Seccional',
+    EQUIPO: 'Equipo / Unidad',
+  };
+  if (knownLabels[cleaned]) return knownLabels[cleaned];
+  return (
+    cleaned
+      .replace(/^(cat|tbl|emg|emer|srv|inc|reg)_?/i, '')
+      .replace(/_id$/i, '')
+      .replace(/[._-]+/g, ' ')
+      .replace(/([a-z])([A-Z])/g, '$1 $2')
+      .trim()
+      .replace(/\b\w/g, (ch) => ch.toUpperCase()) || key
+  );
+}
+
+export function formatGeneroLabel(g: string): string {
+  const u = String(g || '').trim().toUpperCase();
+  if (u === 'HOMBRE' || u === 'M' || u === 'MASCULINO') return 'Hombre';
+  if (u === 'MUJER' || u === 'F' || u === 'FEMENINO') return 'Mujer';
+  if (u === 'ND' || u === '' || u === 'N/D') return 'No definido (ND)';
+  return g;
 }
 
 // --- Helper de autenticación y enrutamiento dual (Node Express + Hostinger PHP) ---
@@ -242,7 +340,6 @@ async function getAuthHeaders(): Promise<Record<string, string>> {
   };
   if (token) {
     headers.Authorization = `Bearer ${token}`;
-    // Cabecera de respaldo por si Apache/LiteSpeed en Hostinger filtra Authorization
     headers['X-Supabase-Auth'] = `Bearer ${token}`;
   }
   return headers;
@@ -283,7 +380,6 @@ async function requestEmergenciasProxy(
       });
       const text = await res.text();
       const trimmed = text.trim();
-      // Si el servidor devolvió el HTML del SPA (Apache/Hostinger rewrite sin ruta Node), probar siguiente candidato
       if (
         trimmed.startsWith('<!DOCTYPE') ||
         trimmed.startsWith('<html') ||
@@ -291,7 +387,6 @@ async function requestEmergenciasProxy(
       ) {
         continue;
       }
-      // Si el endpoint no existe (404 sin JSON de nuestra API), probar siguiente candidato
       let json: any = null;
       try {
         json = trimmed ? JSON.parse(trimmed) : {};
@@ -407,7 +502,7 @@ export async function fetchEmergenciasDatos(options?: {
   };
 }
 
-// --- Motor de normalización adaptativo para esquemas de la API REST ---
+// --- Motor de normalización optimizado para la API real de Cruz Verde (30,000+ filas) ---
 function normalizeKeyName(k: string): string {
   return k
     .toLowerCase()
@@ -417,6 +512,22 @@ function normalizeKeyName(k: string): string {
     .replace(/^_+|_+$/g, '');
 }
 
+function cleanSpaces(str: string): string {
+  return str.replace(/\s+/g, ' ').trim();
+}
+
+function getRawCellValue(raw: Record<string, any>, rawKey: string): any {
+  if (!raw || !rawKey) return undefined;
+  if (Object.prototype.hasOwnProperty.call(raw, rawKey)) {
+    const val = raw[rawKey];
+    if (val && typeof val === 'object' && !Array.isArray(val)) {
+      return val.nombre ?? val.name ?? val.titulo ?? val.descripcion ?? val.label ?? val.valor ?? JSON.stringify(val);
+    }
+    return val;
+  }
+  return undefined;
+}
+
 function buildKeyLookup(raw: Record<string, any>): Map<string, any> {
   const map = new Map<string, any>();
   for (const [k, v] of Object.entries(raw || {})) {
@@ -424,17 +535,10 @@ function buildKeyLookup(raw: Record<string, any>): Map<string, any> {
     if (!map.has(nk)) {
       map.set(nk, v);
     }
-    // Aplanar un nivel si el campo viene como objeto { nombre: '...' }
     if (v && typeof v === 'object' && !Array.isArray(v)) {
       const nestedName = v.nombre ?? v.name ?? v.titulo ?? v.descripcion ?? v.label ?? v.valor;
       if (nestedName !== undefined && nestedName !== null) {
         map.set(nk, nestedName);
-      }
-      for (const [subK, subV] of Object.entries(v)) {
-        const subKey = `${nk}_${normalizeKeyName(subK)}`;
-        if (!map.has(subKey) && (typeof subV === 'string' || typeof subV === 'number')) {
-          map.set(subKey, subV);
-        }
       }
     }
   }
@@ -454,7 +558,7 @@ function pickString(lookup: Map<string, any>, candidates: string[], fallback = '
   return fallback;
 }
 
-function pickNumber(lookup: Map<string, any>, candidates: string[], fallback = 0): number {
+function pickNumberOrNull(lookup: Map<string, any>, candidates: string[]): number | null {
   for (const cand of candidates) {
     const val = lookup.get(cand);
     if (val !== undefined && val !== null && val !== '') {
@@ -464,8 +568,10 @@ function pickNumber(lookup: Map<string, any>, candidates: string[], fallback = 0
       }
     }
   }
-  return fallback;
+  return null;
 }
+
+const FAST_MYSQL_DATETIME_RE = /^(\d{4})-(\d{2})-(\d{2})(?:[T\s](\d{2}):(\d{2})(?::(\d{2}))?)?$/;
 
 function parseFlexibleDateAndTime(
   rawDateVal: any,
@@ -484,6 +590,40 @@ function parseFlexibleDateAndTime(
   let dateStr = rawDateVal !== undefined && rawDateVal !== null ? String(rawDateVal).trim() : '';
   const timeStr = rawTimeVal !== undefined && rawTimeVal !== null ? String(rawTimeVal).trim() : '';
 
+  // Ruta rápida O(1) para formato oficial MySQL "YYYY-MM-DD HH:mm:ss" (hora local El Salvador)
+  if (!timeStr && typeof rawDateVal === 'string') {
+    const fast = FAST_MYSQL_DATETIME_RE.exec(dateStr);
+    if (fast) {
+      const yyyy = parseInt(fast[1], 10);
+      const mm = parseInt(fast[2], 10);
+      const dd = parseInt(fast[3], 10);
+      const hasTime = fast[4] !== undefined && fast[5] !== undefined;
+      const hh = hasTime ? parseInt(fast[4], 10) : null;
+      const mi = hasTime ? parseInt(fast[5], 10) : null;
+      const ss = fast[6] !== undefined ? parseInt(fast[6], 10) : 0;
+
+      if (mm >= 1 && mm <= 12 && dd >= 1 && dd <= 31) {
+        const fechaISO = `${fast[1]}-${fast[2]}-${fast[3]}`;
+        const hora24 = hasTime ? `${fast[4]}:${fast[5]}` : '';
+        // El Salvador es UTC-06:00 fijo sin DST -> timestamp UTC exacto
+        const utcMs = Date.UTC(yyyy, mm - 1, dd, (hh ?? 12) + 6, mi ?? 0, ss);
+        const date = new Date(utcMs);
+        const diaSemana = new Date(Date.UTC(yyyy, mm - 1, dd, 12, 0, 0)).getUTCDay();
+        return {
+          date,
+          fechaISO,
+          hora24,
+          horaNum: hh,
+          minutoNum: mi,
+          minutosDelDia: hh !== null && mi !== null ? hh * 60 + mi : null,
+          anio: yyyy,
+          mes: mm,
+          diaSemana,
+        };
+      }
+    }
+  }
+
   // Convertir DD/MM/YYYY o DD-MM-YYYY a YYYY-MM-DD
   const dmyMatch = /^(\d{1,2})[/-](\d{1,2})[/-](\d{4})(?:\s+(\d{1,2}:\d{2}(?::\d{2})?))?$/.exec(dateStr);
   if (dmyMatch) {
@@ -497,7 +637,6 @@ function parseFlexibleDateAndTime(
   let parsedHour: number | null = null;
   let parsedMinute: number | null = null;
 
-  // Extraer hora explícita si viene separada (HH:mm, HH:mm:ss, hh:mm AM/PM)
   if (timeStr) {
     const tMatch = /(\d{1,2}):(\d{2})(?::\d{2})?\s*(am|pm|a\.?\s*m\.?|p\.?\s*m\.?)?/i.exec(timeStr);
     if (tMatch) {
@@ -513,7 +652,6 @@ function parseFlexibleDateAndTime(
     }
   }
 
-  // Si dateStr es solo YYYY-MM-DD y tenemos hora separada, combinarlas
   if (/^\d{4}-\d{2}-\d{2}$/.test(dateStr) && parsedHour !== null && parsedMinute !== null) {
     dateStr = `${dateStr}T${String(parsedHour).padStart(2, '0')}:${String(parsedMinute).padStart(2, '0')}:00`;
   }
@@ -546,16 +684,7 @@ function parseFlexibleDateAndTime(
     };
   }
 
-  const dtf = new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'America/El_Salvador',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-  });
-  const parts = dtf.formatToParts(d);
+  const parts = SV_DATE_PARTS_DTF.formatToParts(d);
   const pMap: Record<string, string> = {};
   for (const p of parts) pMap[p.type] = p.value;
 
@@ -563,7 +692,6 @@ function parseFlexibleDateAndTime(
   const mm = parseInt(pMap.month || String(d.getMonth() + 1), 10);
   const dd = parseInt(pMap.day || String(d.getDate()), 10);
 
-  // Si la entrada original era solo YYYY-MM-DD sin hora, no inventar 12:00 como hora real
   const inputHadTime =
     parsedHour !== null ||
     /\d{1,2}:\d{2}/.test(dateStr) ||
@@ -578,9 +706,7 @@ function parseFlexibleDateAndTime(
     mi = parseInt(pMap.minute || '0', 10);
   }
 
-  // Día de la semana en El Salvador (0 = Domingo ... 6 = Sábado)
-  const midDayUtc = new Date(Date.UTC(yyyy, mm - 1, dd, 12, 0, 0));
-  const diaSemana = midDayUtc.getUTCDay();
+  const diaSemana = new Date(Date.UTC(yyyy, mm - 1, dd, 12, 0, 0)).getUTCDay();
 
   return {
     date: d,
@@ -598,6 +724,150 @@ function parseFlexibleDateAndTime(
   };
 }
 
+/**
+ * Parsea el formato oficial de la API de Cruz Verde: "DEPARTAMENTO - DISTRITO *"
+ * Ej. "LA PAZ - ZACATECOLUCA *" -> { departamento: "LA PAZ", distrito: "ZACATECOLUCA", esCabecera: true }
+ */
+export function parseDistritoDepto(rawCombined: string): {
+  departamento: string;
+  distrito: string;
+  esCabecera: boolean;
+  formatted: string;
+} {
+  const cleaned = cleanSpaces(String(rawCombined || ''));
+  if (!cleaned) {
+    return { departamento: '', distrito: '', esCabecera: false, formatted: '' };
+  }
+  const dashIdx = cleaned.indexOf(' - ');
+  if (dashIdx > 0) {
+    const dep = cleaned.slice(0, dashIdx).trim();
+    const rightRaw = cleaned.slice(dashIdx + 3).trim();
+    const esCabecera = rightRaw.endsWith('*');
+    const dist = rightRaw.replace(/\*+$/, '').trim();
+    return {
+      departamento: dep,
+      distrito: dist,
+      esCabecera,
+      formatted: dist ? `${dep} — ${dist}` : dep,
+    };
+  }
+  return {
+    departamento: cleaned.replace(/\*+$/, '').trim(),
+    distrito: '',
+    esCabecera: cleaned.endsWith('*'),
+    formatted: cleaned.replace(/\*+$/, '').trim(),
+  };
+}
+
+/**
+ * Clasifica la edad en grupos etarios estándar de salud y respuesta prehospitalaria.
+ * Filtra datos atípicos de digitación (< 0 o > 120 años) para no sesgar promedios.
+ */
+export function parseEdadInfo(rawEdad: unknown): {
+  edadRaw: string;
+  edadNum: number | null;
+  grupoEtario: string;
+} {
+  const rawStr = rawEdad !== undefined && rawEdad !== null ? String(rawEdad).trim() : '';
+  if (!rawStr) {
+    return { edadRaw: '', edadNum: null, grupoEtario: 'No especificado' };
+  }
+  const numMatch = /^-?\d+$/.exec(rawStr);
+  if (!numMatch) {
+    return { edadRaw: rawStr, edadNum: null, grupoEtario: 'No especificado' };
+  }
+  const n = parseInt(rawStr, 10);
+  if (!Number.isFinite(n) || n < 0 || n > 120) {
+    return { edadRaw: rawStr, edadNum: null, grupoEtario: 'No especificado' };
+  }
+  let grupoEtario = 'No especificado';
+  if (n <= 12) grupoEtario = '0–12 · Niñez';
+  else if (n <= 17) grupoEtario = '13–17 · Adolescencia';
+  else if (n <= 29) grupoEtario = '18–29 · Juventud';
+  else if (n <= 44) grupoEtario = '30–44 · Adulto joven';
+  else if (n <= 59) grupoEtario = '45–59 · Adulto';
+  else grupoEtario = '60+ · Adulto mayor';
+
+  return { edadRaw: rawStr, edadNum: n, grupoEtario };
+}
+
+/**
+ * Agrupa los 51 tipos de emergencia oficiales de Cruz Verde en categorías operativas ejecutivas.
+ */
+export function classifyCategoriaOperativa(tipoRaw: string): string {
+  const t = cleanSpaces(tipoRaw).toUpperCase();
+  if (!t || t === 'SIN CLASIFICAR') return 'Otras Emergencias';
+  if (t.includes('FALSA ALARMA')) return 'Falsa Alarma';
+  if (t.includes('FALLECIDO') || t.includes('CADAVER') || t.includes('SUB-ACUATICA')) {
+    return 'Fallecidos y Recuperación';
+  }
+  if (
+    t.includes('TRANSITO') ||
+    t.includes('ATROPELLADO') ||
+    t.includes('RESCATE VEHICULAR')
+  ) {
+    return 'Accidentes de Tránsito';
+  }
+  if (
+    t.includes('EMERGENCIA MEDICA') ||
+    t.includes('GINECOBSTETRICO') ||
+    t.includes('INTOXICADO') ||
+    t.includes('QUEMADURA') ||
+    t.includes('MORDEDURA')
+  ) {
+    return 'Emergencia Médica';
+  }
+  if (
+    t.includes('CAIDA') ||
+    t.includes('HERIDA') ||
+    t.includes('VAPULEADO') ||
+    t.includes('SOTERRADO')
+  ) {
+    return 'Trauma y Lesiones';
+  }
+  if (
+    t.includes('AMBULANCIA') ||
+    t.includes('SERVICIO SOCIAL') ||
+    t.includes('DILIGENCIAS')
+  ) {
+    return 'Ambulancia y Servicio Social';
+  }
+  if (
+    t.includes('INCENDIO') ||
+    t.includes('RESCATE') ||
+    t.includes('DESLAVE') ||
+    t.includes('MONITOREO') ||
+    t.includes('EVACUACION') ||
+    t.includes('EXTRAVIADO') ||
+    t.includes('ARBOL') ||
+    t.includes('ACCIDENTE AEREO')
+  ) {
+    return 'Rescate, Incendios y Riesgos';
+  }
+  return 'Otras Emergencias';
+}
+
+export function classifyCondicionAtencion(
+  tipoRaw: string,
+  explicitFallecidos: number | null
+): CondicionAtencion {
+  const t = cleanSpaces(tipoRaw).toUpperCase();
+  if (
+    (explicitFallecidos !== null && explicitFallecidos > 0) ||
+    t.includes('FALLECIDO') ||
+    t.includes('CADAVER')
+  ) {
+    return 'Fallecido / Recuperación';
+  }
+  if (t.includes('FALSA ALARMA')) {
+    return 'Falsa alarma';
+  }
+  if (t.includes('NO ATENDIDO')) {
+    return 'No atendido';
+  }
+  return 'Atención efectiva';
+}
+
 function isDateLikeString(val: string): boolean {
   const s = val.trim();
   if (!s) return false;
@@ -609,39 +879,6 @@ function isDateLikeString(val: string): boolean {
 function isTimeOnlyString(val: string): boolean {
   const s = val.trim();
   return /^\d{1,2}:\d{2}(?::\d{2})?(?:\s*(?:am|pm|a\.?\s*m\.?|p\.?\s*m\.?))?$/i.test(s);
-}
-
-function getRawCellValue(raw: Record<string, any>, rawKey: string): any {
-  if (!raw || !rawKey) return undefined;
-  if (Object.prototype.hasOwnProperty.call(raw, rawKey)) {
-    const val = raw[rawKey];
-    if (val && typeof val === 'object' && !Array.isArray(val)) {
-      return val.nombre ?? val.name ?? val.titulo ?? val.descripcion ?? val.label ?? val.valor ?? JSON.stringify(val);
-    }
-    return val;
-  }
-  return undefined;
-}
-
-function pickStringFuzzy(
-  lookup: Map<string, any>,
-  exactCandidates: string[],
-  substringPatterns: RegExp[],
-  fallback = ''
-): string {
-  const exact = pickString(lookup, exactCandidates, '');
-  if (exact) return exact;
-  for (const re of substringPatterns) {
-    for (const [k, v] of lookup.entries()) {
-      if (re.test(k) && v !== undefined && v !== null) {
-        const str = String(v).trim();
-        if (str !== '' && str.toLowerCase() !== 'null' && str.toLowerCase() !== 'undefined') {
-          return str;
-        }
-      }
-    }
-  }
-  return fallback;
 }
 
 function findBestKeyByName(
@@ -672,10 +909,20 @@ export function inferApiSchema(
   const rawKeysSet = new Set<string>();
   const sampleLimit = Math.min(rawList.length, 150);
 
-  for (let i = 0; i < rawList.length; i++) {
+  // Recorrer muestra representativa (para 30k+ registros basta inspeccionar primeros 200 y últimos 50)
+  const inspectCount = Math.min(rawList.length, 200);
+  for (let i = 0; i < inspectCount; i++) {
     const row = rawList[i];
     if (row && typeof row === 'object' && !Array.isArray(row)) {
       for (const k of Object.keys(row)) rawKeysSet.add(k);
+    }
+  }
+  if (rawList.length > 200) {
+    for (let i = Math.max(200, rawList.length - 50); i < rawList.length; i++) {
+      const row = rawList[i];
+      if (row && typeof row === 'object' && !Array.isArray(row)) {
+        for (const k of Object.keys(row)) rawKeysSet.add(k);
+      }
     }
   }
   const rawKeys = Array.from(rawKeysSet);
@@ -736,7 +983,6 @@ export function inferApiSchema(
     }
   };
 
-  // 1. Detección por nombre de campo (incluye convenciones CodeIgniter / cat* de Cruz Verde)
   assign(
     'id',
     findBestKeyByName(
@@ -750,9 +996,10 @@ export function inferApiSchema(
     findBestKeyByName(
       rawKeys,
       [
-        'fecha_hora', 'fechahora', 'fecha_emergencia', 'fecha_incidente', 'fecha_atencion',
-        'fecha_despacho', 'fecha_registro', 'fecha_servicio', 'fecha_reporte', 'fecha_ingreso',
-        'fecha', 'created_at', 'fec_emergencia', 'fec_registro', 'timestamp', 'date', 'dia',
+        'fecha_de_salida', 'fecha_salida', 'fecha_hora', 'fechahora', 'fecha_emergencia',
+        'fecha_incidente', 'fecha_atencion', 'fecha_despacho', 'fecha_registro', 'fecha_servicio',
+        'fecha_reporte', 'fecha_ingreso', 'fecha', 'created_at', 'fec_emergencia', 'fec_registro',
+        'timestamp', 'date', 'dia',
       ],
       [/fecha|fechahora|created_at|timestamp|fch_|fec_/]
     )
@@ -773,12 +1020,12 @@ export function inferApiSchema(
     findBestKeyByName(
       rawKeys,
       [
-        'tipo_emergencia', 'tipo_de_emergencia', 'catemergencia', 'cattipoemergencia', 'cattipo',
+        'tipo_de_emergencia', 'tipo_emergencia', 'catemergencia', 'cattipoemergencia', 'cattipo',
         'tipo_incidente', 'tipo_servicio', 'tipo_evento', 'categoria_emergencia', 'categoria',
         'clasificacion', 'emergencia', 'incidente', 'tipo', 'motivo', 'naturaleza', 'evento',
         'servicio', 'nombre_emergencia', 'nombre_tipo', 'tipo_atencion',
       ],
-      [/tipo_?emerg|cat_?tipo|tipo_?incid|tipo_?serv|clasif|categ|motivo|emergencia/]
+      [/tipo_?(de_)?emerg|cat_?tipo|tipo_?incid|tipo_?serv|clasif|categ|motivo|emergencia/]
     )
   );
   assign(
@@ -805,8 +1052,8 @@ export function inferApiSchema(
     'departamento',
     findBestKeyByName(
       rawKeys,
-      ['departamento', 'depto', 'dpto', 'departamento_nombre', 'catdepartamento', 'catdepto', 'region', 'zona_geo', 'estado_geo'],
-      [/depart|depto|dpto|region/]
+      ['distrito_depto', 'departamento', 'depto', 'dpto', 'departamento_nombre', 'catdepartamento', 'catdepto', 'region', 'zona_geo'],
+      [/distrito_?depto|depart|depto|dpto|region/]
     )
   );
   assign(
@@ -814,7 +1061,7 @@ export function inferApiSchema(
     findBestKeyByName(
       rawKeys,
       ['municipio', 'catmunicipio', 'distrito', 'ciudad', 'localidad', 'municipio_nombre', 'canton'],
-      [/municip|distrito|ciudad|canton/]
+      [/^municip|^distrito$|ciudad|canton/]
     )
   );
   assign(
@@ -837,15 +1084,39 @@ export function inferApiSchema(
     'unidad',
     findBestKeyByName(
       rawKeys,
-      ['unidad', 'ambulancia', 'vehiculo', 'unidad_asignada', 'movil', 'placa', 'recurso', 'equipo', 'catunidad', 'unidad_id'],
-      [/unidad|ambulanc|vehic|movil|placa/]
+      ['equipo', 'unidad', 'ambulancia', 'vehiculo', 'unidad_asignada', 'movil', 'placa', 'recurso', 'catunidad', 'unidad_id'],
+      [/equipo|unidad|ambulanc|vehic|movil|placa/]
+    )
+  );
+  assign(
+    'nombre',
+    findBestKeyByName(
+      rawKeys,
+      ['nombre', 'paciente', 'nombre_paciente', 'persona', 'nombre_completo', 'afectado'],
+      [/^nombre$|nombre_?pac|paciente_?nom/]
+    )
+  );
+  assign(
+    'edad',
+    findBestKeyByName(
+      rawKeys,
+      ['edad', 'edad_paciente', 'anios', 'age'],
+      [/^edad$|edad_/]
+    )
+  );
+  assign(
+    'genero',
+    findBestKeyByName(
+      rawKeys,
+      ['genero', 'sexo', 'gender'],
+      [/genero|sexo/]
     )
   );
   assign(
     'pacientes',
     findBestKeyByName(
       rawKeys,
-      ['pacientes', 'personas_atendidas', 'atendidos', 'cantidad_pacientes', 'total_pacientes', 'lesionados', 'heridos', 'victimas', 'num_pacientes', 'personas'],
+      ['pacientes', 'personas_atendidas', 'atendidos', 'cantidad_pacientes', 'total_pacientes', 'lesionados', 'heridos', 'victimas', 'num_pacientes'],
       [/pacient|atendid|lesionad|herid|victim/]
     )
   );
@@ -874,7 +1145,7 @@ export function inferApiSchema(
     )
   );
 
-  // 2. Respaldo inteligente por contenido real de los datos si algún campo clave no coincidió por nombre
+  // Respaldo inteligente por contenido si algún campo clave no coincidió por nombre
   if (!detected.fecha) {
     const dateProfile = profiles.find((p) => p.inferredKind === 'date' && p.nonEmptyCount > 0);
     if (dateProfile) assign('fecha', dateProfile.key);
@@ -918,175 +1189,148 @@ export function normalizeEmergenciaRecord(
   index: number,
   effectiveMapping?: Partial<Record<CanonicalFieldRole, string>>
 ): NormalizedEmergencia {
-  const lookup = buildKeyLookup(raw || {});
+  const mappedVal = (role: CanonicalFieldRole): any => {
+    const key = effectiveMapping?.[role];
+    return key ? getRawCellValue(raw, key) : undefined;
+  };
 
   const mappedString = (role: CanonicalFieldRole): string => {
-    const key = effectiveMapping?.[role];
-    if (!key) return '';
-    const v = getRawCellValue(raw, key);
+    const v = mappedVal(role);
     if (v === undefined || v === null) return '';
     const s = String(v).trim();
     return s && s.toLowerCase() !== 'null' && s.toLowerCase() !== 'undefined' ? s : '';
   };
 
   const mappedNumber = (role: CanonicalFieldRole): number | null => {
-    const key = effectiveMapping?.[role];
-    if (!key) return null;
-    const v = getRawCellValue(raw, key);
+    const v = mappedVal(role);
     if (v === undefined || v === null || v === '') return null;
     const n = Number(v);
     return Number.isFinite(n) ? n : null;
   };
 
+  // Solo construir lookup normalizado si faltan roles principales en effectiveMapping (evita overhead en 30k filas)
+  let _lookup: Map<string, any> | null = null;
+  const getLookup = () => {
+    if (!_lookup) _lookup = buildKeyLookup(raw || {});
+    return _lookup;
+  };
+
   const id =
     mappedString('id') ||
-    pickStringFuzzy(
-      lookup,
-      ['id', 'emergencia_id', 'id_emergencia', 'catemergencia_id', 'codigo', 'correlativo', 'folio', 'numero', 'num_emergencia', 'uuid'],
-      [/^id_?emerg/, /emergencia_?id$/, /correlativo|folio/],
-      `REG-${index + 1}`
-    );
+    (effectiveMapping?.id
+      ? `REG-${index + 1}`
+      : pickString(getLookup(), ['id', 'emergencia_id', 'id_emergencia', 'codigo', 'folio'], `REG-${index + 1}`));
 
   const rawDateVal =
-    (effectiveMapping?.fecha ? getRawCellValue(raw, effectiveMapping.fecha) : undefined) ??
-    lookup.get('fecha_hora') ??
-    lookup.get('fechahora') ??
-    lookup.get('fecha_emergencia') ??
-    lookup.get('fecha_incidente') ??
-    lookup.get('fecha_atencion') ??
-    lookup.get('fecha_despacho') ??
-    lookup.get('fecha_registro') ??
-    lookup.get('fecha_servicio') ??
-    lookup.get('fecha') ??
-    lookup.get('created_at') ??
-    lookup.get('timestamp') ??
-    lookup.get('date') ??
-    lookup.get('dia') ??
-    null;
+    mappedVal('fecha') ??
+    (effectiveMapping?.fecha
+      ? null
+      : getLookup().get('fecha_de_salida') ??
+        getLookup().get('fecha_hora') ??
+        getLookup().get('fecha') ??
+        null);
 
   const rawTimeVal =
-    (effectiveMapping?.hora ? getRawCellValue(raw, effectiveMapping.hora) : undefined) ??
-    lookup.get('hora') ??
-    lookup.get('hora_emergencia') ??
-    lookup.get('hora_llamada') ??
-    lookup.get('hora_atencion') ??
-    lookup.get('hora_despacho') ??
-    lookup.get('hora_salida') ??
-    lookup.get('hora_registro') ??
-    lookup.get('time') ??
-    null;
+    mappedVal('hora') ??
+    (effectiveMapping?.hora ? null : getLookup().get('hora') ?? null);
 
   const dt = parseFlexibleDateAndTime(rawDateVal, rawTimeVal);
 
-  const tipo =
+  const tipoRaw =
     mappedString('tipo') ||
-    pickStringFuzzy(
-      lookup,
-      [
-        'tipo_emergencia', 'tipo_de_emergencia', 'catemergencia', 'cattipoemergencia', 'cattipo',
-        'tipo_incidente', 'tipo_servicio', 'tipo_evento', 'categoria_emergencia', 'categoria',
-        'clasificacion', 'emergencia', 'incidente', 'tipo', 'motivo', 'naturaleza', 'evento', 'servicio',
-      ],
-      [/tipo_?emerg|cat_?tipo|tipo_?incid|tipo_?serv|clasif|categ|motivo/],
-      'Sin clasificar'
-    );
+    (effectiveMapping?.tipo
+      ? ''
+      : pickString(getLookup(), ['tipo_de_emergencia', 'tipo_emergencia', 'tipo', 'emergencia'], ''));
+  const tipo = cleanSpaces(tipoRaw) || 'Sin clasificar';
 
-  const subtipo =
-    mappedString('subtipo') ||
-    pickStringFuzzy(
-      lookup,
-      ['subtipo', 'subtipo_emergencia', 'subcategoria', 'causa', 'diagnostico', 'detalle_tipo', 'motivo_detalle', 'tipo_lesion', 'lesion'],
-      [/subtipo|subcat|causa|diagnos|lesion/],
-      ''
-    );
+  const subtipo = cleanSpaces(mappedString('subtipo'));
 
-  const seccional =
+  const seccionalRaw =
     mappedString('seccional') ||
-    pickStringFuzzy(
-      lookup,
-      [
-        'seccional', 'seccional_nombre', 'nombre_seccional', 'catseccional', 'catseccional_nombre',
-        'catseccional_id', 'seccional_id', 'base', 'sede', 'delegacion', 'filial', 'estacion', 'centro', 'seccional_atencion',
-      ],
-      [/seccional|filial|delegacion|estacion/],
-      'Sin seccional'
-    );
+    (effectiveMapping?.seccional ? '' : pickString(getLookup(), ['seccional', 'base', 'sede'], ''));
+  const seccional = cleanSpaces(seccionalRaw) || 'Sin seccional';
 
-  const departamento =
+  // Parsing exacto de "DEPARTAMENTO - DISTRITO *"
+  const rawDeptoField =
     mappedString('departamento') ||
-    pickStringFuzzy(
-      lookup,
-      ['departamento', 'depto', 'dpto', 'departamento_nombre', 'catdepartamento', 'region', 'zona_geo'],
-      [/depart|depto|dpto|region/],
-      'Sin departamento'
-    );
+    (effectiveMapping?.departamento
+      ? ''
+      : pickString(getLookup(), ['distrito_depto', 'departamento', 'depto'], ''));
+  const rawMuniField = mappedString('municipio');
 
-  const municipio =
-    mappedString('municipio') ||
-    pickStringFuzzy(
-      lookup,
-      ['municipio', 'catmunicipio', 'distrito', 'ciudad', 'localidad', 'municipio_nombre'],
-      [/municip|distrito|ciudad/],
-      ''
-    );
+  let departamento = 'Sin departamento';
+  let distrito = '';
+  let esCabecera = false;
+  let distritoDepto = '';
 
-  const ubicacion =
-    mappedString('ubicacion') ||
-    pickStringFuzzy(
-      lookup,
-      ['ubicacion', 'direccion', 'lugar', 'referencia', 'punto_referencia', 'zona', 'colonia'],
-      [/ubicac|direcc|lugar|referenc|colonia/],
-      municipio || departamento
-    );
+  if (rawDeptoField.includes(' - ')) {
+    const parsedGeo = parseDistritoDepto(rawDeptoField);
+    departamento = parsedGeo.departamento || 'Sin departamento';
+    distrito = rawMuniField ? cleanSpaces(rawMuniField).replace(/\*+$/, '').trim() : parsedGeo.distrito;
+    esCabecera = parsedGeo.esCabecera;
+    distritoDepto = parsedGeo.formatted;
+  } else {
+    departamento = cleanSpaces(rawDeptoField).replace(/\*+$/, '').trim() || 'Sin departamento';
+    distrito = cleanSpaces(rawMuniField).replace(/\*+$/, '').trim();
+    esCabecera = rawDeptoField.endsWith('*') || rawMuniField.endsWith('*');
+    distritoDepto = distrito ? `${departamento} — ${distrito}` : departamento;
+  }
 
-  const estado =
-    mappedString('estado') ||
-    pickStringFuzzy(
-      lookup,
-      ['estado', 'status', 'estatus', 'estado_emergencia', 'condicion', 'resultado', 'resolucion', 'catestado'],
-      [/estado|status|estatus|condic|result/],
-      'Registrada'
-    );
+  const ubicacion = cleanSpaces(mappedString('ubicacion')) || distritoDepto || departamento;
 
-  const unidad =
+  const equipoRaw =
     mappedString('unidad') ||
-    pickStringFuzzy(
-      lookup,
-      ['unidad', 'ambulancia', 'vehiculo', 'unidad_asignada', 'movil', 'placa', 'recurso', 'equipo', 'catunidad'],
-      [/unidad|ambulanc|vehic|movil|placa/],
-      ''
-    );
+    (effectiveMapping?.unidad ? '' : pickString(getLookup(), ['equipo', 'unidad', 'ambulancia'], ''));
+  const equipo = cleanSpaces(equipoRaw);
 
-  const pacientes =
+  const nombrePaciente = cleanSpaces(
+    mappedString('nombre') ||
+      (effectiveMapping?.nombre ? '' : pickString(getLookup(), ['nombre', 'paciente'], ''))
+  );
+
+  const rawEdadVal =
+    mappedVal('edad') ??
+    (effectiveMapping?.edad ? undefined : getLookup().get('edad'));
+  const { edadRaw, edadNum, grupoEtario } = parseEdadInfo(rawEdadVal);
+
+  const generoRaw =
+    mappedString('genero') ||
+    (effectiveMapping?.genero ? '' : pickString(getLookup(), ['genero', 'sexo'], ''));
+  const generoNorm = cleanSpaces(generoRaw).toUpperCase() || 'ND';
+
+  const explicitPacientes =
     mappedNumber('pacientes') ??
-    pickNumber(
-      lookup,
-      ['pacientes', 'personas_atendidas', 'atendidos', 'cantidad_pacientes', 'total_pacientes', 'lesionados', 'heridos', 'victimas'],
-      0
-    );
-  const trasladados =
+    (effectiveMapping?.pacientes ? null : pickNumberOrNull(getLookup(), ['pacientes', 'atendidos']));
+  const explicitTrasladados =
     mappedNumber('trasladados') ??
-    pickNumber(
-      lookup,
-      ['trasladados', 'cantidad_trasladados', 'traslados', 'total_trasladados', 'hospitalizados'],
-      0
-    );
-  const fallecidos =
+    (effectiveMapping?.trasladados ? null : pickNumberOrNull(getLookup(), ['trasladados', 'traslados']));
+  const explicitFallecidos =
     mappedNumber('fallecidos') ??
-    pickNumber(
-      lookup,
-      ['fallecidos', 'cantidad_fallecidos', 'decesos', 'muertos', 'total_fallecidos'],
-      0
-    );
+    (effectiveMapping?.fallecidos ? null : pickNumberOrNull(getLookup(), ['fallecidos', 'decesos']));
 
-  const descripcion =
-    mappedString('descripcion') ||
-    pickStringFuzzy(
-      lookup,
-      ['descripcion', 'observaciones', 'observacion', 'detalle', 'notas', 'resumen', 'informe', 'comentario'],
-      [/descrip|observac|detalle|nota|resumen|informe/],
-      ''
-    );
+  const categoriaOperativa = classifyCategoriaOperativa(tipo);
+  const condicionAtencion = classifyCondicionAtencion(tipo, explicitFallecidos);
+
+  const fallecidos =
+    explicitFallecidos !== null
+      ? explicitFallecidos
+      : condicionAtencion === 'Fallecido / Recuperación'
+      ? 1
+      : 0;
+
+  // Cada fila de la API de Cruz Verde representa 1 atención/persona registrada.
+  // Contamos como paciente atendido cuando es atención efectiva (no falsa alarma ni no atendido).
+  const pacientes =
+    explicitPacientes !== null
+      ? explicitPacientes
+      : condicionAtencion === 'Atención efectiva'
+      ? 1
+      : 0;
+
+  const trasladados = explicitTrasladados ?? 0;
+
+  const estado = cleanSpaces(mappedString('estado')) || condicionAtencion;
+  const descripcion = cleanSpaces(mappedString('descripcion'));
 
   return {
     id,
@@ -1100,13 +1344,24 @@ export function normalizeEmergenciaRecord(
     mes: dt.mes,
     diaSemana: dt.diaSemana,
     tipo,
+    categoriaOperativa,
+    condicionAtencion,
     subtipo,
     seccional,
     departamento,
-    municipio,
+    distrito,
+    municipio: distrito,
+    distritoDepto,
+    esCabecera,
     ubicacion,
     estado,
-    unidad,
+    equipo,
+    unidad: equipo,
+    nombrePaciente,
+    edadRaw,
+    edadNum,
+    grupoEtario,
+    genero: generoNorm,
     pacientes,
     trasladados,
     fallecidos,
@@ -1124,9 +1379,10 @@ export function normalizeEmergenciasDataset(
   schema: ApiSchemaSummary;
 } {
   const schema = inferApiSchema(rawList, overrides);
-  const normalized = rawList.map((row, idx) =>
-    normalizeEmergenciaRecord(row, idx, schema.effectiveMapping)
-  );
+  const normalized = new Array<NormalizedEmergencia>(rawList.length);
+  for (let i = 0; i < rawList.length; i++) {
+    normalized[i] = normalizeEmergenciaRecord(rawList[i], i, schema.effectiveMapping);
+  }
   normalized.sort((a, b) => {
     const ta = a.fechaDate ? a.fechaDate.getTime() : 0;
     const tb = b.fechaDate ? b.fechaDate.getTime() : 0;
@@ -1135,9 +1391,12 @@ export function normalizeEmergenciasDataset(
   return { records: normalized, rawKeys: schema.rawKeys, schema };
 }
 
-// --- Rangos de fecha rápidos ---
-export function resolveDatePresetRange(preset: DatePresetKey): { fechaInicio: string; fechaFin: string } {
-  const todayISO = getElSalvadorDateString(new Date());
+// --- Rangos de fecha rápidos (basados en la fecha máxima de los datos o fecha SV actual) ---
+export function resolveDatePresetRange(
+  preset: DatePresetKey,
+  referenceISO?: string
+): { fechaInicio: string; fechaFin: string } {
+  const todayISO = referenceISO || getElSalvadorDateString(new Date());
   const [yStr, mStr, dStr] = todayISO.split('-');
   const y = Number(yStr);
   const m = Number(mStr);
@@ -1197,6 +1456,15 @@ export function applyEmergenciasFilters(
   const endMin = parseTimeToMinutes(filters.horaFin);
   const searchLower = filters.busqueda.trim().toLowerCase();
   const tiposSet = filters.tipos.length > 0 ? new Set(filters.tipos) : null;
+  const diaFilter = filters.diaSemana !== '' ? Number(filters.diaSemana) : null;
+  const minEdad =
+    filters.edadMin.trim() !== '' && Number.isFinite(Number(filters.edadMin))
+      ? Number(filters.edadMin)
+      : null;
+  const maxEdad =
+    filters.edadMax.trim() !== '' && Number.isFinite(Number(filters.edadMax))
+      ? Number(filters.edadMax)
+      : null;
 
   return records.filter((rec) => {
     if (filters.fechaInicio && (!rec.fechaISO || rec.fechaISO < filters.fechaInicio)) {
@@ -1206,14 +1474,17 @@ export function applyEmergenciasFilters(
       return false;
     }
 
-    // Filtro de rango de hora (soporta turnos diurnos 06:00-18:00 y nocturnos 18:00-06:00)
+    if (diaFilter !== null && rec.diaSemana !== diaFilter) {
+      return false;
+    }
+
+    // Filtro de rango de hora (soporta turnos diurnos 06:00-17:59 y nocturnos 18:00-05:59)
     if (startMin !== null || endMin !== null) {
       if (rec.minutosDelDia === null) return false;
       if (startMin !== null && endMin !== null) {
         if (startMin <= endMin) {
           if (rec.minutosDelDia < startMin || rec.minutosDelDia > endMin) return false;
         } else {
-          // Turno nocturno que cruza medianoche
           if (rec.minutosDelDia < startMin && rec.minutosDelDia > endMin) return false;
         }
       } else if (startMin !== null) {
@@ -1224,27 +1495,24 @@ export function applyEmergenciasFilters(
     }
 
     if (tiposSet && !tiposSet.has(rec.tipo)) return false;
+    if (filters.categoriaOperativa && rec.categoriaOperativa !== filters.categoriaOperativa) {
+      return false;
+    }
+    if (filters.condicionAtencion && rec.condicionAtencion !== filters.condicionAtencion) {
+      return false;
+    }
     if (filters.seccional && rec.seccional !== filters.seccional) return false;
     if (filters.departamento && rec.departamento !== filters.departamento) return false;
+    if (filters.distrito && rec.distrito !== filters.distrito) return false;
+    if (filters.equipo && rec.equipo !== filters.equipo) return false;
+    if (filters.genero && rec.genero !== filters.genero) return false;
+    if (filters.grupoEtario && rec.grupoEtario !== filters.grupoEtario) return false;
+    if (minEdad !== null && (rec.edadNum === null || rec.edadNum < minEdad)) return false;
+    if (maxEdad !== null && (rec.edadNum === null || rec.edadNum > maxEdad)) return false;
     if (filters.estado && rec.estado !== filters.estado) return false;
 
     if (searchLower) {
-      const hay = [
-        rec.id,
-        rec.tipo,
-        rec.subtipo,
-        rec.seccional,
-        rec.departamento,
-        rec.municipio,
-        rec.ubicacion,
-        rec.estado,
-        rec.unidad,
-        rec.descripcion,
-        rec.fechaISO,
-        rec.hora24,
-      ]
-        .join(' ')
-        .toLowerCase();
+      const hay = `${rec.tipo} ${rec.seccional} ${rec.departamento} ${rec.distrito} ${rec.equipo} ${rec.nombrePaciente} ${rec.genero} ${rec.fechaISO} ${rec.hora24} ${rec.id}`.toLowerCase();
       if (!hay.includes(searchLower)) return false;
     }
 
@@ -1272,18 +1540,28 @@ export function getDimensionValue(rec: NormalizedEmergencia, dim: CustomDimensio
   switch (dim) {
     case 'tipo':
       return rec.tipo || 'Sin clasificar';
+    case 'categoria_operativa':
+      return rec.categoriaOperativa || 'Otras Emergencias';
+    case 'condicion_atencion':
+      return rec.condicionAtencion || 'Atención efectiva';
     case 'subtipo':
       return rec.subtipo || 'Sin subtipo';
     case 'seccional':
       return rec.seccional || 'Sin seccional';
     case 'departamento':
       return rec.departamento || 'Sin departamento';
+    case 'distrito':
     case 'municipio':
-      return rec.municipio || 'Sin municipio';
-    case 'estado':
-      return rec.estado || 'Sin estado';
+      return rec.distrito ? `${rec.distrito} (${rec.departamento})` : 'Sin distrito';
+    case 'equipo':
     case 'unidad':
-      return rec.unidad || 'Sin unidad';
+      return rec.equipo || 'Sin equipo asignado';
+    case 'genero':
+      return formatGeneroLabel(rec.genero);
+    case 'grupo_etario':
+      return rec.grupoEtario || 'No especificado';
+    case 'estado':
+      return rec.estado || 'Atención efectiva';
     case 'anio':
       return rec.anio ? String(rec.anio) : 'Sin año';
     case 'mes':
@@ -1358,11 +1636,18 @@ export function aggregateByDimension(
     fallecidos: agg.fallecidos,
   }));
 
-  // Orden cronológico para dimensiones de tiempo
   if (dimension === 'hora' || dimension === 'mes' || dimension === 'anio') {
     items.sort((a, b) => a.label.localeCompare(b.label, 'es'));
   } else if (dimension === 'dia_semana') {
     items.sort((a, b) => DIAS_SEMANA.indexOf(a.label) - DIAS_SEMANA.indexOf(b.label));
+  } else if (dimension === 'grupo_etario') {
+    items.sort(
+      (a, b) => GRUPOS_ETARIOS_ORDEN.indexOf(a.label) - GRUPOS_ETARIOS_ORDEN.indexOf(b.label)
+    );
+  } else if (dimension === 'franja_horaria') {
+    items.sort(
+      (a, b) => FRANJAS_HORARIAS_ORDEN.indexOf(a.label) - FRANJAS_HORARIAS_ORDEN.indexOf(b.label)
+    );
   } else {
     items.sort((a, b) => b.value - a.value);
     if (topN > 0 && items.length > topN) {
@@ -1409,8 +1694,9 @@ export function buildCrossTabMatrix(
     .filter((c) => !c.label.startsWith('Otros ('))
     .map((c) => c.label);
   const colSet = new Set(topCols);
-  const hasOtherCol =
-    new Set(records.map((r) => getDimensionValue(r, colDim))).size > topCols.length;
+  const uniqueCols = new Set<string>();
+  for (const r of records) uniqueCols.add(getDimensionValue(r, colDim));
+  const hasOtherCol = uniqueCols.size > topCols.length;
   const finalCols = hasOtherCol ? [...topCols, 'Otros'] : topCols;
 
   const rowMap = new Map<string, { total: number; values: Record<string, number> }>();
@@ -1439,34 +1725,38 @@ export function buildCrossTabMatrix(
 
 export function buildTimelineSeries(
   records: NormalizedEmergencia[]
-): { granularity: 'hora' | 'dia' | 'mes'; points: Array<{ label: string; key: string; total: number; pacientes: number }> } {
+): { granularity: 'hora' | 'dia' | 'mes'; points: Array<{ label: string; key: string; total: number; pacientes: number; fallecidos: number }> } {
   const dated = records.filter((r) => r.fechaISO);
   if (dated.length === 0) return { granularity: 'dia', points: [] };
 
-  const uniqueDays = new Set(dated.map((r) => r.fechaISO));
+  const uniqueDays = new Set<string>();
+  for (const r of dated) uniqueDays.add(r.fechaISO);
+
   if (uniqueDays.size <= 2) {
-    // Granularidad por hora
     const buckets = Array.from({ length: 24 }, (_, h) => ({
       key: String(h).padStart(2, '0'),
       label: `${String(h).padStart(2, '0')}:00`,
       total: 0,
       pacientes: 0,
+      fallecidos: 0,
     }));
     for (const r of dated) {
       if (r.horaNum !== null && buckets[r.horaNum]) {
         buckets[r.horaNum].total += 1;
         buckets[r.horaNum].pacientes += r.pacientes;
+        buckets[r.horaNum].fallecidos += r.fallecidos;
       }
     }
     return { granularity: 'hora', points: buckets };
   }
 
   if (uniqueDays.size <= 95) {
-    const map = new Map<string, { total: number; pacientes: number }>();
+    const map = new Map<string, { total: number; pacientes: number; fallecidos: number }>();
     for (const r of dated) {
-      const prev = map.get(r.fechaISO) || { total: 0, pacientes: 0 };
+      const prev = map.get(r.fechaISO) || { total: 0, pacientes: 0, fallecidos: 0 };
       prev.total += 1;
       prev.pacientes += r.pacientes;
+      prev.fallecidos += r.fallecidos;
       map.set(r.fechaISO, prev);
     }
     const points = Array.from(map.entries())
@@ -1478,18 +1768,19 @@ export function buildTimelineSeries(
           label: `${dd}/${mm}`,
           total: agg.total,
           pacientes: agg.pacientes,
+          fallecidos: agg.fallecidos,
         };
       });
     return { granularity: 'dia', points };
   }
 
-  // Granularidad por mes
-  const map = new Map<string, { total: number; pacientes: number }>();
+  const map = new Map<string, { total: number; pacientes: number; fallecidos: number }>();
   for (const r of dated) {
     const ym = r.fechaISO.slice(0, 7);
-    const prev = map.get(ym) || { total: 0, pacientes: 0 };
+    const prev = map.get(ym) || { total: 0, pacientes: 0, fallecidos: 0 };
     prev.total += 1;
     prev.pacientes += r.pacientes;
+    prev.fallecidos += r.fallecidos;
     map.set(ym, prev);
   }
   const points = Array.from(map.entries())
@@ -1502,6 +1793,7 @@ export function buildTimelineSeries(
         label: `${MESES_CORTOS[mIdx]} ${yy.slice(2)}`,
         total: agg.total,
         pacientes: agg.pacientes,
+        fallecidos: agg.fallecidos,
       };
     });
   return { granularity: 'mes', points };
@@ -1601,6 +1893,197 @@ export function buildYearlyComparison(
   return { years, monthlySeries, yearTotals, typeComparison };
 }
 
+// --- Resumen Ejecutivo Integral (usado por Dashboard y Generador de Reporte PDF) ---
+export interface ExecutiveEmergenciasSummary {
+  total: number;
+  atencionesEfectivas: number;
+  tasaEfectividadPct: number;
+  noAtendidos: number;
+  falsasAlarmas: number;
+  fallecidos: number;
+  activeDays: number;
+  avgPerDay: number;
+  dateMin: string;
+  dateMax: string;
+  edadPromedio: number | null;
+  edadValidosCount: number;
+  hombreCount: number;
+  mujerCount: number;
+  ndGeneroCount: number;
+  hombrePct: number;
+  mujerPct: number;
+  ndGeneroPct: number;
+  seccionalesActivas: number;
+  departamentosActivos: number;
+  equiposActivos: number;
+  topTipo: AggregatedBucket | null;
+  topSeccional: AggregatedBucket | null;
+  topDepartamento: AggregatedBucket | null;
+  topEquipo: AggregatedBucket | null;
+  peakHour: { hora: string; horaNum: number; total: number };
+  peakDay: AggregatedBucket | null;
+  byTipo: AggregatedBucket[];
+  byCategoria: AggregatedBucket[];
+  bySeccional: AggregatedBucket[];
+  byDepartamento: AggregatedBucket[];
+  byDistrito: AggregatedBucket[];
+  byEquipo: AggregatedBucket[];
+  byGenero: AggregatedBucket[];
+  byGrupoEtario: AggregatedBucket[];
+  byFranja: AggregatedBucket[];
+  byDiaSemana: AggregatedBucket[];
+  byMes: AggregatedBucket[];
+  hourly: Array<{ hora: string; horaNum: number; total: number }>;
+}
+
+export function computeExecutiveSummary(
+  records: NormalizedEmergencia[]
+): ExecutiveEmergenciasSummary {
+  const total = records.length;
+  let atencionesEfectivas = 0;
+  let noAtendidos = 0;
+  let falsasAlarmas = 0;
+  let fallecidos = 0;
+  let edadSum = 0;
+  let edadValidosCount = 0;
+  let hombreCount = 0;
+  let mujerCount = 0;
+  let ndGeneroCount = 0;
+  let dateMin = '';
+  let dateMax = '';
+
+  const uniqueDays = new Set<string>();
+  const seccSet = new Set<string>();
+  const deptoSet = new Set<string>();
+  const equipoSet = new Set<string>();
+
+  for (const r of records) {
+    if (r.condicionAtencion === 'Atención efectiva') atencionesEfectivas++;
+    else if (r.condicionAtencion === 'No atendido') noAtendidos++;
+    else if (r.condicionAtencion === 'Falsa alarma') falsasAlarmas++;
+
+    fallecidos += r.fallecidos;
+
+    if (r.edadNum !== null) {
+      edadSum += r.edadNum;
+      edadValidosCount++;
+    }
+
+    if (r.genero === 'HOMBRE') hombreCount++;
+    else if (r.genero === 'MUJER') mujerCount++;
+    else ndGeneroCount++;
+
+    if (r.fechaISO) {
+      uniqueDays.add(r.fechaISO);
+      if (!dateMin || r.fechaISO < dateMin) dateMin = r.fechaISO;
+      if (!dateMax || r.fechaISO > dateMax) dateMax = r.fechaISO;
+    }
+    if (r.seccional && r.seccional !== 'Sin seccional') seccSet.add(r.seccional);
+    if (r.departamento && r.departamento !== 'Sin departamento') deptoSet.add(r.departamento);
+    if (r.equipo) equipoSet.add(r.equipo);
+  }
+
+  const activeDays = uniqueDays.size;
+  const avgPerDay = activeDays > 0 ? total / activeDays : 0;
+  const tasaEfectividadPct = total > 0 ? (atencionesEfectivas / total) * 100 : 0;
+  const edadPromedio = edadValidosCount > 0 ? edadSum / edadValidosCount : null;
+
+  const byTipo = aggregateByDimension(records, 'tipo', 'conteo', 0);
+  const byCategoria = aggregateByDimension(records, 'categoria_operativa', 'conteo', 0);
+  const bySeccional = aggregateByDimension(records, 'seccional', 'conteo', 0);
+  const byDepartamento = aggregateByDimension(records, 'departamento', 'conteo', 0);
+  const byDistrito = aggregateByDimension(records, 'distrito', 'conteo', 20);
+  const byEquipo = aggregateByDimension(records, 'equipo', 'conteo', 20);
+  const byGenero = aggregateByDimension(records, 'genero', 'conteo', 0);
+  const byGrupoEtario = aggregateByDimension(records, 'grupo_etario', 'conteo', 0);
+  const byFranja = aggregateByDimension(records, 'franja_horaria', 'conteo', 0);
+  const byDiaSemana = aggregateByDimension(records, 'dia_semana', 'conteo', 0);
+  const byMes = aggregateByDimension(records, 'mes', 'conteo', 0);
+  const hourly = buildHourlyDistribution(records);
+
+  let peakHour = hourly[0];
+  for (const h of hourly) {
+    if (h.total > peakHour.total) peakHour = h;
+  }
+
+  let peakDay: AggregatedBucket | null = null;
+  for (const d of byDiaSemana) {
+    if (!peakDay || d.count > peakDay.count) peakDay = d;
+  }
+
+  return {
+    total,
+    atencionesEfectivas,
+    tasaEfectividadPct,
+    noAtendidos,
+    falsasAlarmas,
+    fallecidos,
+    activeDays,
+    avgPerDay,
+    dateMin,
+    dateMax,
+    edadPromedio,
+    edadValidosCount,
+    hombreCount,
+    mujerCount,
+    ndGeneroCount,
+    hombrePct: total > 0 ? (hombreCount / total) * 100 : 0,
+    mujerPct: total > 0 ? (mujerCount / total) * 100 : 0,
+    ndGeneroPct: total > 0 ? (ndGeneroCount / total) * 100 : 0,
+    seccionalesActivas: seccSet.size,
+    departamentosActivos: deptoSet.size,
+    equiposActivos: equipoSet.size,
+    topTipo: byTipo[0] || null,
+    topSeccional: bySeccional[0] || null,
+    topDepartamento: byDepartamento[0] || null,
+    topEquipo: byEquipo[0] || null,
+    peakHour,
+    peakDay,
+    byTipo,
+    byCategoria,
+    bySeccional,
+    byDepartamento,
+    byDistrito,
+    byEquipo,
+    byGenero,
+    byGrupoEtario,
+    byFranja,
+    byDiaSemana,
+    byMes,
+    hourly,
+  };
+}
+
+export function describeActiveFilters(filters: EmergenciasFilterState): string[] {
+  const parts: string[] = [];
+  if (filters.fechaInicio || filters.fechaFin) {
+    parts.push(`Período: ${filters.fechaInicio || 'Inicio'} a ${filters.fechaFin || 'Actualidad'}`);
+  } else {
+    parts.push('Período: Todos los registros disponibles');
+  }
+  if (filters.horaInicio || filters.horaFin) {
+    parts.push(`Horario: ${filters.horaInicio || '00:00'} a ${filters.horaFin || '23:59'}`);
+  }
+  if (filters.diaSemana !== '') {
+    const idx = Number(filters.diaSemana);
+    if (DIAS_SEMANA[idx]) parts.push(`Día: ${DIAS_SEMANA[idx]}`);
+  }
+  if (filters.categoriaOperativa) parts.push(`Categoría: ${filters.categoriaOperativa}`);
+  if (filters.condicionAtencion) parts.push(`Condición: ${filters.condicionAtencion}`);
+  if (filters.tipos.length > 0) parts.push(`Tipos: ${filters.tipos.join(', ')}`);
+  if (filters.seccional) parts.push(`Seccional: ${filters.seccional}`);
+  if (filters.departamento) parts.push(`Departamento: ${filters.departamento}`);
+  if (filters.distrito) parts.push(`Distrito: ${filters.distrito}`);
+  if (filters.equipo) parts.push(`Equipo: ${filters.equipo}`);
+  if (filters.genero) parts.push(`Género: ${formatGeneroLabel(filters.genero)}`);
+  if (filters.grupoEtario) parts.push(`Grupo etario: ${filters.grupoEtario}`);
+  if (filters.edadMin || filters.edadMax) {
+    parts.push(`Edad: ${filters.edadMin || '0'} a ${filters.edadMax || '120'} años`);
+  }
+  if (filters.busqueda.trim()) parts.push(`Búsqueda: "${filters.busqueda.trim()}"`);
+  return parts;
+}
+
 // --- Exportación a Excel y CSV ---
 export function exportEmergenciasToExcel(
   records: NormalizedEmergencia[],
@@ -1619,21 +2102,19 @@ export function exportEmergenciasToExcel(
       return rawRow;
     }
     const base: Record<string, any> = {
-      ID: r.id,
       Fecha: r.fechaISO || '-',
       Hora: r.hora24 || '-',
       'Tipo de Emergencia': r.tipo,
-      Subtipo: r.subtipo || '-',
+      'Categoría Operativa': r.categoriaOperativa,
+      Condición: r.condicionAtencion,
       Seccional: r.seccional,
       Departamento: r.departamento,
-      Municipio: r.municipio || '-',
-      Ubicación: r.ubicacion || '-',
-      Estado: r.estado,
-      Unidad: r.unidad || '-',
-      Pacientes: r.pacientes,
-      Trasladados: r.trasladados,
-      Fallecidos: r.fallecidos,
-      Descripción: r.descripcion || '-',
+      Distrito: r.distrito || '-',
+      'Equipo / Unidad': r.equipo || '-',
+      Género: formatGeneroLabel(r.genero),
+      Edad: r.edadNum !== null ? r.edadNum : r.edadRaw || '-',
+      'Grupo Etario': r.grupoEtario,
+      Paciente: r.nombrePaciente || '-',
     };
     for (const col of extraColumns) {
       const val = r.raw?.[col];
@@ -1679,39 +2160,37 @@ export function exportEmergenciasToCsv(
     ];
   } else {
     const headers = [
-      'ID',
       'Fecha',
       'Hora',
       'Tipo de Emergencia',
-      'Subtipo',
+      'Categoria Operativa',
+      'Condicion',
       'Seccional',
       'Departamento',
-      'Municipio',
-      'Ubicacion',
-      'Estado',
-      'Unidad',
-      'Pacientes',
-      'Trasladados',
-      'Fallecidos',
+      'Distrito',
+      'Equipo',
+      'Genero',
+      'Edad',
+      'Grupo Etario',
+      'Paciente',
     ];
     lines = [
       headers.join(','),
       ...records.map((r) =>
         [
-          r.id,
           r.fechaISO,
           r.hora24,
           r.tipo,
-          r.subtipo,
+          r.categoriaOperativa,
+          r.condicionAtencion,
           r.seccional,
           r.departamento,
-          r.municipio,
-          r.ubicacion,
-          r.estado,
-          r.unidad,
-          r.pacientes,
-          r.trasladados,
-          r.fallecidos,
+          r.distrito,
+          r.equipo,
+          formatGeneroLabel(r.genero),
+          r.edadNum !== null ? r.edadNum : r.edadRaw,
+          r.grupoEtario,
+          r.nombrePaciente,
         ]
           .map(escapeCsv)
           .join(',')

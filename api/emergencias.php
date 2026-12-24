@@ -12,7 +12,7 @@
 declare(strict_types=1);
 
 @ini_set('memory_limit', '512M');
-@set_time_limit(90);
+@set_time_limit(120);
 
 header('Content-Type: application/json; charset=UTF-8');
 header('X-Content-Type-Options: nosniff');
@@ -558,7 +558,7 @@ function extractRecords(array $payload, int $depth = 0): array {
             : (is_numeric($payload['count'] ?? null) ? (int)$payload['count'] : null));
 
     $keys = [
-        'data', 'emergencias', 'registros', 'results', 'items', 'rows', 'records',
+        'datos_actual', 'data', 'emergencias', 'registros', 'results', 'items', 'rows', 'records',
         'datos', 'servicios', 'incidentes', 'listado', 'lista', 'reportes',
         'atenciones', 'casos', 'eventos', 'respuesta', 'response', 'payload',
         'body', 'content', 'emergencia'
@@ -766,20 +766,23 @@ function fetchUpstreamRecords(
     string $pass,
     string $authMode = 'auto',
     string $loginUrl = '',
-    int $maxPages = 15,
-    int $timeout = 60
+    int $maxPages = 20,
+    int $timeout = 60,
+    int $maxRecords = 120000
 ): array {
     $nextUrl = $url;
     $visited = [];
     $all = [];
     $pages = 0;
+    $limitHit = false;
     $totalReported = null;
     $usedAuth = $authMode;
     $hadPrefixNoise = false;
     $rawTopKeys = [];
     $rawStructureHint = 'unknown';
+    $upstreamTimestamp = null;
 
-    while ($nextUrl !== null && $pages < $maxPages && count($all) < 25000) {
+    while ($nextUrl !== null && $pages < $maxPages && count($all) < $maxRecords) {
         if (isset($visited[$nextUrl])) break;
         $visited[$nextUrl] = true;
 
@@ -806,6 +809,9 @@ function fetchUpstreamRecords(
 
         if ($pages === 0 && !isListArray($parsed['json'])) {
             $rawTopKeys = array_slice(array_keys($parsed['json']), 0, 20);
+            if (isset($parsed['json']['timestamp']) && is_string($parsed['json']['timestamp']) && trim($parsed['json']['timestamp']) !== '') {
+                $upstreamTimestamp = trim($parsed['json']['timestamp']);
+            }
         }
 
         $ext = extractRecords($parsed['json']);
@@ -818,7 +824,10 @@ function fetchUpstreamRecords(
         }
         foreach ($ext['records'] as $rec) {
             $all[] = $rec;
-            if (count($all) >= 25000) break;
+            if (count($all) >= $maxRecords) {
+                $limitHit = true;
+                break;
+            }
         }
         $nextUrl = $ext['nextPageUrl'];
     }
@@ -826,12 +835,13 @@ function fetchUpstreamRecords(
     return [
         'records' => $all,
         'pagesFetched' => $pages,
-        'truncated' => $nextUrl !== null,
+        'truncated' => ($nextUrl !== null || $limitHit),
         'totalReported' => $totalReported,
         'usedAuth' => $usedAuth,
         'hadPrefixNoise' => $hadPrefixNoise,
         'rawTopKeys' => $rawTopKeys,
         'rawStructureHint' => $rawStructureHint,
+        'upstreamTimestamp' => $upstreamTimestamp,
     ];
 }
 
@@ -1021,7 +1031,7 @@ if ($action === 'datos' && $method === 'GET') {
     }
 
     try {
-        $res = fetchUpstreamRecords($targetUrl, $cfg['username'], $cfg['password'], $cfg['authMode'], $cfg['loginUrl'], 15, 60);
+        $res = fetchUpstreamRecords($targetUrl, $cfg['username'], $cfg['password'], $cfg['authMode'], $cfg['loginUrl'], 20, 60, 120000);
         jsonResponse(200, [
             'records' => $res['records'],
             'meta' => [
@@ -1033,6 +1043,7 @@ if ($action === 'datos' && $method === 'GET') {
                 'hadPrefixNoise' => $res['hadPrefixNoise'],
                 'rawTopKeys' => $res['rawTopKeys'],
                 'rawStructureHint' => $res['rawStructureHint'],
+                'upstreamTimestamp' => $res['upstreamTimestamp'],
                 'fetchedAt' => gmdate('c'),
                 'cached' => false,
                 'sourceUrl' => $cfg['url'],
