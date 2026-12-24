@@ -7,6 +7,10 @@ DirectoryIndex index.php dist/index.html index.html
 <IfModule mod_rewrite.c>
   RewriteEngine On
 
+  # 0. Preservar cabecera Authorization para PHP (Hostinger / Apache / LiteSpeed)
+  RewriteCond %{HTTP:Authorization} ^(.*)
+  RewriteRule .* - [E=HTTP_AUTHORIZATION:%1]
+
   # 1. Asegurar redirección canónica de /miembros a /miembros/ si entra sin barra final
   RewriteRule ^miembros$ /miembros/ [R=301,L]
 

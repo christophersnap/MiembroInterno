@@ -82,8 +82,13 @@ export default function EmergenciasConfigModal({
       const details: string[] = [];
       if (res.usedAuth) details.push(`Método detectado: ${res.usedAuth}`);
       if (typeof res.elapsedMs === 'number') details.push(`Respuesta en ${res.elapsedMs} ms`);
+      if (res.rawStructureHint) details.push(`Estructura detectada: ${res.rawStructureHint}`);
       if (res.sampleFields && res.sampleFields.length > 0) {
-        details.push(`Campos detectados: ${res.sampleFields.slice(0, 10).join(', ')}${res.sampleFields.length > 10 ? '…' : ''}`);
+        details.push(
+          `Campos de registro (${res.sampleFields.length}): ${res.sampleFields.slice(0, 14).join(', ')}${res.sampleFields.length > 14 ? '…' : ''}`
+        );
+      } else if (res.rawTopKeys && res.rawTopKeys.length > 0) {
+        details.push(`Claves raíz devueltas por la API: ${res.rawTopKeys.join(', ')}`);
       }
       setFeedback({
         type: 'success',

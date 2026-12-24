@@ -27,9 +27,49 @@ export interface EmergenciasFetchMeta {
   pagesFetched: number;
   truncated: boolean;
   usedAuth: string;
+  hadPrefixNoise?: boolean;
+  rawTopKeys?: string[];
+  rawStructureHint?: string;
   fetchedAt: string;
   cached: boolean;
   sourceUrl: string;
+}
+
+export type CanonicalFieldRole =
+  | 'id'
+  | 'fecha'
+  | 'hora'
+  | 'tipo'
+  | 'subtipo'
+  | 'seccional'
+  | 'departamento'
+  | 'municipio'
+  | 'ubicacion'
+  | 'estado'
+  | 'unidad'
+  | 'pacientes'
+  | 'trasladados'
+  | 'fallecidos'
+  | 'descripcion';
+
+export type FieldMappingOverrides = Partial<Record<CanonicalFieldRole, string>>;
+
+export interface DetectedFieldProfile {
+  key: string;
+  label: string;
+  sampleValues: string[];
+  nonEmptyCount: number;
+  uniqueCount: number;
+  inferredKind: 'date' | 'time' | 'number' | 'category' | 'text' | 'id';
+}
+
+export interface ApiSchemaSummary {
+  rawKeys: string[];
+  profiles: DetectedFieldProfile[];
+  detectedMapping: Partial<Record<CanonicalFieldRole, string>>;
+  effectiveMapping: Partial<Record<CanonicalFieldRole, string>>;
+  hasStandardMatches: boolean;
+  unmappedPrimary: CanonicalFieldRole[];
 }
 
 export interface NormalizedEmergencia {
@@ -157,6 +197,40 @@ export const MESES_LARGOS = [
 export const DIAS_SEMANA = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
 
 const LOCAL_VIEWS_STORAGE_KEY = 'cvs_estadisticas_emergencias_vistas_v1';
+const FIELD_MAPPING_STORAGE_KEY = 'cvs_estadisticas_emergencias_mapping_v1';
+
+export function loadFieldMappingOverrides(): FieldMappingOverrides {
+  try {
+    const raw = localStorage.getItem(FIELD_MAPPING_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+export function saveFieldMappingOverrides(overrides: FieldMappingOverrides): void {
+  try {
+    const clean: FieldMappingOverrides = {};
+    for (const [k, v] of Object.entries(overrides || {})) {
+      if (typeof v === 'string' && v.trim() !== '') {
+        clean[k as CanonicalFieldRole] = v.trim();
+      }
+    }
+    localStorage.setItem(FIELD_MAPPING_STORAGE_KEY, JSON.stringify(clean));
+  } catch {}
+}
+
+export function formatRawFieldLabel(key: string): string {
+  return String(key || '')
+    .replace(/^(cat|tbl|emg|emer|srv|inc|reg)_?/i, '')
+    .replace(/_id$/i, '')
+    .replace(/[._-]+/g, ' ')
+    .replace(/([a-z])([A-Z])/g, '$1 $2')
+    .trim()
+    .replace(/\b\w/g, (ch) => ch.toUpperCase()) || key;
+}
 
 // --- Helper de autenticación y enrutamiento dual (Node Express + Hostinger PHP) ---
 async function getAuthHeaders(): Promise<Record<string, string>> {
@@ -168,6 +242,8 @@ async function getAuthHeaders(): Promise<Record<string, string>> {
   };
   if (token) {
     headers.Authorization = `Bearer ${token}`;
+    // Cabecera de respaldo por si Apache/LiteSpeed en Hostinger filtra Authorization
+    headers['X-Supabase-Auth'] = `Bearer ${token}`;
   }
   return headers;
 }
@@ -279,6 +355,9 @@ export async function testEmergenciasConnection(payload?: {
   sampleCount?: number;
   totalReported?: number | null;
   sampleFields?: string[];
+  rawTopKeys?: string[];
+  rawStructureHint?: string;
+  hadPrefixNoise?: boolean;
   elapsedMs?: number;
 }> {
   const { ok, status, json } = await requestEmergenciasProxy('test', 'POST', { body: payload || {} });
@@ -293,9 +372,12 @@ export async function fetchEmergenciasDatos(options?: {
   desde?: string;
   hasta?: string;
   upstreamFilter?: boolean;
+  mappingOverrides?: FieldMappingOverrides;
 }): Promise<{
+  rawRecords: Record<string, any>[];
   records: NormalizedEmergencia[];
   rawKeys: string[];
+  schema: ApiSchemaSummary;
   meta: EmergenciasFetchMeta;
 }> {
   const qs = new URLSearchParams();
@@ -313,24 +395,14 @@ export async function fetchEmergenciasDatos(options?: {
   }
 
   const rawList: Record<string, any>[] = Array.isArray(json.records) ? json.records : [];
-  const rawKeysSet = new Set<string>();
-  const normalized = rawList.map((row, idx) => {
-    if (row && typeof row === 'object') {
-      Object.keys(row).forEach((k) => rawKeysSet.add(k));
-    }
-    return normalizeEmergenciaRecord(row, idx);
-  });
-
-  // Ordenar por fecha más reciente primero
-  normalized.sort((a, b) => {
-    const ta = a.fechaDate ? a.fechaDate.getTime() : 0;
-    const tb = b.fechaDate ? b.fechaDate.getTime() : 0;
-    return tb - ta;
-  });
+  const overrides = options?.mappingOverrides ?? loadFieldMappingOverrides();
+  const { records, rawKeys, schema } = normalizeEmergenciasDataset(rawList, overrides);
 
   return {
-    records: normalized,
-    rawKeys: Array.from(rawKeysSet),
+    rawRecords: rawList,
+    records,
+    rawKeys,
+    schema,
     meta: json.meta as EmergenciasFetchMeta,
   };
 }
@@ -526,16 +598,357 @@ function parseFlexibleDateAndTime(
   };
 }
 
-export function normalizeEmergenciaRecord(raw: Record<string, any>, index: number): NormalizedEmergencia {
-  const lookup = buildKeyLookup(raw || {});
+function isDateLikeString(val: string): boolean {
+  const s = val.trim();
+  if (!s) return false;
+  if (/^\d{4}[-/]\d{1,2}[-/]\d{1,2}(?:[T\s]\d{1,2}:\d{2}(?::\d{2})?)?/.test(s)) return true;
+  if (/^\d{1,2}[-/]\d{1,2}[-/]\d{4}(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?/.test(s)) return true;
+  return false;
+}
 
-  const id = pickString(
-    lookup,
-    ['id', 'id_emergencia', 'codigo', 'correlativo', 'folio', 'numero', 'num_emergencia', 'uuid'],
-    `REG-${index + 1}`
+function isTimeOnlyString(val: string): boolean {
+  const s = val.trim();
+  return /^\d{1,2}:\d{2}(?::\d{2})?(?:\s*(?:am|pm|a\.?\s*m\.?|p\.?\s*m\.?))?$/i.test(s);
+}
+
+function getRawCellValue(raw: Record<string, any>, rawKey: string): any {
+  if (!raw || !rawKey) return undefined;
+  if (Object.prototype.hasOwnProperty.call(raw, rawKey)) {
+    const val = raw[rawKey];
+    if (val && typeof val === 'object' && !Array.isArray(val)) {
+      return val.nombre ?? val.name ?? val.titulo ?? val.descripcion ?? val.label ?? val.valor ?? JSON.stringify(val);
+    }
+    return val;
+  }
+  return undefined;
+}
+
+function pickStringFuzzy(
+  lookup: Map<string, any>,
+  exactCandidates: string[],
+  substringPatterns: RegExp[],
+  fallback = ''
+): string {
+  const exact = pickString(lookup, exactCandidates, '');
+  if (exact) return exact;
+  for (const re of substringPatterns) {
+    for (const [k, v] of lookup.entries()) {
+      if (re.test(k) && v !== undefined && v !== null) {
+        const str = String(v).trim();
+        if (str !== '' && str.toLowerCase() !== 'null' && str.toLowerCase() !== 'undefined') {
+          return str;
+        }
+      }
+    }
+  }
+  return fallback;
+}
+
+function findBestKeyByName(
+  rawKeys: string[],
+  exactNormalized: string[],
+  substringPatterns: RegExp[]
+): string | undefined {
+  const normToOrig = new Map<string, string>();
+  for (const k of rawKeys) {
+    const nk = normalizeKeyName(k);
+    if (!normToOrig.has(nk)) normToOrig.set(nk, k);
+  }
+  for (const cand of exactNormalized) {
+    if (normToOrig.has(cand)) return normToOrig.get(cand);
+  }
+  for (const re of substringPatterns) {
+    for (const [nk, orig] of normToOrig.entries()) {
+      if (re.test(nk)) return orig;
+    }
+  }
+  return undefined;
+}
+
+export function inferApiSchema(
+  rawList: Record<string, any>[],
+  overrides: FieldMappingOverrides = {}
+): ApiSchemaSummary {
+  const rawKeysSet = new Set<string>();
+  const sampleLimit = Math.min(rawList.length, 150);
+
+  for (let i = 0; i < rawList.length; i++) {
+    const row = rawList[i];
+    if (row && typeof row === 'object' && !Array.isArray(row)) {
+      for (const k of Object.keys(row)) rawKeysSet.add(k);
+    }
+  }
+  const rawKeys = Array.from(rawKeysSet);
+
+  const profiles: DetectedFieldProfile[] = rawKeys.map((key) => {
+    let nonEmpty = 0;
+    let dateHits = 0;
+    let timeHits = 0;
+    let numHits = 0;
+    let totalLen = 0;
+    const uniques = new Set<string>();
+    const samples: string[] = [];
+
+    for (let i = 0; i < sampleLimit; i++) {
+      const val = getRawCellValue(rawList[i], key);
+      if (val === undefined || val === null) continue;
+      const str = String(val).trim();
+      if (!str || str.toLowerCase() === 'null' || str.toLowerCase() === 'undefined') continue;
+      nonEmpty++;
+      uniques.add(str);
+      totalLen += str.length;
+      if (samples.length < 3 && !samples.includes(str)) {
+        samples.push(str.slice(0, 48));
+      }
+      if (isDateLikeString(str)) dateHits++;
+      else if (isTimeOnlyString(str)) timeHits++;
+      else if (/^-?\d+(?:\.\d+)?$/.test(str)) numHits++;
+    }
+
+    const nk = normalizeKeyName(key);
+    let inferredKind: DetectedFieldProfile['inferredKind'] = 'text';
+    if (nonEmpty > 0) {
+      if (dateHits / nonEmpty >= 0.6) inferredKind = 'date';
+      else if (timeHits / nonEmpty >= 0.6) inferredKind = 'time';
+      else if (/(^id$|_id$|^cod|correlativo|folio|^num_?emerg)/.test(nk)) inferredKind = 'id';
+      else if (numHits / nonEmpty >= 0.8) inferredKind = 'number';
+      else if (uniques.size <= Math.max(25, nonEmpty * 0.45) && totalLen / nonEmpty <= 60) {
+        inferredKind = 'category';
+      }
+    }
+
+    return {
+      key,
+      label: formatRawFieldLabel(key),
+      sampleValues: samples,
+      nonEmptyCount: nonEmpty,
+      uniqueCount: uniques.size,
+      inferredKind,
+    };
+  });
+
+  const detected: Partial<Record<CanonicalFieldRole, string>> = {};
+  const used = new Set<string>();
+  const assign = (role: CanonicalFieldRole, key?: string) => {
+    if (key && rawKeysSet.has(key)) {
+      detected[role] = key;
+      used.add(key);
+    }
+  };
+
+  // 1. Detección por nombre de campo (incluye convenciones CodeIgniter / cat* de Cruz Verde)
+  assign(
+    'id',
+    findBestKeyByName(
+      rawKeys,
+      ['id', 'emergencia_id', 'id_emergencia', 'catemergencia_id', 'registro_id', 'codigo', 'correlativo', 'folio', 'numero', 'num_emergencia', 'uuid'],
+      [/^id_?emerg/, /emergencia_?id$/, /correlativo|folio/]
+    )
+  );
+  assign(
+    'fecha',
+    findBestKeyByName(
+      rawKeys,
+      [
+        'fecha_hora', 'fechahora', 'fecha_emergencia', 'fecha_incidente', 'fecha_atencion',
+        'fecha_despacho', 'fecha_registro', 'fecha_servicio', 'fecha_reporte', 'fecha_ingreso',
+        'fecha', 'created_at', 'fec_emergencia', 'fec_registro', 'timestamp', 'date', 'dia',
+      ],
+      [/fecha|fechahora|created_at|timestamp|fch_|fec_/]
+    )
+  );
+  assign(
+    'hora',
+    findBestKeyByName(
+      rawKeys,
+      [
+        'hora', 'hora_emergencia', 'hora_llamada', 'hora_atencion', 'hora_despacho',
+        'hora_salida', 'hora_aviso', 'hora_registro', 'hora_llegada', 'time',
+      ],
+      [/^hora|hora_|_hora$/]
+    )
+  );
+  assign(
+    'tipo',
+    findBestKeyByName(
+      rawKeys,
+      [
+        'tipo_emergencia', 'tipo_de_emergencia', 'catemergencia', 'cattipoemergencia', 'cattipo',
+        'tipo_incidente', 'tipo_servicio', 'tipo_evento', 'categoria_emergencia', 'categoria',
+        'clasificacion', 'emergencia', 'incidente', 'tipo', 'motivo', 'naturaleza', 'evento',
+        'servicio', 'nombre_emergencia', 'nombre_tipo', 'tipo_atencion',
+      ],
+      [/tipo_?emerg|cat_?tipo|tipo_?incid|tipo_?serv|clasif|categ|motivo|emergencia/]
+    )
+  );
+  assign(
+    'subtipo',
+    findBestKeyByName(
+      rawKeys,
+      ['subtipo', 'subtipo_emergencia', 'subcategoria', 'causa', 'diagnostico', 'detalle_tipo', 'motivo_detalle', 'tipo_lesion', 'lesion', 'afeccion'],
+      [/subtipo|subcat|causa|diagnos|lesion/]
+    )
+  );
+  assign(
+    'seccional',
+    findBestKeyByName(
+      rawKeys,
+      [
+        'seccional', 'seccional_nombre', 'nombre_seccional', 'catseccional', 'catseccional_nombre',
+        'catseccional_id', 'seccional_id', 'base', 'sede', 'delegacion', 'filial', 'estacion',
+        'centro', 'seccional_atencion', 'sucursal',
+      ],
+      [/seccional|filial|delegacion|estacion|^base$/]
+    )
+  );
+  assign(
+    'departamento',
+    findBestKeyByName(
+      rawKeys,
+      ['departamento', 'depto', 'dpto', 'departamento_nombre', 'catdepartamento', 'catdepto', 'region', 'zona_geo', 'estado_geo'],
+      [/depart|depto|dpto|region/]
+    )
+  );
+  assign(
+    'municipio',
+    findBestKeyByName(
+      rawKeys,
+      ['municipio', 'catmunicipio', 'distrito', 'ciudad', 'localidad', 'municipio_nombre', 'canton'],
+      [/municip|distrito|ciudad|canton/]
+    )
+  );
+  assign(
+    'ubicacion',
+    findBestKeyByName(
+      rawKeys,
+      ['ubicacion', 'direccion', 'lugar', 'referencia', 'punto_referencia', 'zona', 'colonia', 'sector', 'calle', 'km'],
+      [/ubicac|direcc|lugar|referenc|colonia|sector/]
+    )
+  );
+  assign(
+    'estado',
+    findBestKeyByName(
+      rawKeys,
+      ['estado', 'status', 'estatus', 'estado_emergencia', 'condicion', 'resultado', 'resolucion', 'situacion', 'catestado', 'activo'],
+      [/estado|status|estatus|condic|result|resoluc/]
+    )
+  );
+  assign(
+    'unidad',
+    findBestKeyByName(
+      rawKeys,
+      ['unidad', 'ambulancia', 'vehiculo', 'unidad_asignada', 'movil', 'placa', 'recurso', 'equipo', 'catunidad', 'unidad_id'],
+      [/unidad|ambulanc|vehic|movil|placa/]
+    )
+  );
+  assign(
+    'pacientes',
+    findBestKeyByName(
+      rawKeys,
+      ['pacientes', 'personas_atendidas', 'atendidos', 'cantidad_pacientes', 'total_pacientes', 'lesionados', 'heridos', 'victimas', 'num_pacientes', 'personas'],
+      [/pacient|atendid|lesionad|herid|victim/]
+    )
+  );
+  assign(
+    'trasladados',
+    findBestKeyByName(
+      rawKeys,
+      ['trasladados', 'cantidad_trasladados', 'traslados', 'total_trasladados', 'hospitalizados', 'referidos'],
+      [/traslad|hospital|referid/]
+    )
+  );
+  assign(
+    'fallecidos',
+    findBestKeyByName(
+      rawKeys,
+      ['fallecidos', 'cantidad_fallecidos', 'decesos', 'muertos', 'total_fallecidos', 'occisos'],
+      [/fallecid|deceso|muert|occiso/]
+    )
+  );
+  assign(
+    'descripcion',
+    findBestKeyByName(
+      rawKeys,
+      ['descripcion', 'observaciones', 'observacion', 'detalle', 'notas', 'resumen', 'informe', 'comentario', 'relato', 'narrativa'],
+      [/descrip|observac|detalle|nota|resumen|informe|coment/]
+    )
   );
 
+  // 2. Respaldo inteligente por contenido real de los datos si algún campo clave no coincidió por nombre
+  if (!detected.fecha) {
+    const dateProfile = profiles.find((p) => p.inferredKind === 'date' && p.nonEmptyCount > 0);
+    if (dateProfile) assign('fecha', dateProfile.key);
+  }
+  if (!detected.hora) {
+    const timeProfile = profiles.find((p) => p.inferredKind === 'time' && p.nonEmptyCount > 0 && !used.has(p.key));
+    if (timeProfile) assign('hora', timeProfile.key);
+  }
+  if (!detected.tipo) {
+    const catProfile = profiles.find((p) => p.inferredKind === 'category' && p.nonEmptyCount > 0 && !used.has(p.key));
+    if (catProfile) assign('tipo', catProfile.key);
+  }
+  if (!detected.seccional) {
+    const catProfile = profiles.find((p) => p.inferredKind === 'category' && p.nonEmptyCount > 0 && !used.has(p.key));
+    if (catProfile) assign('seccional', catProfile.key);
+  }
+
+  const effective: Partial<Record<CanonicalFieldRole, string>> = { ...detected };
+  for (const [role, customKey] of Object.entries(overrides || {})) {
+    if (typeof customKey === 'string' && customKey && rawKeysSet.has(customKey)) {
+      effective[role as CanonicalFieldRole] = customKey;
+    }
+  }
+
+  const primaryRoles: CanonicalFieldRole[] = ['fecha', 'tipo', 'seccional', 'departamento'];
+  const unmappedPrimary = primaryRoles.filter((r) => !effective[r]);
+  const hasStandardMatches = Boolean(effective.fecha || effective.tipo || effective.seccional);
+
+  return {
+    rawKeys,
+    profiles,
+    detectedMapping: detected,
+    effectiveMapping: effective,
+    hasStandardMatches,
+    unmappedPrimary,
+  };
+}
+
+export function normalizeEmergenciaRecord(
+  raw: Record<string, any>,
+  index: number,
+  effectiveMapping?: Partial<Record<CanonicalFieldRole, string>>
+): NormalizedEmergencia {
+  const lookup = buildKeyLookup(raw || {});
+
+  const mappedString = (role: CanonicalFieldRole): string => {
+    const key = effectiveMapping?.[role];
+    if (!key) return '';
+    const v = getRawCellValue(raw, key);
+    if (v === undefined || v === null) return '';
+    const s = String(v).trim();
+    return s && s.toLowerCase() !== 'null' && s.toLowerCase() !== 'undefined' ? s : '';
+  };
+
+  const mappedNumber = (role: CanonicalFieldRole): number | null => {
+    const key = effectiveMapping?.[role];
+    if (!key) return null;
+    const v = getRawCellValue(raw, key);
+    if (v === undefined || v === null || v === '') return null;
+    const n = Number(v);
+    return Number.isFinite(n) ? n : null;
+  };
+
+  const id =
+    mappedString('id') ||
+    pickStringFuzzy(
+      lookup,
+      ['id', 'emergencia_id', 'id_emergencia', 'catemergencia_id', 'codigo', 'correlativo', 'folio', 'numero', 'num_emergencia', 'uuid'],
+      [/^id_?emerg/, /emergencia_?id$/, /correlativo|folio/],
+      `REG-${index + 1}`
+    );
+
   const rawDateVal =
+    (effectiveMapping?.fecha ? getRawCellValue(raw, effectiveMapping.fecha) : undefined) ??
     lookup.get('fecha_hora') ??
     lookup.get('fechahora') ??
     lookup.get('fecha_emergencia') ??
@@ -543,6 +956,7 @@ export function normalizeEmergenciaRecord(raw: Record<string, any>, index: numbe
     lookup.get('fecha_atencion') ??
     lookup.get('fecha_despacho') ??
     lookup.get('fecha_registro') ??
+    lookup.get('fecha_servicio') ??
     lookup.get('fecha') ??
     lookup.get('created_at') ??
     lookup.get('timestamp') ??
@@ -551,122 +965,128 @@ export function normalizeEmergenciaRecord(raw: Record<string, any>, index: numbe
     null;
 
   const rawTimeVal =
+    (effectiveMapping?.hora ? getRawCellValue(raw, effectiveMapping.hora) : undefined) ??
     lookup.get('hora') ??
     lookup.get('hora_emergencia') ??
     lookup.get('hora_llamada') ??
     lookup.get('hora_atencion') ??
     lookup.get('hora_despacho') ??
     lookup.get('hora_salida') ??
+    lookup.get('hora_registro') ??
     lookup.get('time') ??
     null;
 
   const dt = parseFlexibleDateAndTime(rawDateVal, rawTimeVal);
 
-  const tipo = pickString(
-    lookup,
-    [
-      'tipo_emergencia',
-      'tipo_de_emergencia',
-      'tipo_incidente',
-      'tipo_servicio',
-      'tipo_evento',
-      'categoria_emergencia',
-      'categoria',
-      'clasificacion',
-      'emergencia',
-      'incidente',
-      'tipo',
-      'motivo',
-      'naturaleza',
-      'evento',
-      'servicio',
-    ],
-    'Sin clasificar'
-  );
+  const tipo =
+    mappedString('tipo') ||
+    pickStringFuzzy(
+      lookup,
+      [
+        'tipo_emergencia', 'tipo_de_emergencia', 'catemergencia', 'cattipoemergencia', 'cattipo',
+        'tipo_incidente', 'tipo_servicio', 'tipo_evento', 'categoria_emergencia', 'categoria',
+        'clasificacion', 'emergencia', 'incidente', 'tipo', 'motivo', 'naturaleza', 'evento', 'servicio',
+      ],
+      [/tipo_?emerg|cat_?tipo|tipo_?incid|tipo_?serv|clasif|categ|motivo/],
+      'Sin clasificar'
+    );
 
-  const subtipo = pickString(
-    lookup,
-    [
-      'subtipo',
-      'subtipo_emergencia',
-      'subcategoria',
-      'causa',
-      'diagnostico',
-      'detalle_tipo',
-      'motivo_detalle',
-      'tipo_lesion',
-    ],
-    ''
-  );
+  const subtipo =
+    mappedString('subtipo') ||
+    pickStringFuzzy(
+      lookup,
+      ['subtipo', 'subtipo_emergencia', 'subcategoria', 'causa', 'diagnostico', 'detalle_tipo', 'motivo_detalle', 'tipo_lesion', 'lesion'],
+      [/subtipo|subcat|causa|diagnos|lesion/],
+      ''
+    );
 
-  const seccional = pickString(
-    lookup,
-    [
-      'seccional',
-      'seccional_nombre',
-      'nombre_seccional',
-      'base',
-      'sede',
-      'delegacion',
-      'filial',
-      'estacion',
-      'centro',
-      'seccional_atencion',
-    ],
-    'Sin seccional'
-  );
+  const seccional =
+    mappedString('seccional') ||
+    pickStringFuzzy(
+      lookup,
+      [
+        'seccional', 'seccional_nombre', 'nombre_seccional', 'catseccional', 'catseccional_nombre',
+        'catseccional_id', 'seccional_id', 'base', 'sede', 'delegacion', 'filial', 'estacion', 'centro', 'seccional_atencion',
+      ],
+      [/seccional|filial|delegacion|estacion/],
+      'Sin seccional'
+    );
 
-  const departamento = pickString(
-    lookup,
-    ['departamento', 'depto', 'dpto', 'departamento_nombre', 'region', 'zona_geo'],
-    'Sin departamento'
-  );
+  const departamento =
+    mappedString('departamento') ||
+    pickStringFuzzy(
+      lookup,
+      ['departamento', 'depto', 'dpto', 'departamento_nombre', 'catdepartamento', 'region', 'zona_geo'],
+      [/depart|depto|dpto|region/],
+      'Sin departamento'
+    );
 
-  const municipio = pickString(
-    lookup,
-    ['municipio', 'distrito', 'ciudad', 'localidad', 'municipio_nombre'],
-    ''
-  );
+  const municipio =
+    mappedString('municipio') ||
+    pickStringFuzzy(
+      lookup,
+      ['municipio', 'catmunicipio', 'distrito', 'ciudad', 'localidad', 'municipio_nombre'],
+      [/municip|distrito|ciudad/],
+      ''
+    );
 
-  const ubicacion = pickString(
-    lookup,
-    ['ubicacion', 'direccion', 'lugar', 'referencia', 'punto_referencia', 'zona', 'colonia'],
-    municipio || departamento
-  );
+  const ubicacion =
+    mappedString('ubicacion') ||
+    pickStringFuzzy(
+      lookup,
+      ['ubicacion', 'direccion', 'lugar', 'referencia', 'punto_referencia', 'zona', 'colonia'],
+      [/ubicac|direcc|lugar|referenc|colonia/],
+      municipio || departamento
+    );
 
-  const estado = pickString(
-    lookup,
-    ['estado', 'status', 'estatus', 'estado_emergencia', 'condicion', 'resultado', 'resolucion'],
-    'Registrada'
-  );
+  const estado =
+    mappedString('estado') ||
+    pickStringFuzzy(
+      lookup,
+      ['estado', 'status', 'estatus', 'estado_emergencia', 'condicion', 'resultado', 'resolucion', 'catestado'],
+      [/estado|status|estatus|condic|result/],
+      'Registrada'
+    );
 
-  const unidad = pickString(
-    lookup,
-    ['unidad', 'ambulancia', 'vehiculo', 'unidad_asignada', 'movil', 'placa', 'recurso', 'equipo'],
-    ''
-  );
+  const unidad =
+    mappedString('unidad') ||
+    pickStringFuzzy(
+      lookup,
+      ['unidad', 'ambulancia', 'vehiculo', 'unidad_asignada', 'movil', 'placa', 'recurso', 'equipo', 'catunidad'],
+      [/unidad|ambulanc|vehic|movil|placa/],
+      ''
+    );
 
-  const pacientes = pickNumber(
-    lookup,
-    ['pacientes', 'personas_atendidas', 'atendidos', 'cantidad_pacientes', 'total_pacientes', 'lesionados', 'heridos', 'victimas'],
-    0
-  );
-  const trasladados = pickNumber(
-    lookup,
-    ['trasladados', 'cantidad_trasladados', 'traslados', 'total_trasladados'],
-    0
-  );
-  const fallecidos = pickNumber(
-    lookup,
-    ['fallecidos', 'cantidad_fallecidos', 'decesos', 'muertos', 'total_fallecidos'],
-    0
-  );
+  const pacientes =
+    mappedNumber('pacientes') ??
+    pickNumber(
+      lookup,
+      ['pacientes', 'personas_atendidas', 'atendidos', 'cantidad_pacientes', 'total_pacientes', 'lesionados', 'heridos', 'victimas'],
+      0
+    );
+  const trasladados =
+    mappedNumber('trasladados') ??
+    pickNumber(
+      lookup,
+      ['trasladados', 'cantidad_trasladados', 'traslados', 'total_trasladados', 'hospitalizados'],
+      0
+    );
+  const fallecidos =
+    mappedNumber('fallecidos') ??
+    pickNumber(
+      lookup,
+      ['fallecidos', 'cantidad_fallecidos', 'decesos', 'muertos', 'total_fallecidos'],
+      0
+    );
 
-  const descripcion = pickString(
-    lookup,
-    ['descripcion', 'observaciones', 'observacion', 'detalle', 'notas', 'resumen', 'informe', 'comentario'],
-    ''
-  );
+  const descripcion =
+    mappedString('descripcion') ||
+    pickStringFuzzy(
+      lookup,
+      ['descripcion', 'observaciones', 'observacion', 'detalle', 'notas', 'resumen', 'informe', 'comentario'],
+      [/descrip|observac|detalle|nota|resumen|informe/],
+      ''
+    );
 
   return {
     id,
@@ -693,6 +1113,26 @@ export function normalizeEmergenciaRecord(raw: Record<string, any>, index: numbe
     descripcion,
     raw: raw || {},
   };
+}
+
+export function normalizeEmergenciasDataset(
+  rawList: Record<string, any>[],
+  overrides: FieldMappingOverrides = {}
+): {
+  records: NormalizedEmergencia[];
+  rawKeys: string[];
+  schema: ApiSchemaSummary;
+} {
+  const schema = inferApiSchema(rawList, overrides);
+  const normalized = rawList.map((row, idx) =>
+    normalizeEmergenciaRecord(row, idx, schema.effectiveMapping)
+  );
+  normalized.sort((a, b) => {
+    const ta = a.fechaDate ? a.fechaDate.getTime() : 0;
+    const tb = b.fechaDate ? b.fechaDate.getTime() : 0;
+    return tb - ta;
+  });
+  return { records: normalized, rawKeys: schema.rawKeys, schema };
 }
 
 // --- Rangos de fecha rápidos ---
@@ -1165,9 +1605,19 @@ export function buildYearlyComparison(
 export function exportEmergenciasToExcel(
   records: NormalizedEmergencia[],
   extraColumns: string[] = [],
-  filenamePrefix = 'estadisticas_emergencias'
+  filenamePrefix = 'estadisticas_emergencias',
+  useRawOnly = false
 ) {
   const rows = records.map((r) => {
+    if (useRawOnly && extraColumns.length > 0) {
+      const rawRow: Record<string, any> = {};
+      for (const col of extraColumns) {
+        const val = r.raw?.[col];
+        rawRow[formatRawFieldLabel(col)] =
+          val !== undefined && val !== null ? (typeof val === 'object' ? JSON.stringify(val) : val) : '';
+      }
+      return rawRow;
+    }
     const base: Record<string, any> = {
       ID: r.id,
       Fecha: r.fechaISO || '-',
@@ -1199,50 +1649,75 @@ export function exportEmergenciasToExcel(
   XLSX.writeFile(wb, `${filenamePrefix}_${stamp}.xlsx`);
 }
 
-export function exportEmergenciasToCsv(records: NormalizedEmergencia[], filenamePrefix = 'estadisticas_emergencias') {
-  const headers = [
-    'ID',
-    'Fecha',
-    'Hora',
-    'Tipo de Emergencia',
-    'Subtipo',
-    'Seccional',
-    'Departamento',
-    'Municipio',
-    'Ubicacion',
-    'Estado',
-    'Unidad',
-    'Pacientes',
-    'Trasladados',
-    'Fallecidos',
-  ];
+export function exportEmergenciasToCsv(
+  records: NormalizedEmergencia[],
+  rawColumns: string[] = [],
+  filenamePrefix = 'estadisticas_emergencias'
+) {
   const escapeCsv = (val: unknown) => {
     const s = String(val ?? '').replace(/\r?\n/g, ' ');
     return /[",;]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   };
-  const lines = [
-    headers.join(','),
-    ...records.map((r) =>
-      [
-        r.id,
-        r.fechaISO,
-        r.hora24,
-        r.tipo,
-        r.subtipo,
-        r.seccional,
-        r.departamento,
-        r.municipio,
-        r.ubicacion,
-        r.estado,
-        r.unidad,
-        r.pacientes,
-        r.trasladados,
-        r.fallecidos,
-      ]
-        .map(escapeCsv)
-        .join(',')
-    ),
-  ];
+
+  let lines: string[];
+  if (rawColumns.length > 0) {
+    lines = [
+      rawColumns.map(escapeCsv).join(','),
+      ...records.map((r) =>
+        rawColumns
+          .map((col) => {
+            const val = r.raw?.[col];
+            return val !== undefined && val !== null
+              ? typeof val === 'object'
+                ? JSON.stringify(val)
+                : val
+              : '';
+          })
+          .map(escapeCsv)
+          .join(',')
+      ),
+    ];
+  } else {
+    const headers = [
+      'ID',
+      'Fecha',
+      'Hora',
+      'Tipo de Emergencia',
+      'Subtipo',
+      'Seccional',
+      'Departamento',
+      'Municipio',
+      'Ubicacion',
+      'Estado',
+      'Unidad',
+      'Pacientes',
+      'Trasladados',
+      'Fallecidos',
+    ];
+    lines = [
+      headers.join(','),
+      ...records.map((r) =>
+        [
+          r.id,
+          r.fechaISO,
+          r.hora24,
+          r.tipo,
+          r.subtipo,
+          r.seccional,
+          r.departamento,
+          r.municipio,
+          r.ubicacion,
+          r.estado,
+          r.unidad,
+          r.pacientes,
+          r.trasladados,
+          r.fallecidos,
+        ]
+          .map(escapeCsv)
+          .join(',')
+      ),
+    ];
+  }
   const blob = new Blob(['\uFEFF' + lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');

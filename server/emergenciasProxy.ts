@@ -280,7 +280,9 @@ function upsertDbKey(db: Database.Database, clave: string, valor: string) {
 const callerVerifyCache = new Map<string, { expiresAt: number; caller: VerifiedCaller }>();
 
 async function verifySupabaseCaller(req: Request, skipCache = false): Promise<VerifiedCaller | null> {
-  const authHeader = String(req.headers.authorization || '').trim();
+  const authHeader = String(
+    req.headers.authorization || req.headers['x-supabase-auth'] || ''
+  ).trim();
   if (!authHeader.toLowerCase().startsWith('bearer ')) {
     return null;
   }
@@ -429,7 +431,7 @@ let cachedUpstreamBearer: UpstreamTokenCache | null = null;
 async function safeFetchAllowlisted(
   targetUrl: string,
   init: RequestInit,
-  timeoutMs = 18_000
+  timeoutMs = 60_000
 ): Promise<globalThis.Response> {
   let currentUrl = targetUrl;
   for (let hop = 0; hop < 3; hop++) {
@@ -440,8 +442,13 @@ async function safeFetchAllowlisted(
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
+      const mergedHeaders: Record<string, string> = {
+        'User-Agent': 'CruzVerdeSV-Miembros/1.0',
+        ...((init.headers as Record<string, string>) || {}),
+      };
       const response = await fetch(check.url, {
         ...init,
+        headers: mergedHeaders,
         redirect: 'manual',
         signal: controller.signal,
       });
@@ -540,20 +547,89 @@ async function obtainBearerToken(
   return token;
 }
 
-function extractRecordsArray(payload: any): {
+function isLikelyErrorEnvelope(obj: Record<string, any>): boolean {
+  const keys = Object.keys(obj).map((k) => k.toLowerCase());
+  if (keys.length <= 4 && (keys.includes('error') || keys.includes('messages')) && keys.includes('status')) {
+    return true;
+  }
+  return false;
+}
+
+function convertColumnarRows(columns: unknown[], rows: unknown[]): Record<string, any>[] {
+  const headers = columns.map((c, idx) =>
+    typeof c === 'string' && c.trim()
+      ? c.trim()
+      : c && typeof c === 'object' && typeof (c as any).name === 'string'
+      ? (c as any).name
+      : `col_${idx + 1}`
+  );
+  return rows
+    .filter((r) => Array.isArray(r))
+    .map((r) => {
+      const rec: Record<string, any> = {};
+      headers.forEach((h, i) => {
+        rec[h] = (r as unknown[])[i] ?? null;
+      });
+      return rec;
+    });
+}
+
+function extractRecordsArray(
+  payload: any,
+  depth = 0
+): {
   records: Record<string, any>[];
   nextPageUrl: string | null;
   totalReported: number | null;
+  structureHint: string;
 } {
-  if (Array.isArray(payload)) {
-    return {
-      records: payload.filter((r) => r && typeof r === 'object'),
-      nextPageUrl: null,
-      totalReported: payload.length,
-    };
+  if (depth > 4) {
+    return { records: [], nextPageUrl: null, totalReported: 0, structureHint: 'max_depth' };
   }
+
+  if (Array.isArray(payload)) {
+    const objs = payload.filter((r) => r && typeof r === 'object' && !Array.isArray(r));
+    if (objs.length > 0 || payload.length === 0) {
+      return {
+        records: objs,
+        nextPageUrl: null,
+        totalReported: objs.length,
+        structureHint: 'root_array',
+      };
+    }
+    // Arreglo de arreglos con primera fila como encabezados
+    if (Array.isArray(payload[0]) && payload.length > 1 && payload[0].every((v: any) => typeof v === 'string')) {
+      const converted = convertColumnarRows(payload[0], payload.slice(1));
+      return {
+        records: converted,
+        nextPageUrl: null,
+        totalReported: converted.length,
+        structureHint: 'matrix_array',
+      };
+    }
+    return { records: [], nextPageUrl: null, totalReported: 0, structureHint: 'primitive_array' };
+  }
+
   if (!payload || typeof payload !== 'object') {
-    return { records: [], nextPageUrl: null, totalReported: 0 };
+    return { records: [], nextPageUrl: null, totalReported: 0, structureHint: 'primitive' };
+  }
+
+  // Formato tabular { columns/headers: [...], rows/data: [[...]] }
+  const cols = payload.columns || payload.headers || payload.fields;
+  const matRows = payload.rows || payload.data || payload.values;
+  if (
+    Array.isArray(cols) &&
+    Array.isArray(matRows) &&
+    matRows.length > 0 &&
+    Array.isArray(matRows[0])
+  ) {
+    const converted = convertColumnarRows(cols, matRows);
+    return {
+      records: converted,
+      nextPageUrl: null,
+      totalReported: converted.length,
+      structureHint: 'columnar',
+    };
   }
 
   const candidateKeys = [
@@ -567,114 +643,185 @@ function extractRecordsArray(payload: any): {
     'datos',
     'servicios',
     'incidentes',
+    'listado',
+    'lista',
+    'reportes',
+    'atenciones',
+    'casos',
+    'eventos',
+    'respuesta',
+    'response',
+    'payload',
+    'body',
+    'content',
+    'emergencia',
   ];
 
-  // Caso Laravel paginado: { data: { data: [...], next_page_url, total } } o { data: [...], next_page_url, total }
+  const extractPaginationMeta = (obj: Record<string, any>) => {
+    const nextUrl =
+      typeof obj.next_page_url === 'string'
+        ? obj.next_page_url
+        : typeof obj.next === 'string'
+        ? obj.next
+        : typeof obj.links?.next === 'string'
+        ? obj.links.next
+        : null;
+    const total =
+      typeof obj.total === 'number'
+        ? obj.total
+        : typeof obj.meta?.total === 'number'
+        ? obj.meta.total
+        : typeof obj.count === 'number'
+        ? obj.count
+        : typeof obj.total_records === 'number'
+        ? obj.total_records
+        : null;
+    return { nextUrl, total };
+  };
+
   for (const key of candidateKeys) {
     const val = payload[key];
+    if (val === undefined || val === null) continue;
     if (Array.isArray(val)) {
-      const nextUrl =
-        typeof payload.next_page_url === 'string'
-          ? payload.next_page_url
-          : typeof payload.next === 'string'
-          ? payload.next
-          : typeof payload.links?.next === 'string'
-          ? payload.links.next
-          : null;
-      const total =
-        typeof payload.total === 'number'
-          ? payload.total
-          : typeof payload.meta?.total === 'number'
-          ? payload.meta.total
-          : typeof payload.count === 'number'
-          ? payload.count
-          : null;
+      const { nextUrl, total } = extractPaginationMeta(payload);
+      const objs = val.filter((r) => r && typeof r === 'object' && !Array.isArray(r));
       return {
-        records: val.filter((r) => r && typeof r === 'object'),
+        records: objs,
         nextPageUrl: nextUrl,
-        totalReported: total,
+        totalReported: total ?? objs.length,
+        structureHint: `wrapped:${key}`,
       };
     }
-    if (val && typeof val === 'object' && !Array.isArray(val)) {
-      const nested = extractRecordsArray(val);
-      if (nested.records.length > 0 || nested.totalReported !== null) {
-        return nested;
+    if (typeof val === 'object') {
+      const nested = extractRecordsArray(val, depth + 1);
+      if (nested.records.length > 0) {
+        const outerMeta = extractPaginationMeta(payload);
+        return {
+          records: nested.records,
+          nextPageUrl: nested.nextPageUrl || outerMeta.nextUrl,
+          totalReported: nested.totalReported ?? outerMeta.total,
+          structureHint: `${key}.${nested.structureHint}`,
+        };
       }
     }
   }
 
-  // Último recurso: buscar la primera propiedad del objeto que sea un array de objetos
-  for (const val of Object.values(payload)) {
-    if (Array.isArray(val) && val.some((item) => item && typeof item === 'object')) {
+  // Buscar cualquier otra propiedad que sea un arreglo de objetos
+  for (const [k, val] of Object.entries(payload)) {
+    if (Array.isArray(val) && val.some((item) => item && typeof item === 'object' && !Array.isArray(item))) {
+      const { nextUrl, total } = extractPaginationMeta(payload);
+      const objs = val.filter((r) => r && typeof r === 'object' && !Array.isArray(r));
       return {
-        records: val.filter((r) => r && typeof r === 'object'),
-        nextPageUrl: null,
-        totalReported: val.length,
+        records: objs,
+        nextPageUrl: nextUrl,
+        totalReported: total ?? objs.length,
+        structureHint: `discovered:${k}`,
       };
     }
   }
 
-  return { records: [], nextPageUrl: null, totalReported: 0 };
+  // Objeto asociativo / diccionario indexado por ID (muy común en PHP json_encode tras array_filter)
+  const values = Object.values(payload);
+  const objectValues = values.filter((v) => v && typeof v === 'object' && !Array.isArray(v));
+  if (objectValues.length >= 2 && objectValues.length / Math.max(1, values.length) >= 0.7) {
+    return {
+      records: objectValues as Record<string, any>[],
+      nextPageUrl: null,
+      totalReported: objectValues.length,
+      structureHint: 'dict_of_records',
+    };
+  }
+
+  // Si hay un único objeto con >= 3 campos que parece un registro individual (y no un sobre de error)
+  const keys = Object.keys(payload);
+  if (depth === 0 && keys.length >= 3 && !isLikelyErrorEnvelope(payload)) {
+    const hasPrimitiveData = values.some((v) => typeof v === 'string' || typeof v === 'number');
+    if (hasPrimitiveData) {
+      return {
+        records: [payload],
+        nextPageUrl: null,
+        totalReported: 1,
+        structureHint: 'single_record',
+      };
+    }
+  }
+
+  return { records: [], nextPageUrl: null, totalReported: 0, structureHint: 'empty_object' };
 }
 
 /**
- * Parsea JSON de forma tolerante por si el servidor PHP remoto imprime texto de depuración
- * (ej. print_r / echo / avisos PHP) antes del cuerpo JSON real.
+ * Parsea JSON de forma tolerante y eficiente (O(1) en memoria) por si el servidor PHP remoto
+ * imprime texto de depuración (ej. Basic ...stdClass Object(...) o avisos PHP) antes o después del JSON.
  */
 function parseJsonTolerant(rawText: string): { json: any; hadPrefixNoise: boolean } {
   const trimmed = String(rawText || '').trim();
   if (!trimmed) return { json: null, hadPrefixNoise: false };
 
-  try {
-    return { json: JSON.parse(trimmed), hadPrefixNoise: false };
-  } catch {
-    // Continuar buscando bloque JSON al final o incrustado
-  }
-
-  // Buscar posibles inicios de objeto '{' o arreglo '[' (probando primero los que coinciden con el cierre final)
-  const lastChar = trimmed[trimmed.length - 1];
-  const preferredOpener = lastChar === ']' ? '[' : lastChar === '}' ? '{' : '';
-
-  const candidateIndices: number[] = [];
-  for (let i = 0; i < trimmed.length; i++) {
-    const ch = trimmed[i];
-    if (ch === '{' || ch === '[') {
-      if (!preferredOpener || ch === preferredOpener) {
-        candidateIndices.push(i);
+  // 1. Intento directo si comienza con '{' o '['
+  if (trimmed[0] === '{' || trimmed[0] === '[') {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (parsed !== null && typeof parsed === 'object') {
+        return { json: parsed, hadPrefixNoise: false };
       }
+    } catch {
+      // Continuar con limpieza de prefijo/sufijo
     }
   }
 
-  // Probar desde el inicio (para capturar el objeto/arreglo raíz más grande) con límite seguro
-  const maxAttempts = 60;
-  for (let idx = 0; idx < candidateIndices.length && idx < maxAttempts; idx++) {
-    const start = candidateIndices[idx];
-    const slice = trimmed.slice(start);
+  // Determinar posible posición final válida (último '}' o ']')
+  const lastBrace = trimmed.lastIndexOf('}');
+  const lastBracket = trimmed.lastIndexOf(']');
+  const endPos = Math.max(lastBrace, lastBracket);
+  if (endPos < 0) return { json: null, hadPrefixNoise: false };
+
+  const expectedOpener = endPos === lastBracket ? '[' : '{';
+
+  // Analizar solo la ventana inicial (hasta 32 KB) para evitar escanear millones de bytes
+  const prefixWindow = trimmed.slice(0, Math.min(trimmed.length, 32_768));
+  const candidateStarts: number[] = [];
+
+  // Prioridad 1: justo después de cierre de print_r stdClass Object(...) -> ") {" o ") ["
+  const afterParenRe = /\)\s*([{\[])/g;
+  let m: RegExpExecArray | null;
+  while ((m = afterParenRe.exec(prefixWindow)) !== null) {
+    const openerOffset = m.index + m[0].length - 1;
+    if (prefixWindow[openerOffset] === expectedOpener) {
+      candidateStarts.push(openerOffset);
+    }
+  }
+
+  // Prioridad 2: inicios de JSON válidos en la ventana inicial (omite [catuser_id] de PHP print_r)
+  const jsonStartRe =
+    expectedOpener === '{'
+      ? /\{\s*(?:"|\})/g
+      : /\[\s*(?:\{|\[|"|\]|-?\d|true|false|null)/g;
+  while ((m = jsonStartRe.exec(prefixWindow)) !== null) {
+    if (!candidateStarts.includes(m.index)) {
+      candidateStarts.push(m.index);
+    }
+    if (candidateStarts.length >= 25) break;
+  }
+
+  // Fallback si la estructura termina con el otro delimitador
+  if (candidateStarts.length === 0) {
+    const anyJsonRe = /\{\s*"|\[\s*\{/g;
+    while ((m = anyJsonRe.exec(prefixWindow)) !== null) {
+      candidateStarts.push(m.index);
+      if (candidateStarts.length >= 15) break;
+    }
+  }
+
+  const sliceEnd = endPos + 1;
+  for (const start of candidateStarts) {
+    if (start >= sliceEnd) continue;
     try {
-      const parsed = JSON.parse(slice);
+      const parsed = JSON.parse(trimmed.slice(start, sliceEnd));
       if (parsed !== null && typeof parsed === 'object') {
-        return { json: parsed, hadPrefixNoise: start > 0 };
+        return { json: parsed, hadPrefixNoise: start > 0 || sliceEnd < trimmed.length };
       }
     } catch {
       // Probar siguiente candidato
-    }
-  }
-
-  // También intentar desde los últimos candidatos por si hubo muchas llaves previas en un dump
-  for (
-    let idx = candidateIndices.length - 1;
-    idx >= Math.max(0, candidateIndices.length - maxAttempts);
-    idx--
-  ) {
-    const start = candidateIndices[idx];
-    const slice = trimmed.slice(start);
-    try {
-      const parsed = JSON.parse(slice);
-      if (parsed !== null && typeof parsed === 'object') {
-        return { json: parsed, hadPrefixNoise: start > 0 };
-      }
-    } catch {
-      // Continuar
     }
   }
 
@@ -808,6 +955,9 @@ async function fetchAllUpstreamRecords(
   truncated: boolean;
   totalReported: number | null;
   usedAuth: string;
+  hadPrefixNoise: boolean;
+  rawTopKeys: string[];
+  rawStructureHint: string;
 }> {
   const urlObj = new URL(baseUrl);
   for (const [k, v] of Object.entries(queryParams)) {
@@ -821,6 +971,9 @@ async function fetchAllUpstreamRecords(
   let truncated = false;
   let totalReported: number | null = null;
   let usedAuth: string = config.authMode;
+  let hadPrefixNoise = false;
+  let rawTopKeys: string[] = [];
+  let rawStructureHint = 'unknown';
 
   while (nextUrl && pagesFetched < maxPages && allRecords.length < maxRecords) {
     if (visited.has(nextUrl)) break;
@@ -828,6 +981,7 @@ async function fetchAllUpstreamRecords(
 
     const pageRes = await fetchSingleUpstreamPage(nextUrl, config);
     usedAuth = pageRes.usedAuth;
+    if (pageRes.hadPrefixNoise) hadPrefixNoise = true;
 
     if (!pageRes.ok) {
       const apiMsg = extractUpstreamErrorMessage(pageRes.json, pageRes.status);
@@ -846,7 +1000,14 @@ async function fetchAllUpstreamRecords(
       throw err;
     }
 
+    if (pagesFetched === 0 && pageRes.json && typeof pageRes.json === 'object' && !Array.isArray(pageRes.json)) {
+      rawTopKeys = Object.keys(pageRes.json).slice(0, 20);
+    }
+
     const extracted = extractRecordsArray(pageRes.json);
+    if (pagesFetched === 0) {
+      rawStructureHint = extracted.structureHint;
+    }
     pagesFetched += 1;
     if (extracted.totalReported !== null && totalReported === null) {
       totalReported = extracted.totalReported;
@@ -883,6 +1044,9 @@ async function fetchAllUpstreamRecords(
     truncated,
     totalReported,
     usedAuth,
+    hadPrefixNoise,
+    rawTopKeys,
+    rawStructureHint,
   };
 }
 
@@ -896,6 +1060,9 @@ interface DataCacheEntry {
     truncated: boolean;
     totalReported: number | null;
     usedAuth: string;
+    hadPrefixNoise: boolean;
+    rawTopKeys: string[];
+    rawStructureHint: string;
   };
 }
 const dataCache = new Map<string, DataCacheEntry>();
@@ -1106,11 +1273,17 @@ export function registerEmergenciasRoutes(app: Express, db: Database.Database) {
 
       res.json({
         success: true,
-        message: `Conexión exitosa con Cruz Verde API (${result.records.length} registro(s) en la primera página).`,
+        message:
+          result.records.length > 0
+            ? `Conexión exitosa con Cruz Verde API (${result.records.length} registro(s) en la primera página).`
+            : 'Conexión exitosa (HTTP 200), pero la API no devolvió registros en esta consulta.',
         usedAuth: result.usedAuth,
         sampleCount: result.records.length,
         totalReported: result.totalReported,
         sampleFields: sampleKeys,
+        rawTopKeys: result.rawTopKeys,
+        rawStructureHint: result.rawStructureHint,
+        hadPrefixNoise: result.hadPrefixNoise,
         elapsedMs,
       });
     } catch (error: any) {
@@ -1175,6 +1348,9 @@ export function registerEmergenciasRoutes(app: Express, db: Database.Database) {
               pagesFetched: cached.payload.pagesFetched,
               truncated: cached.payload.truncated,
               usedAuth: cached.payload.usedAuth,
+              hadPrefixNoise: cached.payload.hadPrefixNoise,
+              rawTopKeys: cached.payload.rawTopKeys,
+              rawStructureHint: cached.payload.rawStructureHint,
               fetchedAt: cached.fetchedAt,
               cached: true,
               sourceUrl: cfg.url,
@@ -1204,6 +1380,9 @@ export function registerEmergenciasRoutes(app: Express, db: Database.Database) {
           pagesFetched: payload.pagesFetched,
           truncated: payload.truncated,
           usedAuth: payload.usedAuth,
+          hadPrefixNoise: payload.hadPrefixNoise,
+          rawTopKeys: payload.rawTopKeys,
+          rawStructureHint: payload.rawStructureHint,
           fetchedAt,
           cached: false,
           sourceUrl: cfg.url,

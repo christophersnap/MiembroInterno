@@ -38,6 +38,7 @@ import {
   CustomMetricKey,
   CustomChartType,
   SavedEmergenciaView,
+  ApiSchemaSummary,
   aggregateByDimension,
   buildCrossTabMatrix,
   buildHourlyDistribution,
@@ -45,6 +46,7 @@ import {
   buildYearlyComparison,
   exportEmergenciasToCsv,
   exportEmergenciasToExcel,
+  formatRawFieldLabel,
 } from '../../lib/emergenciasStats';
 
 const CHART_PALETTE = [
@@ -1287,24 +1289,62 @@ export function EmergenciasPersonalizadasView({
 }
 
 // ============================================================================
-// 5. VISTA TABLA DETALLADA DE REGISTROS + MODAL DE DETALLE + EXPORTACIÓN
+// 5. VISTA TABLA DETALLADA DE REGISTROS + MODO CAMPOS REALES API + EXPORTACIÓN
 // ============================================================================
-type SortField = 'fecha' | 'tipo' | 'seccional' | 'departamento' | 'estado' | 'pacientes';
+type SortField = 'fecha' | 'tipo' | 'seccional' | 'departamento' | 'estado' | 'pacientes' | `raw:${string}`;
+
+function formatCellRaw(val: any): string {
+  if (val === null || val === undefined || val === '') return '—';
+  if (typeof val === 'object') {
+    const nested = val.nombre ?? val.name ?? val.titulo ?? val.descripcion ?? val.label;
+    if (nested !== undefined && nested !== null) return String(nested);
+    return JSON.stringify(val);
+  }
+  return String(val);
+}
 
 export function EmergenciasTablaView({
   records,
   rawKeys,
+  schema,
 }: {
   records: NormalizedEmergencia[];
   rawKeys: string[];
+  schema?: ApiSchemaSummary | null;
 }) {
+  // Si la API trae campos que no coinciden con los estándar principales, iniciar en modo columnas directas de la API
+  const autoPreferApiCols = Boolean(
+    rawKeys.length > 0 && schema && !schema.hasStandardMatches
+  );
+  const [tableMode, setTableMode] = useState<'auto_api' | 'estandar'>(
+    autoPreferApiCols ? 'auto_api' : 'auto_api'
+  );
   const [sortField, setSortField] = useState<SortField>('fecha');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
+  const [selectedApiCols, setSelectedApiCols] = useState<string[]>([]);
   const [extraCols, setExtraCols] = useState<string[]>([]);
   const [showColPicker, setShowColPicker] = useState(false);
   const [detailRow, setDetailRow] = useState<NormalizedEmergencia | null>(null);
+
+  // Columnas directas visibles por defecto: prioriza las que tienen datos reales (hasta 10 columnas)
+  const defaultApiCols = useMemo(() => {
+    if (schema && schema.profiles.length > 0) {
+      const withData = schema.profiles
+        .filter((p) => p.nonEmptyCount > 0)
+        .map((p) => p.key);
+      return (withData.length > 0 ? withData : rawKeys).slice(0, 10);
+    }
+    return rawKeys.slice(0, 10);
+  }, [rawKeys, schema]);
+
+  const activeApiCols = useMemo(() => {
+    const validSelected = selectedApiCols.filter((c) => rawKeys.includes(c));
+    return validSelected.length > 0 ? validSelected : defaultApiCols;
+  }, [selectedApiCols, rawKeys, defaultApiCols]);
+
+  const isApiColsMode = tableMode === 'auto_api' && activeApiCols.length > 0;
 
   const toggleSort = (field: SortField) => {
     if (sortField === field) {
@@ -1320,6 +1360,17 @@ export function EmergenciasTablaView({
     const copy = [...records];
     const mult = sortDir === 'asc' ? 1 : -1;
     copy.sort((a, b) => {
+      if (sortField.startsWith('raw:')) {
+        const key = sortField.slice(4);
+        const va = formatCellRaw(a.raw?.[key]);
+        const vb = formatCellRaw(b.raw?.[key]);
+        const na = Number(va);
+        const nb = Number(vb);
+        if (va !== '—' && vb !== '—' && Number.isFinite(na) && Number.isFinite(nb)) {
+          return (na - nb) * mult;
+        }
+        return va.localeCompare(vb, 'es', { numeric: true }) * mult;
+      }
       switch (sortField) {
         case 'fecha': {
           const ka = `${a.fechaISO} ${a.hora24}`;
@@ -1350,19 +1401,72 @@ export function EmergenciasTablaView({
     return sortedRecords.slice(start, start + pageSize);
   }, [sortedRecords, safePage, pageSize]);
 
-  const toggleExtraCol = (col: string) => {
-    setExtraCols((prev) =>
-      prev.includes(col) ? prev.filter((c) => c !== col) : [...prev, col].slice(0, 8)
-    );
+  const toggleColumn = (col: string) => {
+    if (isApiColsMode) {
+      setSelectedApiCols((prev) => {
+        const base = prev.length > 0 ? prev : defaultApiCols;
+        if (base.includes(col)) {
+          return base.length > 1 ? base.filter((c) => c !== col) : base;
+        }
+        return [...base, col];
+      });
+    } else {
+      setExtraCols((prev) =>
+        prev.includes(col) ? prev.filter((c) => c !== col) : [...prev, col].slice(0, 10)
+      );
+    }
+  };
+
+  const selectAllApiCols = () => {
+    if (isApiColsMode) {
+      setSelectedApiCols([...rawKeys]);
+    }
+  };
+
+  const resetApiCols = () => {
+    if (isApiColsMode) {
+      setSelectedApiCols([]);
+    } else {
+      setExtraCols([]);
+    }
   };
 
   return (
     <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
       {/* Barra superior de la tabla */}
       <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
-        <div className="text-xs text-slate-600 tabular-nums">
-          Mostrando <strong className="text-slate-900">{formatNumber(pageSlice.length)}</strong> de{' '}
-          <strong className="text-slate-900">{formatNumber(sortedRecords.length)}</strong> registros
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="text-xs text-slate-600 tabular-nums">
+            Mostrando <strong className="text-slate-900">{formatNumber(pageSlice.length)}</strong> de{' '}
+            <strong className="text-slate-900">{formatNumber(sortedRecords.length)}</strong> registros
+          </div>
+
+          {rawKeys.length > 0 && (
+            <div className="inline-flex items-center p-0.5 bg-slate-100 rounded-lg text-[11px]">
+              <button
+                type="button"
+                onClick={() => setTableMode('auto_api')}
+                className={`px-2.5 py-1 font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                  isApiColsMode
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Campos reales de la API ({activeApiCols.length}/{rawKeys.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setTableMode('estandar')}
+                className={`px-2.5 py-1 font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                  !isApiColsMode
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Vista resumida
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2 relative">
@@ -1374,13 +1478,17 @@ export function EmergenciasTablaView({
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Columns className="w-3.5 h-3.5" />
-                Columnas API {extraCols.length > 0 ? `(+${extraCols.length})` : ''}
+                {isApiColsMode
+                  ? `Columnas (${activeApiCols.length}/${rawKeys.length})`
+                  : `Columnas API ${extraCols.length > 0 ? `(+${extraCols.length})` : ''}`}
               </button>
 
               {showColPicker && (
-                <div className="absolute right-0 mt-1.5 w-64 max-h-72 overflow-y-auto bg-white border border-slate-200 rounded-xl shadow-lg p-3 z-30">
+                <div className="absolute right-0 mt-1.5 w-72 max-h-80 overflow-y-auto bg-white border border-slate-200 rounded-xl shadow-lg p-3 z-30">
                   <div className="flex items-center justify-between mb-2 pb-1.5 border-b border-slate-100">
-                    <span className="text-xs font-semibold text-slate-800">Campos adicionales</span>
+                    <span className="text-xs font-semibold text-slate-800">
+                      Columnas de la API ({rawKeys.length})
+                    </span>
                     <button
                       type="button"
                       onClick={() => setShowColPicker(false)}
@@ -1389,21 +1497,47 @@ export function EmergenciasTablaView({
                       <X className="w-3.5 h-3.5" />
                     </button>
                   </div>
-                  <div className="space-y-1.5">
-                    {rawKeys.map((k) => (
-                      <label
-                        key={k}
-                        className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer hover:text-slate-950"
+                  <div className="flex items-center gap-2 mb-2 text-[11px]">
+                    {isApiColsMode && (
+                      <button
+                        type="button"
+                        onClick={selectAllApiCols}
+                        className="text-emerald-700 hover:text-emerald-900 font-medium cursor-pointer"
                       >
-                        <input
-                          type="checkbox"
-                          checked={extraCols.includes(k)}
-                          onChange={() => toggleExtraCol(k)}
-                          className="rounded border-slate-300 text-emerald-700 focus:ring-emerald-600"
-                        />
-                        <span className="truncate font-mono text-[11px]">{k}</span>
-                      </label>
-                    ))}
+                        Mostrar todas
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={resetApiCols}
+                      className="text-slate-500 hover:text-slate-800 cursor-pointer"
+                    >
+                      Restablecer
+                    </button>
+                  </div>
+                  <div className="space-y-1.5">
+                    {rawKeys.map((k) => {
+                      const checked = isApiColsMode
+                        ? activeApiCols.includes(k)
+                        : extraCols.includes(k);
+                      return (
+                        <label
+                          key={k}
+                          className="flex items-center justify-between gap-2 text-xs text-slate-700 cursor-pointer hover:text-slate-950"
+                        >
+                          <span className="flex items-center gap-2 min-w-0">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => toggleColumn(k)}
+                              className="rounded border-slate-300 text-emerald-700 focus:ring-emerald-600 shrink-0"
+                            />
+                            <span className="truncate">{formatRawFieldLabel(k)}</span>
+                          </span>
+                          <span className="font-mono text-[10px] text-slate-400 shrink-0">{k}</span>
+                        </label>
+                      );
+                    })}
                   </div>
                 </div>
               )}
@@ -1412,7 +1546,9 @@ export function EmergenciasTablaView({
 
           <button
             type="button"
-            onClick={() => exportEmergenciasToCsv(sortedRecords)}
+            onClick={() =>
+              exportEmergenciasToCsv(sortedRecords, isApiColsMode ? activeApiCols : [])
+            }
             disabled={sortedRecords.length === 0}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
           >
@@ -1422,7 +1558,14 @@ export function EmergenciasTablaView({
 
           <button
             type="button"
-            onClick={() => exportEmergenciasToExcel(sortedRecords, extraCols)}
+            onClick={() =>
+              exportEmergenciasToExcel(
+                sortedRecords,
+                isApiColsMode ? activeApiCols : extraCols,
+                'estadisticas_emergencias',
+                isApiColsMode
+              )
+            }
             disabled={sortedRecords.length === 0}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
           >
@@ -1434,135 +1577,188 @@ export function EmergenciasTablaView({
 
       {/* Tabla */}
       <div className="overflow-x-auto">
-        <table className="w-full text-xs">
-          <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
-            <tr>
-              <th className="text-left font-medium py-2.5 px-3 whitespace-nowrap">ID</th>
-              <th className="text-left font-medium py-2.5 px-3 whitespace-nowrap">
-                <button
-                  type="button"
-                  onClick={() => toggleSort('fecha')}
-                  className="inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer"
-                >
-                  Fecha / Hora <ArrowUpDown className="w-3 h-3" />
-                </button>
-              </th>
-              <th className="text-left font-medium py-2.5 px-3 whitespace-nowrap">
-                <button
-                  type="button"
-                  onClick={() => toggleSort('tipo')}
-                  className="inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer"
-                >
-                  Tipo de emergencia <ArrowUpDown className="w-3 h-3" />
-                </button>
-              </th>
-              <th className="text-left font-medium py-2.5 px-3 whitespace-nowrap">
-                <button
-                  type="button"
-                  onClick={() => toggleSort('seccional')}
-                  className="inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer"
-                >
-                  Seccional <ArrowUpDown className="w-3 h-3" />
-                </button>
-              </th>
-              <th className="text-left font-medium py-2.5 px-3 whitespace-nowrap">
-                <button
-                  type="button"
-                  onClick={() => toggleSort('departamento')}
-                  className="inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer"
-                >
-                  Ubicación <ArrowUpDown className="w-3 h-3" />
-                </button>
-              </th>
-              <th className="text-left font-medium py-2.5 px-3 whitespace-nowrap">
-                <button
-                  type="button"
-                  onClick={() => toggleSort('estado')}
-                  className="inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer"
-                >
-                  Estado <ArrowUpDown className="w-3 h-3" />
-                </button>
-              </th>
-              <th className="text-right font-medium py-2.5 px-3 whitespace-nowrap">
-                <button
-                  type="button"
-                  onClick={() => toggleSort('pacientes')}
-                  className="inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer"
-                >
-                  Pacientes <ArrowUpDown className="w-3 h-3" />
-                </button>
-              </th>
-              {extraCols.map((col) => (
-                <th key={col} className="text-left font-medium py-2.5 px-3 whitespace-nowrap font-mono">
-                  {col}
-                </th>
-              ))}
-              <th className="text-right font-medium py-2.5 px-3 whitespace-nowrap">Detalle</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100">
-            {pageSlice.length === 0 ? (
+        {isApiColsMode ? (
+          <table className="w-full text-xs">
+            <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
               <tr>
-                <td colSpan={8 + extraCols.length} className="py-12 text-center text-slate-400">
-                  No hay registros para mostrar con los filtros actuales.
-                </td>
-              </tr>
-            ) : (
-              pageSlice.map((row, idx) => (
-                <tr key={`${row.id}-${idx}`} className="hover:bg-slate-50/80 transition-colors">
-                  <td className="py-2.5 px-3 font-mono tabular-nums text-slate-600 whitespace-nowrap">
-                    {row.id}
-                  </td>
-                  <td className="py-2.5 px-3 font-mono tabular-nums text-slate-900 whitespace-nowrap">
-                    {row.fechaISO || '—'}
-                    {row.hora24 ? <span className="text-slate-500 ml-1.5">{row.hora24}</span> : null}
-                  </td>
-                  <td className="py-2.5 px-3 max-w-xs">
-                    <div className="font-medium text-slate-900 truncate">{row.tipo}</div>
-                    {row.subtipo && (
-                      <div className="text-[11px] text-slate-500 truncate">{row.subtipo}</div>
-                    )}
-                  </td>
-                  <td className="py-2.5 px-3 text-slate-700 whitespace-nowrap">{row.seccional}</td>
-                  <td className="py-2.5 px-3 max-w-xs">
-                    <div className="text-slate-800 truncate">{row.departamento}</div>
-                    {row.ubicacion && row.ubicacion !== row.departamento && (
-                      <div className="text-[11px] text-slate-500 truncate">{row.ubicacion}</div>
-                    )}
-                  </td>
-                  <td className="py-2.5 px-3 text-slate-700 whitespace-nowrap">{row.estado}</td>
-                  <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-900">
-                    {formatNumber(row.pacientes)}
-                  </td>
-                  {extraCols.map((col) => {
-                    const val = row.raw?.[col];
-                    const str =
-                      val === null || val === undefined
-                        ? '—'
-                        : typeof val === 'object'
-                        ? JSON.stringify(val)
-                        : String(val);
-                    return (
-                      <td key={col} className="py-2.5 px-3 text-slate-600 max-w-[180px] truncate">
-                        {str}
-                      </td>
-                    );
-                  })}
-                  <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                {activeApiCols.map((col) => (
+                  <th key={col} className="text-left font-medium py-2.5 px-3 whitespace-nowrap">
                     <button
                       type="button"
-                      onClick={() => setDetailRow(row)}
-                      className="inline-flex items-center gap-1 text-emerald-700 hover:text-emerald-900 font-medium cursor-pointer"
+                      onClick={() => toggleSort(`raw:${col}`)}
+                      className="inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer"
+                      title={`Campo API: ${col}`}
                     >
-                      <Eye className="w-3.5 h-3.5" />
-                      Ver
+                      <span>{formatRawFieldLabel(col)}</span>
+                      <ArrowUpDown className="w-3 h-3 shrink-0" />
                     </button>
+                  </th>
+                ))}
+                <th className="text-right font-medium py-2.5 px-3 whitespace-nowrap">Detalle</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {pageSlice.length === 0 ? (
+                <tr>
+                  <td colSpan={activeApiCols.length + 1} className="py-12 text-center text-slate-400">
+                    No hay registros para mostrar con los filtros actuales.
                   </td>
                 </tr>
-              ))
-            )}
-          </tbody>
-        </table>
+              ) : (
+                pageSlice.map((row, idx) => (
+                  <tr key={`${row.id}-${idx}`} className="hover:bg-slate-50/80 transition-colors">
+                    {activeApiCols.map((col) => {
+                      const str = formatCellRaw(row.raw?.[col]);
+                      return (
+                        <td
+                          key={col}
+                          className="py-2.5 px-3 text-slate-700 max-w-[220px] truncate"
+                          title={str.length > 28 ? str : undefined}
+                        >
+                          {str}
+                        </td>
+                      );
+                    })}
+                    <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={() => setDetailRow(row)}
+                        className="inline-flex items-center gap-1 text-emerald-700 hover:text-emerald-900 font-medium cursor-pointer"
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                        Ver
+                      </button>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        ) : (
+          <table className="w-full text-xs">
+            <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
+              <tr>
+                <th className="text-left font-medium py-2.5 px-3 whitespace-nowrap">ID</th>
+                <th className="text-left font-medium py-2.5 px-3 whitespace-nowrap">
+                  <button
+                    type="button"
+                    onClick={() => toggleSort('fecha')}
+                    className="inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer"
+                  >
+                    Fecha / Hora <ArrowUpDown className="w-3 h-3" />
+                  </button>
+                </th>
+                <th className="text-left font-medium py-2.5 px-3 whitespace-nowrap">
+                  <button
+                    type="button"
+                    onClick={() => toggleSort('tipo')}
+                    className="inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer"
+                  >
+                    Tipo de emergencia <ArrowUpDown className="w-3 h-3" />
+                  </button>
+                </th>
+                <th className="text-left font-medium py-2.5 px-3 whitespace-nowrap">
+                  <button
+                    type="button"
+                    onClick={() => toggleSort('seccional')}
+                    className="inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer"
+                  >
+                    Seccional <ArrowUpDown className="w-3 h-3" />
+                  </button>
+                </th>
+                <th className="text-left font-medium py-2.5 px-3 whitespace-nowrap">
+                  <button
+                    type="button"
+                    onClick={() => toggleSort('departamento')}
+                    className="inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer"
+                  >
+                    Ubicación <ArrowUpDown className="w-3 h-3" />
+                  </button>
+                </th>
+                <th className="text-left font-medium py-2.5 px-3 whitespace-nowrap">
+                  <button
+                    type="button"
+                    onClick={() => toggleSort('estado')}
+                    className="inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer"
+                  >
+                    Estado <ArrowUpDown className="w-3 h-3" />
+                  </button>
+                </th>
+                <th className="text-right font-medium py-2.5 px-3 whitespace-nowrap">
+                  <button
+                    type="button"
+                    onClick={() => toggleSort('pacientes')}
+                    className="inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer"
+                  >
+                    Pacientes <ArrowUpDown className="w-3 h-3" />
+                  </button>
+                </th>
+                {extraCols.map((col) => (
+                  <th key={col} className="text-left font-medium py-2.5 px-3 whitespace-nowrap font-mono">
+                    {col}
+                  </th>
+                ))}
+                <th className="text-right font-medium py-2.5 px-3 whitespace-nowrap">Detalle</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {pageSlice.length === 0 ? (
+                <tr>
+                  <td colSpan={8 + extraCols.length} className="py-12 text-center text-slate-400">
+                    No hay registros para mostrar con los filtros actuales.
+                  </td>
+                </tr>
+              ) : (
+                pageSlice.map((row, idx) => (
+                  <tr key={`${row.id}-${idx}`} className="hover:bg-slate-50/80 transition-colors">
+                    <td className="py-2.5 px-3 font-mono tabular-nums text-slate-600 whitespace-nowrap">
+                      {row.id}
+                    </td>
+                    <td className="py-2.5 px-3 font-mono tabular-nums text-slate-900 whitespace-nowrap">
+                      {row.fechaISO || '—'}
+                      {row.hora24 ? <span className="text-slate-500 ml-1.5">{row.hora24}</span> : null}
+                    </td>
+                    <td className="py-2.5 px-3 max-w-xs">
+                      <div className="font-medium text-slate-900 truncate">{row.tipo}</div>
+                      {row.subtipo && (
+                        <div className="text-[11px] text-slate-500 truncate">{row.subtipo}</div>
+                      )}
+                    </td>
+                    <td className="py-2.5 px-3 text-slate-700 whitespace-nowrap">{row.seccional}</td>
+                    <td className="py-2.5 px-3 max-w-xs">
+                      <div className="text-slate-800 truncate">{row.departamento}</div>
+                      {row.ubicacion && row.ubicacion !== row.departamento && (
+                        <div className="text-[11px] text-slate-500 truncate">{row.ubicacion}</div>
+                      )}
+                    </td>
+                    <td className="py-2.5 px-3 text-slate-700 whitespace-nowrap">{row.estado}</td>
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-900">
+                      {formatNumber(row.pacientes)}
+                    </td>
+                    {extraCols.map((col) => {
+                      const str = formatCellRaw(row.raw?.[col]);
+                      return (
+                        <td key={col} className="py-2.5 px-3 text-slate-600 max-w-[180px] truncate">
+                          {str}
+                        </td>
+                      );
+                    })}
+                    <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={() => setDetailRow(row)}
+                        className="inline-flex items-center gap-1 text-emerald-700 hover:text-emerald-900 font-medium cursor-pointer"
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                        Ver
+                      </button>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        )}
       </div>
 
       {/* Paginación */}
@@ -1640,11 +1836,7 @@ export function EmergenciasTablaView({
                   <div key={k} className="border-b border-slate-100 pb-2">
                     <dt className="font-mono text-[11px] text-slate-500">{k}</dt>
                     <dd className="text-slate-900 font-medium mt-0.5 break-words">
-                      {v === null || v === undefined || v === ''
-                        ? '—'
-                        : typeof v === 'object'
-                        ? JSON.stringify(v)
-                        : String(v)}
+                      {formatCellRaw(v)}
                     </dd>
                   </div>
                 ))}

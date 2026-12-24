@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   RefreshCw,
   Settings2,
+  SlidersHorizontal,
   Search,
   RotateCcw,
   AlertCircle,
@@ -22,10 +23,15 @@ import {
   CustomAnalyticsConfig,
   SavedEmergenciaView,
   DatePresetKey,
+  ApiSchemaSummary,
+  FieldMappingOverrides,
   DEFAULT_FILTERS,
   DEFAULT_CUSTOM_CONFIG,
   fetchEmergenciasStatus,
   fetchEmergenciasDatos,
+  normalizeEmergenciasDataset,
+  loadFieldMappingOverrides,
+  saveFieldMappingOverrides,
   resolveDatePresetRange,
   applyEmergenciasFilters,
   aggregateByDimension,
@@ -35,6 +41,7 @@ import {
   deleteEmergenciaView,
 } from '../lib/emergenciasStats';
 import EmergenciasConfigModal from '../components/emergencias/EmergenciasConfigModal';
+import EmergenciasFieldMapperModal from '../components/emergencias/EmergenciasFieldMapperModal';
 import {
   EmergenciasResumenView,
   EmergenciasPorTipoView,
@@ -76,9 +83,15 @@ export default function EstadisticasEmergencias() {
   const [status, setStatus] = useState<EmergenciasApiStatus | null>(null);
   const [statusLoading, setStatusLoading] = useState(true);
   const [showConfigModal, setShowConfigModal] = useState(false);
+  const [showFieldMapper, setShowFieldMapper] = useState(false);
 
+  const [rawRecords, setRawRecords] = useState<Record<string, any>[]>([]);
+  const [mappingOverrides, setMappingOverrides] = useState<FieldMappingOverrides>(() =>
+    loadFieldMappingOverrides()
+  );
   const [records, setRecords] = useState<NormalizedEmergencia[]>([]);
   const [rawKeys, setRawKeys] = useState<string[]>([]);
+  const [schema, setSchema] = useState<ApiSchemaSummary | null>(null);
   const [meta, setMeta] = useState<EmergenciasFetchMeta | null>(null);
   const [dataLoading, setDataLoading] = useState(false);
   const [dataError, setDataError] = useState<string | null>(null);
@@ -103,29 +116,55 @@ export default function EstadisticasEmergencias() {
     }, 3500);
   }, []);
 
-  const loadData = useCallback(async (forceRefresh = false) => {
-    if (inFlightRef.current) return;
-    inFlightRef.current = true;
-    setDataLoading(true);
-    setDataError(null);
-    try {
-      const result = await fetchEmergenciasDatos({ refresh: forceRefresh });
-      setRecords(result.records);
-      setRawKeys(result.rawKeys);
-      setMeta(result.meta);
-    } catch (err: any) {
-      if (err?.code === 'NOT_CONFIGURED') {
-        setRecords([]);
-        setMeta(null);
-        setDataError(null);
-      } else {
-        setDataError(err?.message || 'No se pudieron consultar los datos de emergencias.');
+  const handleApplyFieldMapping = useCallback(
+    (nextOverrides: FieldMappingOverrides) => {
+      saveFieldMappingOverrides(nextOverrides);
+      setMappingOverrides(nextOverrides);
+      if (rawRecords.length > 0) {
+        const res = normalizeEmergenciasDataset(rawRecords, nextOverrides);
+        setRecords(res.records);
+        setRawKeys(res.rawKeys);
+        setSchema(res.schema);
       }
-    } finally {
-      setDataLoading(false);
-      inFlightRef.current = false;
-    }
-  }, []);
+      showToast('Mapeo de campos de la API actualizado.');
+    },
+    [rawRecords, showToast]
+  );
+
+  const loadData = useCallback(
+    async (forceRefresh = false) => {
+      if (inFlightRef.current) return;
+      inFlightRef.current = true;
+      setDataLoading(true);
+      setDataError(null);
+      try {
+        const result = await fetchEmergenciasDatos({
+          refresh: forceRefresh,
+          mappingOverrides,
+        });
+        setRawRecords(result.rawRecords);
+        setRecords(result.records);
+        setRawKeys(result.rawKeys);
+        setSchema(result.schema);
+        setMeta(result.meta);
+      } catch (err: any) {
+        if (err?.code === 'NOT_CONFIGURED') {
+          setRawRecords([]);
+          setRecords([]);
+          setRawKeys([]);
+          setSchema(null);
+          setMeta(null);
+          setDataError(null);
+        } else {
+          setDataError(err?.message || 'No se pudieron consultar los datos de emergencias.');
+        }
+      } finally {
+        setDataLoading(false);
+        inFlightRef.current = false;
+      }
+    },
+    [mappingOverrides]
+  );
 
   const loadStatusAndData = useCallback(
     async (forceRefresh = false) => {
@@ -136,7 +175,10 @@ export default function EstadisticasEmergencias() {
         if (st.configured) {
           await loadData(forceRefresh);
         } else {
+          setRawRecords([]);
           setRecords([]);
+          setRawKeys([]);
+          setSchema(null);
           setMeta(null);
         }
       } catch (err: any) {
@@ -370,6 +412,17 @@ export default function EstadisticasEmergencias() {
                 {dataLoading ? 'Actualizando...' : 'Actualizar'}
               </button>
             </>
+          )}
+
+          {rawKeys.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowFieldMapper(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              Adaptar campos ({rawKeys.length})
+            </button>
           )}
 
           {canConfigure && (
@@ -832,14 +885,40 @@ export default function EstadisticasEmergencias() {
               Consultando registros en tiempo real desde cruzverdesv.org...
             </div>
           ) : records.length === 0 && !dataError ? (
-            <div className="bg-white border border-slate-200 rounded-xl p-10 text-center space-y-2">
+            <div className="bg-white border border-slate-200 rounded-xl p-10 text-center space-y-3">
               <p className="text-sm font-medium text-slate-800">
-                La API respondió sin registros de emergencias.
+                La API respondió correctamente, pero no devolvió registros de emergencias.
               </p>
-              <p className="text-xs text-slate-500">
-                Verifica que la base de datos remota tenga registros disponibles o prueba la
-                conexión en Configurar API.
+              <p className="text-xs text-slate-500 max-w-xl mx-auto">
+                Verifica que el usuario de la API tenga permisos de consulta sobre emergencias en{' '}
+                <span className="font-mono">cruzverdesv.org/panel</span> o revisa el enlace y el
+                método de autenticación en Configurar API.
               </p>
+              {meta?.rawTopKeys && meta.rawTopKeys.length > 0 && (
+                <p className="text-[11px] text-slate-500 font-mono">
+                  Claves recibidas en la respuesta: {meta.rawTopKeys.join(', ')}
+                </p>
+              )}
+              <div className="flex items-center justify-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => void loadData(true)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg cursor-pointer"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  Reintentar consulta
+                </button>
+                {canConfigure && (
+                  <button
+                    type="button"
+                    onClick={() => setShowConfigModal(true)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg cursor-pointer"
+                  >
+                    <Settings2 className="w-3.5 h-3.5" />
+                    Probar en Configurar API
+                  </button>
+                )}
+              </div>
             </div>
           ) : filteredRecords.length === 0 && activeTab !== 'anual' ? (
             <div className="bg-white border border-slate-200 rounded-xl p-10 text-center space-y-3">
@@ -896,7 +975,11 @@ export default function EstadisticasEmergencias() {
                 />
               )}
               {activeTab === 'tabla' && (
-                <EmergenciasTablaView records={filteredRecords} rawKeys={rawKeys} />
+                <EmergenciasTablaView
+                  records={filteredRecords}
+                  rawKeys={rawKeys}
+                  schema={schema}
+                />
               )}
             </div>
           )}
@@ -912,6 +995,15 @@ export default function EstadisticasEmergencias() {
           setShowConfigModal(false);
           void loadStatusAndData(true);
         }}
+      />
+
+      {/* Modal de adaptación de campos de la API */}
+      <EmergenciasFieldMapperModal
+        isOpen={showFieldMapper}
+        schema={schema}
+        overrides={mappingOverrides}
+        onClose={() => setShowFieldMapper(false)}
+        onApply={handleApplyFieldMapping}
       />
     </div>
   );

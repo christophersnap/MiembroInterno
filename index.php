@@ -76,9 +76,17 @@ if (!empty($scriptDir) && strpos($cleanUri, $scriptDir . '/') === 0) {
     $cleanUri = '';
 }
 
-// 1.5. Soporte nativo para Endpoints de API en PHP (Envío de correos SMTP, verificación)
+// 1.5. Soporte nativo para Endpoints de API en PHP (Envío de correos SMTP, verificación, emergencias)
 if (strpos($cleanUri, 'api/') === 0) {
     $apiPath = substr($cleanUri, 4);
+    if (preg_match('#^emergencias/(status|config|test|datos)$#i', $apiPath, $m)) {
+        $_GET['action'] = strtolower($m[1]);
+        $emergScript = __DIR__ . '/api/emergencias.php';
+        if (file_exists($emergScript)) {
+            require $emergScript;
+            exit;
+        }
+    }
     $apiPathClean = preg_replace('/[^a-zA-Z0-9_-]/', '', $apiPath);
     $apiScript = __DIR__ . '/api/' . $apiPathClean . '.php';
     if (file_exists($apiScript)) {
