@@ -45,12 +45,16 @@ import {
   createDefaultDashboardBuilderConfig,
   DashboardBuilderConfig,
   DashboardContentItem,
+  DashboardEmergenciaDateRange,
+  DashboardEmergenciaMetricMode,
+  DashboardEmergenciaWidgetConfig,
   DashboardSectionConfig,
   DEFAULT_AUDIENCE_RULE,
   describeAudienceRule,
   fetchDashboardBuilderConfig,
   formatRoleLabel,
   matchesAudience,
+  normalizeEmergenciaWidgetConfig,
   saveDashboardBuilderConfig,
   WIDGET_LIBRARY_TEMPLATES,
 } from '../../lib/dashboardBuilder';
@@ -995,12 +999,13 @@ export default function DashboardBuilder({ onSaved }: DashboardBuilderProps) {
 
               <div className="space-y-2">
                 {filteredTemplates.map((tpl) => {
+                  const tplKey = tpl.id || `${tpl.type}:${tpl.name}`;
                   const originalIdx = WIDGET_LIBRARY_TEMPLATES.findIndex(
-                    (w) => w.type === tpl.type
+                    (w) => (w.id || `${w.type}:${w.name}`) === tplKey
                   );
                   return (
                     <div
-                      key={tpl.type}
+                      key={tplKey}
                       className="p-3 rounded-xl border border-slate-200/80 hover:border-emerald-300 bg-slate-50/50 hover:bg-white transition-all space-y-2"
                     >
                       <div className="flex items-start justify-between gap-2">
@@ -1254,7 +1259,7 @@ export default function DashboardBuilder({ onSaved }: DashboardBuilderProps) {
                     </div>
 
                     {(selectedSection.subtitle !== undefined ||
-                      ['hero_header', 'kpi_widgets', 'meritos', 'accesos_rapidos', 'mision_vision_valores', 'telefonos_emergencia', 'proximas_actividades', 'reglamento_recursos'].includes(
+                      ['hero_header', 'kpi_widgets', 'meritos', 'accesos_rapidos', 'mision_vision_valores', 'telefonos_emergencia', 'proximas_actividades', 'reglamento_recursos', 'estadisticas_emergencias_widget'].includes(
                         selectedSection.type
                       )) && (
                       <div>
@@ -1269,6 +1274,215 @@ export default function DashboardBuilder({ onSaved }: DashboardBuilderProps) {
                         />
                       </div>
                     )}
+
+                    {selectedSection.type === 'estadisticas_emergencias_widget' && (() => {
+                      const eCfg = normalizeEmergenciaWidgetConfig(selectedSection.emergenciaConfig);
+                      const patchEmerg = (patch: Partial<DashboardEmergenciaWidgetConfig>) => {
+                        updateSelectedSection({
+                          emergenciaConfig: { ...eCfg, ...patch },
+                        });
+                      };
+                      return (
+                        <div className="pt-3 border-t border-slate-200/80 space-y-3">
+                          <p className="text-[11px] font-bold text-slate-800">
+                            Configuración de Estadísticas en Vivo
+                          </p>
+
+                          <div>
+                            <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                              Indicador / Vista del cuadro
+                            </label>
+                            <select
+                              value={eCfg.metricMode}
+                              onChange={(e) =>
+                                patchEmerg({
+                                  metricMode: e.target.value as DashboardEmergenciaMetricMode,
+                                })
+                              }
+                              className="w-full px-2.5 py-2 text-xs bg-white border border-slate-300 rounded-xl outline-none focus:border-emerald-600"
+                            >
+                              <option value="resumen_general">Resumen general (KPIs)</option>
+                              <option value="accidentes_transito">Accidentes de tránsito</option>
+                              <option value="por_seccional">Ranking por seccional</option>
+                              <option value="por_tipo">Ranking por tipo de emergencia</option>
+                              <option value="por_departamento">Ranking por departamento</option>
+                              <option value="fallecidos_rescates">Rescates, incendios y fallecidos</option>
+                            </select>
+                          </div>
+
+                          <div>
+                            <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                              Rango de fechas
+                            </label>
+                            <select
+                              value={eCfg.dateRangeMode}
+                              onChange={(e) =>
+                                patchEmerg({
+                                  dateRangeMode: e.target.value as DashboardEmergenciaDateRange,
+                                })
+                              }
+                              className="w-full px-2.5 py-2 text-xs bg-white border border-slate-300 rounded-xl outline-none focus:border-emerald-600"
+                            >
+                              <option value="hoy">Hoy</option>
+                              <option value="ultimos_7d">Últimos 7 días</option>
+                              <option value="ultimos_30d">Últimos 30 días</option>
+                              <option value="este_mes">Este mes</option>
+                              <option value="mes_anterior">Mes anterior</option>
+                              <option value="este_anio">Este año</option>
+                              <option value="ultimos_n_dias">Últimos N días (específico)</option>
+                              <option value="rango_fechas">Rango exacto de fechas</option>
+                              <option value="todo">Todo el histórico</option>
+                            </select>
+                          </div>
+
+                          {eCfg.dateRangeMode === 'ultimos_n_dias' && (
+                            <div>
+                              <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                                Cantidad de días (1 a 365)
+                              </label>
+                              <input
+                                type="number"
+                                min={1}
+                                max={365}
+                                value={eCfg.customDays ?? 7}
+                                onChange={(e) =>
+                                  patchEmerg({
+                                    customDays: Math.max(1, Math.min(365, Number(e.target.value) || 7)),
+                                  })
+                                }
+                                className="w-full px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-xl outline-none focus:border-emerald-600 tabular-nums"
+                              />
+                            </div>
+                          )}
+
+                          {eCfg.dateRangeMode === 'rango_fechas' && (
+                            <div className="grid grid-cols-2 gap-2">
+                              <div>
+                                <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                                  Desde
+                                </label>
+                                <input
+                                  type="date"
+                                  value={eCfg.fechaInicio || ''}
+                                  onChange={(e) => patchEmerg({ fechaInicio: e.target.value })}
+                                  className="w-full px-2 py-1.5 text-xs bg-white border border-slate-300 rounded-xl outline-none focus:border-emerald-600"
+                                />
+                              </div>
+                              <div>
+                                <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                                  Hasta
+                                </label>
+                                <input
+                                  type="date"
+                                  value={eCfg.fechaFin || ''}
+                                  onChange={(e) => patchEmerg({ fechaFin: e.target.value })}
+                                  className="w-full px-2 py-1.5 text-xs bg-white border border-slate-300 rounded-xl outline-none focus:border-emerald-600"
+                                />
+                              </div>
+                            </div>
+                          )}
+
+                          {['por_seccional', 'por_tipo', 'por_departamento'].includes(eCfg.metricMode) && (
+                            <div>
+                              <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                                Elementos en el ranking (3 a 12)
+                              </label>
+                              <input
+                                type="number"
+                                min={3}
+                                max={12}
+                                value={eCfg.topLimit ?? 5}
+                                onChange={(e) =>
+                                  patchEmerg({
+                                    topLimit: Math.max(3, Math.min(12, Number(e.target.value) || 5)),
+                                  })
+                                }
+                                className="w-full px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-xl outline-none focus:border-emerald-600 tabular-nums"
+                              />
+                            </div>
+                          )}
+
+                          <div>
+                            <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                              Frecuencia de actualización automática
+                            </label>
+                            <select
+                              value={eCfg.refreshIntervalSec}
+                              onChange={(e) =>
+                                patchEmerg({ refreshIntervalSec: Number(e.target.value) })
+                              }
+                              className="w-full px-2.5 py-2 text-xs bg-white border border-slate-300 rounded-xl outline-none focus:border-emerald-600"
+                            >
+                              <option value={0}>Solo manual</option>
+                              <option value={60}>Cada 1 minuto</option>
+                              <option value={300}>Cada 5 minutos</option>
+                              <option value={900}>Cada 15 minutos</option>
+                              <option value={1800}>Cada 30 minutos</option>
+                              <option value={3600}>Cada 1 hora</option>
+                            </select>
+                          </div>
+
+                          <div className="pt-2 border-t border-slate-100 space-y-2">
+                            <p className="text-[11px] font-semibold text-slate-600">
+                              Filtros opcionales del cuadro
+                            </p>
+                            <input
+                              type="text"
+                              value={eCfg.filterSeccional || ''}
+                              onChange={(e) => patchEmerg({ filterSeccional: e.target.value })}
+                              placeholder="Filtrar seccional (ej. Soyapango)"
+                              className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg outline-none focus:border-emerald-600"
+                            />
+                            <input
+                              type="text"
+                              value={eCfg.filterDepartamento || ''}
+                              onChange={(e) => patchEmerg({ filterDepartamento: e.target.value })}
+                              placeholder="Filtrar departamento (ej. San Salvador)"
+                              className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg outline-none focus:border-emerald-600"
+                            />
+                            <input
+                              type="text"
+                              value={eCfg.filterCategoria || ''}
+                              onChange={(e) => patchEmerg({ filterCategoria: e.target.value })}
+                              placeholder="Filtrar categoría (ej. Tránsito)"
+                              className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg outline-none focus:border-emerald-600"
+                            />
+                            <input
+                              type="text"
+                              value={eCfg.filterTipo || ''}
+                              onChange={(e) => patchEmerg({ filterTipo: e.target.value })}
+                              placeholder="Filtrar tipo de caso específico"
+                              className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg outline-none focus:border-emerald-600"
+                            />
+                          </div>
+
+                          <div className="space-y-1.5 pt-1">
+                            <label className="flex items-center gap-2 text-[11px] text-slate-700 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={eCfg.showLastUpdated !== false}
+                                onChange={(e) =>
+                                  patchEmerg({ showLastUpdated: e.target.checked })
+                                }
+                                className="rounded border-slate-300 text-emerald-700"
+                              />
+                              <span>Mostrar hora de actualización y base analizada</span>
+                            </label>
+                            <label className="flex items-center gap-2 text-[11px] text-slate-700 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={eCfg.showLinkToModule !== false}
+                                onChange={(e) =>
+                                  patchEmerg({ showLinkToModule: e.target.checked })
+                                }
+                                className="rounded border-slate-300 text-emerald-700"
+                              />
+                              <span>Mostrar enlace «Ver módulo»</span>
+                            </label>
+                          </div>
+                        </div>
+                      );
+                    })()}
 
                     {selectedSection.type === 'reconocimiento_mes' && (
                       <div>

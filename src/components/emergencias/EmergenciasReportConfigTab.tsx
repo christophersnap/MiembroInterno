@@ -524,6 +524,17 @@ export default function EmergenciasReportConfigTab({
               onChange={(hex) => updateField('pdfColorSecundario', hex)}
             />
           </div>
+          <label className="md:col-span-2 inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer pt-1">
+            <input
+              type="checkbox"
+              checked={config.pdfIncluirPunteoMediosDefault}
+              onChange={(e) => updateField('pdfIncluirPunteoMediosDefault', e.target.checked)}
+              className="rounded border-slate-300 text-emerald-700 focus:ring-emerald-600"
+            />
+            <span>
+              Incluir por defecto el <strong>Punteo y Guía para Medios de Comunicación</strong> (sin IA / sin tokens) al abrir «Emitir Reporte PDF»
+            </span>
+          </label>
         </div>
       </section>
 
@@ -589,7 +600,21 @@ export default function EmergenciasReportConfigTab({
               <option value="jpg">JPG (Liviano para redes)</option>
             </select>
           </div>
-          <div className="lg:col-span-2">
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">
+              Escala de exportación HD por defecto
+            </label>
+            <select
+              value={config.redesEscalaDefault}
+              onChange={(e) => updateField('redesEscalaDefault', Number(e.target.value) as 1 | 2 | 3)}
+              className="w-full px-2.5 py-2 text-xs bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-emerald-600"
+            >
+              <option value={1}>100% — Full HD estándar</option>
+              <option value={2}>200% — Ultra HD (recomendado WhatsApp HD)</option>
+              <option value={3}>300% — Máx. HD (impresión / pantallas)</option>
+            </select>
+          </div>
+          <div>
             <label className="block text-xs font-medium text-slate-700 mb-1">
               Etiqueta de fuente al pie
             </label>

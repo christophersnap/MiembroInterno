@@ -23,6 +23,7 @@ import {
   isSafeActionUrl,
   matchesAudience,
 } from '../../lib/dashboardBuilder';
+import DashboardEmergenciasWidget from './DashboardEmergenciasWidget';
 
 interface CustomWidgetProps {
   section: DashboardSectionConfig;
@@ -148,6 +149,10 @@ export default function DashboardCustomWidgets({
   );
 
   const tone = getToneClasses(section.tone);
+
+  if (section.type === 'estadisticas_emergencias_widget') {
+    return <DashboardEmergenciasWidget section={section} previewMode={previewMode} />;
+  }
 
   if (section.type === 'mensaje_institucional') {
     return (

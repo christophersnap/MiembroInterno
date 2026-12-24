@@ -15,7 +15,9 @@ import { formatFechaHoraSV, getElSalvadorDateString } from '../../utils/dateUtil
 import {
   EmergenciasFilterState,
   ExecutiveEmergenciasSummary,
+  ExtraApiFieldSummary,
   NormalizedEmergencia,
+  summarizeExtraApiField,
 } from '../../lib/emergenciasStats';
 import {
   ConsolidadoRedesData,
@@ -786,11 +788,78 @@ function drawSocialRow(
   ctx.restore();
 }
 
+function drawExtraFieldsStrip(
+  ctx: CanvasRenderingContext2D,
+  opts: {
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+    fields: ExtraApiFieldSummary[];
+    cardBg: string;
+    accentColor: string;
+    textColor: string;
+    subTextColor: string;
+    darkMode: boolean;
+  }
+) {
+  const { x, y, w, h, fields, cardBg, accentColor, textColor, subTextColor, darkMode } = opts;
+  if (fields.length === 0) return;
+
+  drawCard(ctx, x, y, w, h, 16, cardBg, getCardBorder(cardBg, darkMode), darkMode);
+  ctx.save();
+  const visible = fields.slice(0, 4);
+  const gap = 10;
+  const colW = (w - 28 - gap * (visible.length - 1)) / visible.length;
+  const cardDark = isDarkHex(cardBg);
+  const muted = cardDark ? 'rgba(203,213,225,0.82)' : subTextColor;
+
+  visible.forEach((f, idx) => {
+    const cx = x + 14 + idx * (colW + gap);
+    const valStr = f.isNumeric
+      ? `Total: ${fmtInt(f.numericSum || 0)} · Prom: ${(f.numericAvg || 0).toFixed(1)}`
+      : f.topValues[0]
+      ? `${f.topValues[0].label} (${fmtInt(f.topValues[0].count)})`
+      : 'Sin datos';
+
+    if (idx > 0) {
+      ctx.strokeStyle = cardDark ? 'rgba(255,255,255,0.12)' : 'rgba(15,23,42,0.08)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(cx - gap / 2, y + 8);
+      ctx.lineTo(cx - gap / 2, y + h - 8);
+      ctx.stroke();
+    }
+
+    ctx.textAlign = 'left';
+    ctx.fillStyle = accentColor;
+    ctx.font = `700 10.5px ${FONT_STACK}`;
+    ctx.fillText(truncateText(ctx, f.label.toUpperCase(), colW - 6), cx, y + 19);
+
+    ctx.fillStyle = textColor;
+    ctx.font = `700 12.5px ${FONT_STACK}`;
+    ctx.fillText(truncateText(ctx, valStr, colW - 6), cx, y + 36);
+
+    if (f.topValues.length > 1 && !f.isNumeric) {
+      ctx.fillStyle = muted;
+      ctx.font = `500 10px ${FONT_STACK}`;
+      const secondary = f.topValues
+        .slice(1, 3)
+        .map((v) => `${v.label}: ${fmtInt(v.count)}`)
+        .join(' · ');
+      ctx.fillText(truncateText(ctx, secondary, colW - 6), cx, y + 50);
+    }
+  });
+  ctx.restore();
+}
+
 async function renderConsolidadoCanvas(
   canvas: HTMLCanvasElement,
   params: {
     orientation: RedesOrientation;
+    scale?: 1 | 2 | 3;
     data: ConsolidadoRedesData;
+    extraFields: ExtraApiFieldSummary[];
     config: EmergenciasReportConfig;
     title: string;
     subtitle: string;
@@ -799,14 +868,29 @@ async function renderConsolidadoCanvas(
     rightLogoSrc: string;
   }
 ) {
-  const { orientation, data, config, title, subtitle, periodNote, leftLogoSrc, rightLogoSrc } = params;
+  const {
+    orientation,
+    scale = 1,
+    data,
+    extraFields,
+    config,
+    title,
+    subtitle,
+    periodNote,
+    leftLogoSrc,
+    rightLogoSrc,
+  } = params;
   const W = orientation === 'horizontal' ? 1920 : 1080;
   const H = orientation === 'horizontal' ? 1080 : 1920;
 
-  canvas.width = W;
-  canvas.height = H;
+  canvas.width = Math.round(W * scale);
+  canvas.height = Math.round(H * scale);
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
+
+  ctx.setTransform(scale, 0, 0, scale, 0, 0);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
 
   const darkMode = isDarkHex(config.redesColorFondo);
   const updatedText = `Actualización: ${formatFechaHoraSV(new Date())} (El Salvador)`;
@@ -1351,9 +1435,26 @@ async function renderConsolidadoCanvas(
       });
     }
 
-    // --- PIE INSTITUCIONAL (y=954, h=106) ---
-    const footY = 954;
-    const footH = 106;
+    // --- CAMPOS EXTRA DE LA API (si el usuario marcó columnas para Redes) ---
+    const hasExtraFields = extraFields.length > 0;
+    if (hasExtraFields) {
+      drawExtraFieldsStrip(ctx, {
+        x: pad,
+        y: 944,
+        w: W - pad * 2,
+        h: 58,
+        fields: extraFields,
+        cardBg: config.redesRankingsBg,
+        accentColor: config.redesColorPrimario,
+        textColor: config.redesRankingsText,
+        subTextColor: config.redesColorTextoSecundario,
+        darkMode,
+      });
+    }
+
+    // --- PIE INSTITUCIONAL (y=954 normal, ajustado ligeramente si hay barra de campos extra) ---
+    const footY = hasExtraFields ? 1008 : 954;
+    const footH = hasExtraFields ? 56 : 106;
     drawCard(
       ctx,
       pad,
@@ -1367,82 +1468,114 @@ async function renderConsolidadoCanvas(
     );
 
     ctx.save();
-    // Izquierda: Teléfono + Web + Fuente
-    ctx.textAlign = 'left';
-    ctx.fillStyle = config.redesColorPrimario;
-    ctx.font = `800 12px ${FONT_STACK}`;
-    ctx.fillText('EMERGENCIAS 24/7', pad + 24, footY + 28);
+    if (hasExtraFields) {
+      // Pie compacto de 1 fila para no encimar con la barra de campos adicionales
+      ctx.textAlign = 'left';
+      const phoneText = config.redesTelefonoEmergencia || '2284-5792';
+      roundedRectPath(ctx, pad + 18, footY + 11, 166, 34, 10);
+      ctx.fillStyle = config.redesFooterPhoneBg;
+      ctx.fill();
+      ctx.fillStyle = config.redesFooterPhoneText;
+      ctx.font = `800 18px ${FONT_STACK}`;
+      ctx.textAlign = 'center';
+      ctx.fillText(phoneText, pad + 18 + 83, footY + 34);
 
-    const phoneText = config.redesTelefonoEmergencia || '2284-5792';
-    roundedRectPath(ctx, pad + 24, footY + 36, 198, 42, 12);
-    ctx.fillStyle = config.redesFooterPhoneBg;
-    ctx.fill();
-    ctx.fillStyle = config.redesFooterPhoneText;
-    ctx.font = `800 24px ${FONT_STACK}`;
-    ctx.textAlign = 'center';
-    ctx.fillText(phoneText, pad + 24 + 99, footY + 65);
+      ctx.textAlign = 'left';
+      ctx.fillStyle = footerTextColor;
+      ctx.font = `700 12.5px ${FONT_STACK}`;
+      ctx.fillText(truncateText(ctx, `${config.redesSitioWeb || 'www.cruzverdesv.org'}  ·  ${config.redesFuente || 'Fuente: Cruz Verde Salvadoreña'}`, 460), pad + 198, footY + 32);
 
-    ctx.textAlign = 'left';
-    ctx.fillStyle = footerTextColor;
-    ctx.font = `700 13px ${FONT_STACK}`;
-    ctx.fillText(truncateText(ctx, config.redesSitioWeb || 'www.cruzverdesv.org', 216), pad + 236, footY + 54);
-    ctx.fillStyle = footerSubColor;
-    ctx.font = `500 11.5px ${FONT_STACK}`;
-    ctx.fillText(truncateText(ctx, config.redesFuente || 'Fuente: Cruz Verde Salvadoreña', 216), pad + 236, footY + 74);
-
-    // Centro: Nota oficial de período (soporta 1 o 2 líneas limpias sin apretar)
-    const noteBoxX = pad + 468;
-    const noteBoxW = W - pad * 2 - 468 - 442;
-    const noteSurfaceDark = isDarkHex(config.redesFooterNoteBg);
-    roundedRectPath(ctx, noteBoxX, footY + 14, noteBoxW, footH - 28, 16);
-    ctx.fillStyle = config.redesFooterNoteBg;
-    ctx.fill();
-
-    ctx.textAlign = 'center';
-    ctx.fillStyle = noteSurfaceDark ? '#F8FAFC' : config.redesColorTexto;
-    ctx.font = `700 13px ${FONT_STACK}`;
-    const noteLines = wrapTextLines(ctx, `NOTA: ${periodNote}`, noteBoxW - 36, 2);
-    if (noteLines.length === 1) {
-      ctx.fillText(noteLines[0], noteBoxX + noteBoxW / 2, footY + 46);
-      ctx.fillStyle = noteSurfaceDark ? 'rgba(203,213,225,0.85)' : config.redesColorTextoSecundario;
+      ctx.textAlign = 'center';
+      ctx.fillStyle = footerSubColor;
       ctx.font = `600 11.5px ${FONT_STACK}`;
-      const subNote = data.dateRange.hourFilterNote
-        ? `${data.dateRange.hourFilterNote}  ·  ${updatedText}`
-        : updatedText;
-      ctx.fillText(truncateText(ctx, subNote, noteBoxW - 36), noteBoxX + noteBoxW / 2, footY + 70);
+      ctx.fillText(truncateText(ctx, periodNote, 620), W / 2 + 120, footY + 32);
+
+      ctx.textAlign = 'right';
+      ctx.fillStyle = config.redesColorPrimario;
+      ctx.font = `700 11.5px ${FONT_STACK}`;
+      ctx.fillText(
+        truncateText(ctx, socials.map((s) => `${s.tag}: ${s.val}`).join('  ·  '), 420),
+        W - pad - 20,
+        footY + 32
+      );
     } else {
-      ctx.fillText(noteLines[0], noteBoxX + noteBoxW / 2, footY + 37);
-      ctx.fillText(noteLines[1], noteBoxX + noteBoxW / 2, footY + 56);
-      ctx.fillStyle = noteSurfaceDark ? 'rgba(203,213,225,0.85)' : config.redesColorTextoSecundario;
-      ctx.font = `600 11px ${FONT_STACK}`;
-      const subNote = data.dateRange.hourFilterNote
-        ? `${data.dateRange.hourFilterNote}  ·  ${updatedText}`
-        : updatedText;
-      ctx.fillText(truncateText(ctx, subNote, noteBoxW - 36), noteBoxX + noteBoxW / 2, footY + 78);
-    }
+      // Izquierda: Teléfono + Web + Fuente
+      ctx.textAlign = 'left';
+      ctx.fillStyle = config.redesColorPrimario;
+      ctx.font = `800 12px ${FONT_STACK}`;
+      ctx.fillText('EMERGENCIAS 24/7', pad + 24, footY + 28);
 
-    // Derecha: Redes Sociales con logos subibles o badges
-    const socX = W - pad - 414;
-    ctx.textAlign = 'left';
-    ctx.fillStyle = config.redesColorPrimario;
-    ctx.font = `800 11.5px ${FONT_STACK}`;
-    ctx.fillText('SÍGUENOS EN REDES OFICIALES', socX, footY + 25);
+      const phoneText = config.redesTelefonoEmergencia || '2284-5792';
+      roundedRectPath(ctx, pad + 24, footY + 36, 198, 42, 12);
+      ctx.fillStyle = config.redesFooterPhoneBg;
+      ctx.fill();
+      ctx.fillStyle = config.redesFooterPhoneText;
+      ctx.font = `800 24px ${FONT_STACK}`;
+      ctx.textAlign = 'center';
+      ctx.fillText(phoneText, pad + 24 + 99, footY + 65);
 
-    socials.forEach((s, idx) => {
-      const sy = footY + 47 + idx * 23;
-      drawSocialRow(ctx, {
-        x: socX,
-        y: sy,
-        tag: s.tag,
-        label: s.val,
-        img: s.img,
-        maxTextW: 356,
-        accentColor: config.redesColorPrimario,
-        textColor: footerTextColor,
-        surfaceDark: footerSurfaceDark,
-        fontSize: 12.5,
+      ctx.textAlign = 'left';
+      ctx.fillStyle = footerTextColor;
+      ctx.font = `700 13px ${FONT_STACK}`;
+      ctx.fillText(truncateText(ctx, config.redesSitioWeb || 'www.cruzverdesv.org', 216), pad + 236, footY + 54);
+      ctx.fillStyle = footerSubColor;
+      ctx.font = `500 11.5px ${FONT_STACK}`;
+      ctx.fillText(truncateText(ctx, config.redesFuente || 'Fuente: Cruz Verde Salvadoreña', 216), pad + 236, footY + 74);
+
+      // Centro: Nota oficial de período (soporta 1 o 2 líneas limpias sin apretar)
+      const noteBoxX = pad + 468;
+      const noteBoxW = W - pad * 2 - 468 - 442;
+      const noteSurfaceDark = isDarkHex(config.redesFooterNoteBg);
+      roundedRectPath(ctx, noteBoxX, footY + 14, noteBoxW, footH - 28, 16);
+      ctx.fillStyle = config.redesFooterNoteBg;
+      ctx.fill();
+
+      ctx.textAlign = 'center';
+      ctx.fillStyle = noteSurfaceDark ? '#F8FAFC' : config.redesColorTexto;
+      ctx.font = `700 13px ${FONT_STACK}`;
+      const noteLines = wrapTextLines(ctx, `NOTA: ${periodNote}`, noteBoxW - 36, 2);
+      if (noteLines.length === 1) {
+        ctx.fillText(noteLines[0], noteBoxX + noteBoxW / 2, footY + 46);
+        ctx.fillStyle = noteSurfaceDark ? 'rgba(203,213,225,0.85)' : config.redesColorTextoSecundario;
+        ctx.font = `600 11.5px ${FONT_STACK}`;
+        const subNote = data.dateRange.hourFilterNote
+          ? `${data.dateRange.hourFilterNote}  ·  ${updatedText}`
+          : updatedText;
+        ctx.fillText(truncateText(ctx, subNote, noteBoxW - 36), noteBoxX + noteBoxW / 2, footY + 70);
+      } else {
+        ctx.fillText(noteLines[0], noteBoxX + noteBoxW / 2, footY + 37);
+        ctx.fillText(noteLines[1], noteBoxX + noteBoxW / 2, footY + 56);
+        ctx.fillStyle = noteSurfaceDark ? 'rgba(203,213,225,0.85)' : config.redesColorTextoSecundario;
+        ctx.font = `600 11px ${FONT_STACK}`;
+        const subNote = data.dateRange.hourFilterNote
+          ? `${data.dateRange.hourFilterNote}  ·  ${updatedText}`
+          : updatedText;
+        ctx.fillText(truncateText(ctx, subNote, noteBoxW - 36), noteBoxX + noteBoxW / 2, footY + 78);
+      }
+
+      // Derecha: Redes Sociales con logos subidos o badges
+      const socX = W - pad - 414;
+      ctx.textAlign = 'left';
+      ctx.fillStyle = config.redesColorPrimario;
+      ctx.font = `800 11.5px ${FONT_STACK}`;
+      ctx.fillText('SÍGUENOS EN REDES OFICIALES', socX, footY + 25);
+
+      socials.forEach((s, idx) => {
+        const sy = footY + 47 + idx * 23;
+        drawSocialRow(ctx, {
+          x: socX,
+          y: sy,
+          tag: s.tag,
+          label: s.val,
+          img: s.img,
+          maxTextW: 356,
+          accentColor: config.redesColorPrimario,
+          textColor: footerTextColor,
+          surfaceDark: footerSurfaceDark,
+          fontSize: 12.5,
+        });
       });
-    });
+    }
     ctx.restore();
   } else {
     // =========================================================================
@@ -1808,7 +1941,9 @@ async function renderConsolidadoCanvas(
     // --- FILA 6: RANKINGS BENTO GRID ---
     const footH = 190;
     const footY = H - pad - footH;
-    const rankingsAvailH = footY - cy - gap;
+    const hasExtraV = extraFields.length > 0;
+    const extraStripH = hasExtraV ? 58 : 0;
+    const rankingsAvailH = footY - cy - gap - (hasExtraV ? extraStripH + gap : 0);
 
     const visibleRankings: Array<{ title: string; rows: Array<{ label: string; count: number }> }> = [];
     if (config.redesMostrarSeccionales) {
@@ -1850,6 +1985,21 @@ async function renderConsolidadoCanvas(
           darkMode,
           compact: true,
         });
+      });
+    }
+
+    if (hasExtraV) {
+      drawExtraFieldsStrip(ctx, {
+        x: pad,
+        y: footY - extraStripH - gap,
+        w: cw,
+        h: extraStripH,
+        fields: extraFields,
+        cardBg: config.redesRankingsBg,
+        accentColor: config.redesColorPrimario,
+        textColor: config.redesRankingsText,
+        subTextColor: config.redesColorTextoSecundario,
+        darkMode,
       });
     }
 
@@ -1956,6 +2106,9 @@ export default function EmergenciasConsolidadoRedesModal({
     reportConfig.redesOrientacionDefault
   );
   const [format, setFormat] = useState<RedesImageFormat>(reportConfig.redesFormatoDefault);
+  const [exportScale, setExportScale] = useState<1 | 2 | 3>(
+    reportConfig.redesEscalaDefault || 2
+  );
   const [title, setTitle] = useState(reportConfig.redesTitulo);
   const [subtitle, setSubtitle] = useState(reportConfig.redesSubtitulo);
   const [customPeriodNote, setCustomPeriodNote] = useState('');
@@ -1970,11 +2123,26 @@ export default function EmergenciasConsolidadoRedesModal({
     [records, summary, filters]
   );
 
+  const extraFieldsForRedes = useMemo(() => {
+    const keys = Array.isArray(reportConfig.extraFieldsRedes) ? reportConfig.extraFieldsRedes : [];
+    return keys
+      .map((k) => summarizeExtraApiField(records, k, 3))
+      .filter((s) => s.nonEmptyCount > 0)
+      .slice(0, 4);
+  }, [reportConfig.extraFieldsRedes, records]);
+
+  const baseW = orientation === 'horizontal' ? 1920 : 1080;
+  const baseH = orientation === 'horizontal' ? 1080 : 1920;
+  const outputW = baseW * exportScale;
+  const outputH = baseH * exportScale;
+  const outputDimsLabel = `${outputW}×${outputH}`;
+
   // Al abrir el modal, sincronizar defaults con Configuración de Reporte y período actual
   useEffect(() => {
     if (isOpen) {
       setOrientation(reportConfig.redesOrientacionDefault);
       setFormat(reportConfig.redesFormatoDefault);
+      setExportScale(reportConfig.redesEscalaDefault || 2);
       setTitle(reportConfig.redesTitulo);
       setSubtitle(reportConfig.redesSubtitulo);
       setCustomPeriodNote(consolidadoData.dateRange.formalNote);
@@ -1986,6 +2154,7 @@ export default function EmergenciasConsolidadoRedesModal({
     isOpen,
     reportConfig.redesOrientacionDefault,
     reportConfig.redesFormatoDefault,
+    reportConfig.redesEscalaDefault,
     reportConfig.redesTitulo,
     reportConfig.redesSubtitulo,
     reportConfig.redesTemaPreset,
@@ -2016,7 +2185,9 @@ export default function EmergenciasConsolidadoRedesModal({
     try {
       await renderConsolidadoCanvas(canvasRef.current, {
         orientation,
+        scale: 1, // Vista previa rápida a 1x (la exportación usa el escalado HD 1x/2x/3x)
         data: consolidadoData,
+        extraFields: extraFieldsForRedes,
         config: effectiveConfig,
         title: title.trim() || effectiveConfig.redesTitulo,
         subtitle: subtitle.trim(),
@@ -2031,6 +2202,7 @@ export default function EmergenciasConsolidadoRedesModal({
     isOpen,
     orientation,
     consolidadoData,
+    extraFieldsForRedes,
     effectiveConfig,
     title,
     subtitle,
@@ -2049,27 +2221,71 @@ export default function EmergenciasConsolidadoRedesModal({
   if (!isOpen) return null;
 
   const handleDownload = async () => {
-    if (!canvasRef.current) return;
     setDownloading(true);
     setDoneMsg(null);
     try {
-      await redraw();
-      const dataUrl =
-        format === 'jpg'
-          ? canvasRef.current.toDataURL('image/jpeg', 0.94)
-          : canvasRef.current.toDataURL('image/png');
+      const exportCanvas = document.createElement('canvas');
+      let appliedScale: 1 | 2 | 3 = exportScale;
 
-      const dims = orientation === 'horizontal' ? '1920x1080' : '1080x1920';
+      await renderConsolidadoCanvas(exportCanvas, {
+        orientation,
+        scale: appliedScale,
+        data: consolidadoData,
+        extraFields: extraFieldsForRedes,
+        config: effectiveConfig,
+        title: title.trim() || effectiveConfig.redesTitulo,
+        subtitle: subtitle.trim(),
+        periodNote: customPeriodNote.trim() || consolidadoData.dateRange.formalNote,
+        leftLogoSrc: effectiveLeftLogo,
+        rightLogoSrc: effectiveConfig.logoDerechoUrl,
+      });
+
+      const mime = format === 'jpg' ? 'image/jpeg' : 'image/png';
+      const quality = format === 'jpg' ? 0.96 : undefined;
+
+      let blob: Blob | null = await new Promise((resolve) =>
+        exportCanvas.toBlob((b) => resolve(b), mime, quality)
+      );
+
+      // Si el navegador/móvil alcanzó su límite de memoria con 300%, reintentar en 200% automáticamente
+      if (!blob && appliedScale === 3) {
+        appliedScale = 2;
+        await renderConsolidadoCanvas(exportCanvas, {
+          orientation,
+          scale: appliedScale,
+          data: consolidadoData,
+          extraFields: extraFieldsForRedes,
+          config: effectiveConfig,
+          title: title.trim() || effectiveConfig.redesTitulo,
+          subtitle: subtitle.trim(),
+          periodNote: customPeriodNote.trim() || consolidadoData.dateRange.formalNote,
+          leftLogoSrc: effectiveLeftLogo,
+          rightLogoSrc: effectiveConfig.logoDerechoUrl,
+        });
+        blob = await new Promise((resolve) =>
+          exportCanvas.toBlob((b) => resolve(b), mime, quality)
+        );
+      }
+
+      if (!blob) {
+        setDoneMsg('No se pudo generar la imagen en esta resolución. Intenta con escala 100% o 200%.');
+        return;
+      }
+
+      const finalDims = `${baseW * appliedScale}x${baseH * appliedScale}`;
       const stamp = getElSalvadorDateString(new Date());
+      const objectUrl = URL.createObjectURL(blob);
       const a = document.createElement('a');
-      a.href = dataUrl;
-      a.download = `consolidado_emergencias_${dims}_${stamp}.${format}`;
+      a.href = objectUrl;
+      a.download = `consolidado_emergencias_${finalDims}_${appliedScale * 100}pct_${stamp}.${format}`;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
 
+      const mb = (blob.size / (1024 * 1024)).toFixed(2);
       setDoneMsg(
-        `Consolidado descargado en ${dims} px (${format.toUpperCase()}) listo para publicar en redes.`
+        `Consolidado HD descargado en ${finalDims} px (${appliedScale * 100}% · ${format.toUpperCase()} · ${mb} MB). Listo para WhatsApp HD y redes sociales.`
       );
     } finally {
       setDownloading(false);
@@ -2172,16 +2388,16 @@ export default function EmergenciasConsolidadoRedesModal({
               </div>
             </div>
 
-            {/* 2. Formato de imagen */}
-            <div className="space-y-2">
+            {/* 2. Formato y Escala HD / WhatsApp */}
+            <div className="space-y-2.5">
               <label className="block text-xs font-semibold text-slate-800">
-                2. Formato de exportación
+                2. Formato y escala HD (redes y WhatsApp)
               </label>
               <div className="grid grid-cols-2 gap-2">
                 {(
                   [
                     { id: 'png', label: 'PNG', desc: 'Máxima nitidez' },
-                    { id: 'jpg', label: 'JPG', desc: 'Liviano para redes' },
+                    { id: 'jpg', label: 'JPG (96%)', desc: 'Alta calidad liviana' },
                   ] as Array<{ id: RedesImageFormat; label: string; desc: string }>
                 ).map((opt) => (
                   <button
@@ -2205,6 +2421,42 @@ export default function EmergenciasConsolidadoRedesModal({
                   </button>
                 ))}
               </div>
+
+              <div className="grid grid-cols-3 gap-1.5 pt-1">
+                {(
+                  [
+                    { scale: 1, label: '100%', tag: 'Full HD' },
+                    { scale: 2, label: '200%', tag: 'Ultra HD' },
+                    { scale: 3, label: '300%', tag: 'Máx. HD' },
+                  ] as Array<{ scale: 1 | 2 | 3; label: string; tag: string }>
+                ).map((opt) => {
+                  const active = exportScale === opt.scale;
+                  return (
+                    <button
+                      key={opt.scale}
+                      type="button"
+                      onClick={() => setExportScale(opt.scale)}
+                      className={`px-2 py-2 rounded-lg border text-center transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-slate-900 text-white border-slate-900'
+                          : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                      }`}
+                    >
+                      <p className="text-xs font-bold tabular-nums">{opt.label}</p>
+                      <p className={`text-[10px] ${active ? 'text-slate-300' : 'text-slate-400'}`}>
+                        {opt.tag}
+                      </p>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <p className="text-[11px] text-slate-500 bg-white border border-slate-200 rounded-lg px-2.5 py-2 leading-snug tabular-nums">
+                Salida real: <strong className="text-slate-900 font-mono">{outputDimsLabel} px</strong>
+                {exportScale >= 2
+                  ? ' · Compatible con envío en HD en WhatsApp e Instagram sin pixelarse.'
+                  : ' · Resolución base Full HD. Usa 200% o 300% para activar calidad HD en WhatsApp.'}
+              </p>
             </div>
 
             {/* 3. Tema rápido iOS */}
@@ -2332,9 +2584,9 @@ export default function EmergenciasConsolidadoRedesModal({
         {/* Pie del modal */}
         <div className="px-6 py-4 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-3">
           <p className="text-xs text-slate-500">
-            Imagen generada directamente en resolución nativa{' '}
+            Renderizado vectorial nítido a{' '}
             <span className="font-mono font-semibold text-slate-700">
-              {orientation === 'horizontal' ? '1920×1080' : '1080×1920'}
+              {outputDimsLabel} px ({exportScale * 100}%)
             </span>{' '}
             con los datos reales filtrados.
           </p>
@@ -2355,12 +2607,12 @@ export default function EmergenciasConsolidadoRedesModal({
               {downloading ? (
                 <>
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  Exportando...
+                  Exportando HD...
                 </>
               ) : (
                 <>
                   <Download className="w-3.5 h-3.5" />
-                  Descargar {format.toUpperCase()} ({orientation === 'horizontal' ? '1920×1080' : '1080×1920'})
+                  Descargar {format.toUpperCase()} HD ({outputDimsLabel})
                 </>
               )}
             </button>

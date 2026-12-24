@@ -63,8 +63,12 @@ export interface DetectedFieldProfile {
   label: string;
   sampleValues: string[];
   nonEmptyCount: number;
+  sampleSize: number;
+  coveragePct: number;
   uniqueCount: number;
-  inferredKind: 'date' | 'time' | 'number' | 'category' | 'text' | 'id';
+  inferredKind: 'date' | 'time' | 'number' | 'category' | 'text' | 'id' | 'boolean';
+  dataTypeLabel: string;
+  detectedFormat: string;
 }
 
 export interface ApiSchemaSummary {
@@ -502,6 +506,134 @@ export async function fetchEmergenciasDatos(options?: {
   };
 }
 
+// --- Caché compartido en cliente para widgets independientes del Dashboard ---
+interface WidgetDatasetCacheEntry {
+  fetchedAtMs: number;
+  records: NormalizedEmergencia[];
+  rawKeys: string[];
+  meta: EmergenciasFetchMeta;
+}
+
+let widgetDatasetCache: WidgetDatasetCacheEntry | null = null;
+let widgetInFlightPromise: Promise<WidgetDatasetCacheEntry> | null = null;
+
+export async function fetchEmergenciasDatosForWidget(options?: {
+  refresh?: boolean;
+  maxAgeMs?: number;
+}): Promise<WidgetDatasetCacheEntry> {
+  const maxAgeMs = options?.maxAgeMs ?? 60_000;
+  const now = Date.now();
+
+  if (
+    !options?.refresh &&
+    widgetDatasetCache &&
+    now - widgetDatasetCache.fetchedAtMs < maxAgeMs
+  ) {
+    return widgetDatasetCache;
+  }
+
+  if (widgetInFlightPromise) {
+    return widgetInFlightPromise;
+  }
+
+  const run = (async (): Promise<WidgetDatasetCacheEntry> => {
+    const qs = new URLSearchParams();
+    qs.set('mode', 'dashboard_widget');
+    if (options?.refresh) qs.set('refresh', '1');
+
+    const { ok, status, json } = await requestEmergenciasProxy('datos', 'GET', { query: qs });
+    if (!ok) {
+      const err: any = new Error(json?.error || `Error consultando emergencias (${status})`);
+      err.code = json?.code;
+      err.status = status;
+      throw err;
+    }
+
+    const rawList: Record<string, any>[] = Array.isArray(json.records) ? json.records : [];
+    const overrides = loadFieldMappingOverrides();
+    const { records, rawKeys } = normalizeEmergenciasDataset(rawList, overrides);
+
+    const entry: WidgetDatasetCacheEntry = {
+      fetchedAtMs: Date.now(),
+      records,
+      rawKeys,
+      meta: json.meta as EmergenciasFetchMeta,
+    };
+    widgetDatasetCache = entry;
+    return entry;
+  })();
+
+  widgetInFlightPromise = run;
+  try {
+    return await run;
+  } finally {
+    if (widgetInFlightPromise === run) {
+      widgetInFlightPromise = null;
+    }
+  }
+}
+
+export interface ExtraApiFieldSummary {
+  key: string;
+  label: string;
+  nonEmptyCount: number;
+  coveragePct: number;
+  uniqueCount: number;
+  isNumeric: boolean;
+  numericSum?: number;
+  numericAvg?: number;
+  topValues: Array<{ label: string; count: number; percentage: number }>;
+}
+
+export function summarizeExtraApiField(
+  records: NormalizedEmergencia[],
+  rawKey: string,
+  topN = 6
+): ExtraApiFieldSummary {
+  const counts = new Map<string, number>();
+  let nonEmpty = 0;
+  let numCount = 0;
+  let numSum = 0;
+
+  for (const r of records) {
+    const val = r.raw?.[rawKey];
+    if (val === undefined || val === null) continue;
+    const str = (typeof val === 'object' ? JSON.stringify(val) : String(val)).trim();
+    if (!str || str.toLowerCase() === 'null' || str.toLowerCase() === 'undefined') continue;
+    nonEmpty++;
+    counts.set(str, (counts.get(str) || 0) + 1);
+    if (/^-?\d+(?:\.\d+)?$/.test(str)) {
+      const n = Number(str);
+      if (Number.isFinite(n)) {
+        numCount++;
+        numSum += n;
+      }
+    }
+  }
+
+  const isNumeric = nonEmpty > 0 && numCount / nonEmpty >= 0.85;
+  const topValues = Array.from(counts.entries())
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, topN)
+    .map(([label, count]) => ({
+      label,
+      count,
+      percentage: nonEmpty > 0 ? (count / nonEmpty) * 100 : 0,
+    }));
+
+  return {
+    key: rawKey,
+    label: formatRawFieldLabel(rawKey),
+    nonEmptyCount: nonEmpty,
+    coveragePct: records.length > 0 ? (nonEmpty / records.length) * 100 : 0,
+    uniqueCount: counts.size,
+    isNumeric,
+    numericSum: isNumeric ? numSum : undefined,
+    numericAvg: isNumeric && numCount > 0 ? numSum / numCount : undefined,
+    topValues,
+  };
+}
+
 // --- Motor de normalización optimizado para la API real de Cruz Verde (30,000+ filas) ---
 function normalizeKeyName(k: string): string {
   return k
@@ -907,38 +1039,65 @@ export function inferApiSchema(
   overrides: FieldMappingOverrides = {}
 ): ApiSchemaSummary {
   const rawKeysSet = new Set<string>();
-  const sampleLimit = Math.min(rawList.length, 150);
 
-  // Recorrer muestra representativa (para 30k+ registros basta inspeccionar primeros 200 y últimos 50)
-  const inspectCount = Math.min(rawList.length, 200);
-  for (let i = 0; i < inspectCount; i++) {
-    const row = rawList[i];
+  // Construir muestra estratificada (primeros 250 + centro 100 + últimos 150) para detectar
+  // columnas nuevas aunque solo vengan en registros recientes o históricos.
+  const sampleIndices: number[] = [];
+  const seenIdx = new Set<number>();
+  const addIdx = (i: number) => {
+    if (i >= 0 && i < rawList.length && !seenIdx.has(i)) {
+      seenIdx.add(i);
+      sampleIndices.push(i);
+    }
+  };
+  const headEnd = Math.min(rawList.length, 250);
+  for (let i = 0; i < headEnd; i++) addIdx(i);
+  if (rawList.length > 350) {
+    const midStart = Math.floor(rawList.length / 2) - 50;
+    for (let i = midStart; i < midStart + 100; i++) addIdx(i);
+  }
+  if (rawList.length > 250) {
+    const tailStart = Math.max(headEnd, rawList.length - 150);
+    for (let i = tailStart; i < rawList.length; i++) addIdx(i);
+  }
+
+  for (const idx of sampleIndices) {
+    const row = rawList[idx];
     if (row && typeof row === 'object' && !Array.isArray(row)) {
       for (const k of Object.keys(row)) rawKeysSet.add(k);
     }
   }
-  if (rawList.length > 200) {
-    for (let i = Math.max(200, rawList.length - 50); i < rawList.length; i++) {
-      const row = rawList[i];
-      if (row && typeof row === 'object' && !Array.isArray(row)) {
-        for (const k of Object.keys(row)) rawKeysSet.add(k);
-      }
-    }
-  }
   const rawKeys = Array.from(rawKeysSet);
+  const sampleSize = sampleIndices.length;
 
   const profiles: DetectedFieldProfile[] = rawKeys.map((key) => {
     let nonEmpty = 0;
-    let dateHits = 0;
+    let isoDateTimeHits = 0;
+    let isoDateOnlyHits = 0;
+    let dmyDateTimeHits = 0;
+    let dmyDateOnlyHits = 0;
     let timeHits = 0;
-    let numHits = 0;
+    let intHits = 0;
+    let decimalHits = 0;
+    let boolHits = 0;
+    let geoCompositeHits = 0;
+    let emailHits = 0;
+    let urlHits = 0;
     let totalLen = 0;
     const uniques = new Set<string>();
     const samples: string[] = [];
 
-    for (let i = 0; i < sampleLimit; i++) {
-      const val = getRawCellValue(rawList[i], key);
+    for (const idx of sampleIndices) {
+      const val = getRawCellValue(rawList[idx], key);
       if (val === undefined || val === null) continue;
+      if (typeof val === 'boolean') {
+        nonEmpty++;
+        boolHits++;
+        const s = val ? 'true' : 'false';
+        uniques.add(s);
+        if (samples.length < 3 && !samples.includes(s)) samples.push(s);
+        continue;
+      }
       const str = String(val).trim();
       if (!str || str.toLowerCase() === 'null' || str.toLowerCase() === 'undefined') continue;
       nonEmpty++;
@@ -947,20 +1106,98 @@ export function inferApiSchema(
       if (samples.length < 3 && !samples.includes(str)) {
         samples.push(str.slice(0, 48));
       }
-      if (isDateLikeString(str)) dateHits++;
-      else if (isTimeOnlyString(str)) timeHits++;
-      else if (/^-?\d+(?:\.\d+)?$/.test(str)) numHits++;
+
+      if (/^\d{4}[-/]\d{1,2}[-/]\d{1,2}[T\s]\d{1,2}:\d{2}(?::\d{2})?/.test(str)) {
+        isoDateTimeHits++;
+      } else if (/^\d{4}[-/]\d{1,2}[-/]\d{1,2}$/.test(str)) {
+        isoDateOnlyHits++;
+      } else if (/^\d{1,2}[-/]\d{1,2}[-/]\d{4}\s+\d{1,2}:\d{2}(?::\d{2})?/.test(str)) {
+        dmyDateTimeHits++;
+      } else if (/^\d{1,2}[-/]\d{1,2}[-/]\d{4}$/.test(str)) {
+        dmyDateOnlyHits++;
+      } else if (isTimeOnlyString(str)) {
+        timeHits++;
+      } else if (/^(?:true|false|si|sí|no|s|n)$/i.test(str)) {
+        boolHits++;
+      } else if (/^-?\d+$/.test(str)) {
+        intHits++;
+      } else if (/^-?\d+\.\d+$/.test(str)) {
+        decimalHits++;
+      } else if (/^[A-ZÁÉÍÓÚÑ\s]{3,}\s+-\s+[A-ZÁÉÍÓÚÑ0-9\s.*]+$/i.test(str)) {
+        geoCompositeHits++;
+      } else if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(str)) {
+        emailHits++;
+      } else if (/^https?:\/\//i.test(str)) {
+        urlHits++;
+      }
     }
 
     const nk = normalizeKeyName(key);
+    const dateHits = isoDateTimeHits + isoDateOnlyHits + dmyDateTimeHits + dmyDateOnlyHits;
+    const numHits = intHits + decimalHits;
+    const coveragePct = sampleSize > 0 ? Math.round((nonEmpty / sampleSize) * 100) : 0;
+
     let inferredKind: DetectedFieldProfile['inferredKind'] = 'text';
+    let dataTypeLabel = 'Texto';
+    let detectedFormat = nonEmpty === 0 ? 'Sin datos en muestra' : 'Texto libre';
+
     if (nonEmpty > 0) {
-      if (dateHits / nonEmpty >= 0.6) inferredKind = 'date';
-      else if (timeHits / nonEmpty >= 0.6) inferredKind = 'time';
-      else if (/(^id$|_id$|^cod|correlativo|folio|^num_?emerg)/.test(nk)) inferredKind = 'id';
-      else if (numHits / nonEmpty >= 0.8) inferredKind = 'number';
-      else if (uniques.size <= Math.max(25, nonEmpty * 0.45) && totalLen / nonEmpty <= 60) {
+      if (dateHits / nonEmpty >= 0.6) {
+        inferredKind = 'date';
+        if (isoDateTimeHits >= isoDateOnlyHits && isoDateTimeHits >= dmyDateTimeHits) {
+          dataTypeLabel = 'Fecha y hora';
+          detectedFormat = 'YYYY-MM-DD HH:mm:ss';
+        } else if (isoDateOnlyHits >= dmyDateOnlyHits && isoDateOnlyHits >= dmyDateTimeHits) {
+          dataTypeLabel = 'Fecha';
+          detectedFormat = 'YYYY-MM-DD';
+        } else if (dmyDateTimeHits >= dmyDateOnlyHits) {
+          dataTypeLabel = 'Fecha y hora';
+          detectedFormat = 'DD/MM/YYYY HH:mm';
+        } else {
+          dataTypeLabel = 'Fecha';
+          detectedFormat = 'DD/MM/YYYY';
+        }
+      } else if (timeHits / nonEmpty >= 0.6) {
+        inferredKind = 'time';
+        dataTypeLabel = 'Hora';
+        detectedFormat = samples.some((s) => /am|pm/i.test(s)) ? 'hh:mm AM/PM' : 'HH:mm:ss';
+      } else if (/(^id$|_id$|^cod|correlativo|folio|^num_?emerg)/.test(nk)) {
+        inferredKind = 'id';
+        dataTypeLabel = 'Identificador';
+        detectedFormat = numHits / nonEmpty >= 0.8 ? 'Numérico único' : 'Alfanumérico';
+      } else if (boolHits / nonEmpty >= 0.8 && uniques.size <= 3) {
+        inferredKind = 'boolean';
+        dataTypeLabel = 'Booleano';
+        detectedFormat = 'Sí / No · true / false';
+      } else if (numHits / nonEmpty >= 0.8) {
+        inferredKind = 'number';
+        if (decimalHits > 0) {
+          dataTypeLabel = 'Número decimal';
+          detectedFormat = 'Decimal (0.00)';
+        } else {
+          dataTypeLabel = 'Número entero';
+          detectedFormat = 'Entero (0–9)';
+        }
+      } else if (geoCompositeHits / nonEmpty >= 0.5) {
         inferredKind = 'category';
+        dataTypeLabel = 'Ubicación compuesta';
+        detectedFormat = 'DEPARTAMENTO - DISTRITO';
+      } else if (emailHits / nonEmpty >= 0.7) {
+        inferredKind = 'text';
+        dataTypeLabel = 'Correo electrónico';
+        detectedFormat = 'usuario@dominio';
+      } else if (urlHits / nonEmpty >= 0.7) {
+        inferredKind = 'text';
+        dataTypeLabel = 'Enlace URL';
+        detectedFormat = 'https://...';
+      } else if (uniques.size <= Math.max(30, nonEmpty * 0.45) && totalLen / nonEmpty <= 65) {
+        inferredKind = 'category';
+        dataTypeLabel = 'Categoría / Catálogo';
+        detectedFormat = `Catálogo (${uniques.size} únicos)`;
+      } else {
+        inferredKind = 'text';
+        dataTypeLabel = 'Texto libre';
+        detectedFormat = `Cadena (prom. ${Math.round(totalLen / nonEmpty)} car.)`;
       }
     }
 
@@ -969,8 +1206,12 @@ export function inferApiSchema(
       label: formatRawFieldLabel(key),
       sampleValues: samples,
       nonEmptyCount: nonEmpty,
+      sampleSize,
+      coveragePct,
       uniqueCount: uniques.size,
       inferredKind,
+      dataTypeLabel,
+      detectedFormat,
     };
   });
 

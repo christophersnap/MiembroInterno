@@ -26,6 +26,7 @@ import {
   FileSpreadsheet,
   FileText,
   Save,
+  Search,
   Trash2,
   X,
   TrendingUp,
@@ -1727,6 +1728,7 @@ export function EmergenciasTablaView({
   onOpenPdfModal?: () => void;
 }) {
   const [tableMode, setTableMode] = useState<'estructurada' | 'auto_api'>('estructurada');
+  const [nameQuery, setNameQuery] = useState<string>('');
   const [sortField, setSortField] = useState<SortField>('fecha');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
   const [page, setPage] = useState(1);
@@ -1734,6 +1736,27 @@ export function EmergenciasTablaView({
   const [selectedApiCols, setSelectedApiCols] = useState<string[]>([]);
   const [showColPicker, setShowColPicker] = useState(false);
   const [detailRow, setDetailRow] = useState<NormalizedEmergencia | null>(null);
+
+  const normalizeSearchStr = (s: string) =>
+    s
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .trim();
+
+  const tableFilteredRecords = useMemo(() => {
+    const q = normalizeSearchStr(nameQuery);
+    if (!q) return records;
+    const tokens = q.split(/\s+/).filter(Boolean);
+    return records.filter((rec) => {
+      const rawName =
+        rec.nombrePaciente ||
+        String(rec.raw?.NOMBRE ?? rec.raw?.nombre ?? rec.raw?.paciente ?? '');
+      const hay = normalizeSearchStr(rawName);
+      if (!hay) return false;
+      return tokens.every((tok) => hay.includes(tok));
+    });
+  }, [records, nameQuery]);
 
   const defaultApiCols = useMemo(() => {
     if (schema && schema.profiles.length > 0) {
@@ -1761,7 +1784,7 @@ export function EmergenciasTablaView({
   };
 
   const sortedRecords = useMemo(() => {
-    const copy = [...records];
+    const copy = [...tableFilteredRecords];
     const mult = sortDir === 'asc' ? 1 : -1;
     copy.sort((a, b) => {
       if (sortField.startsWith('raw:')) {
@@ -1798,7 +1821,7 @@ export function EmergenciasTablaView({
       }
     });
     return copy;
-  }, [records, sortField, sortDir]);
+  }, [tableFilteredRecords, sortField, sortDir]);
 
   const totalPages = Math.max(1, Math.ceil(sortedRecords.length / pageSize));
   const safePage = Math.min(page, totalPages);
@@ -1821,9 +1844,40 @@ export function EmergenciasTablaView({
     <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
       <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-3">
+          <div className="relative min-w-[220px] sm:w-64">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={nameQuery}
+              onChange={(e) => {
+                setNameQuery(e.target.value);
+                setPage(1);
+              }}
+              placeholder="Buscar por nombre del paciente..."
+              aria-label="Buscar por nombre del paciente en la tabla"
+              className="w-full pl-8 pr-7 py-1.5 text-xs bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-emerald-600"
+            />
+            {nameQuery && (
+              <button
+                type="button"
+                onClick={() => {
+                  setNameQuery('');
+                  setPage(1);
+                }}
+                aria-label="Limpiar búsqueda por nombre"
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+
           <div className="text-xs text-slate-600 tabular-nums">
             Mostrando <strong className="text-slate-900">{formatNumber(pageSlice.length)}</strong> de{' '}
             <strong className="text-slate-900">{formatNumber(sortedRecords.length)}</strong> registros
+            {nameQuery.trim() && sortedRecords.length !== records.length && (
+              <span className="text-slate-400"> (de {formatNumber(records.length)})</span>
+            )}
           </div>
 
           {rawKeys.length > 0 && (

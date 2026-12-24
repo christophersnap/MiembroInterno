@@ -1319,9 +1319,36 @@ export function registerEmergenciasRoutes(app: Express, db: Database.Database) {
       if (!caller) {
         return res.status(401).json({ error: 'Sesión no válida o expirada. Inicia sesión nuevamente.' });
       }
-      if (!caller.canView) {
+      const isWidgetMode = req.query.mode === 'dashboard_widget';
+      if (!caller.canView && !isWidgetMode) {
         return res.status(403).json({ error: 'No tienes permiso para acceder a Estadísticas de Emergencias.' });
       }
+
+      const stripPatientPii = (rows: Record<string, any>[]): Record<string, any>[] => {
+        if (caller.canView) return rows;
+        const piiKeys = new Set([
+          'nombre',
+          'paciente',
+          'nombre_paciente',
+          'persona',
+          'nombre_completo',
+          'afectado',
+          'victima',
+          'identidad',
+          'dui',
+          'telefono',
+          'celular',
+        ]);
+        return rows.map((row) => {
+          const clean: Record<string, any> = {};
+          for (const [k, v] of Object.entries(row)) {
+            if (!piiKeys.has(k.trim().toLowerCase())) {
+              clean[k] = v;
+            }
+          }
+          return clean;
+        });
+      };
 
       const cfg = resolveApiConfig(db);
       if (!cfg.username || !cfg.password) {
@@ -1353,10 +1380,11 @@ export function registerEmergenciasRoutes(app: Express, db: Database.Database) {
       if (!forceRefresh) {
         const cached = dataCache.get(cacheKey);
         if (cached && cached.expiresAt > Date.now()) {
+          const outRecords = isWidgetMode ? stripPatientPii(cached.payload.records) : cached.payload.records;
           return res.json({
-            records: cached.payload.records,
+            records: outRecords,
             meta: {
-              count: cached.payload.records.length,
+              count: outRecords.length,
               totalReported: cached.payload.totalReported,
               pagesFetched: cached.payload.pagesFetched,
               truncated: cached.payload.truncated,
@@ -1367,6 +1395,7 @@ export function registerEmergenciasRoutes(app: Express, db: Database.Database) {
               upstreamTimestamp: cached.payload.upstreamTimestamp,
               fetchedAt: cached.fetchedAt,
               cached: true,
+              anonymized: isWidgetMode && !caller.canView,
               sourceUrl: cfg.url,
             },
           });
@@ -1386,10 +1415,11 @@ export function registerEmergenciasRoutes(app: Express, db: Database.Database) {
         payload,
       });
 
+      const outRecords = isWidgetMode ? stripPatientPii(payload.records) : payload.records;
       res.json({
-        records: payload.records,
+        records: outRecords,
         meta: {
-          count: payload.records.length,
+          count: outRecords.length,
           totalReported: payload.totalReported,
           pagesFetched: payload.pagesFetched,
           truncated: payload.truncated,
@@ -1400,6 +1430,7 @@ export function registerEmergenciasRoutes(app: Express, db: Database.Database) {
           upstreamTimestamp: payload.upstreamTimestamp,
           fetchedAt,
           cached: false,
+          anonymized: isWidgetMode && !caller.canView,
           sourceUrl: cfg.url,
         },
       });

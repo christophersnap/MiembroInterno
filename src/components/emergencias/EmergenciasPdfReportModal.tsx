@@ -9,6 +9,11 @@ import {
   ShieldCheck,
   Loader2,
   Sliders,
+  Megaphone,
+  Copy,
+  Check,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import { useSettings } from '../../contexts/SettingsContext';
 import { formatFechaHoraSV, getElSalvadorDateString } from '../../utils/dateUtils';
@@ -18,6 +23,8 @@ import {
   NormalizedEmergencia,
   describeActiveFilters,
   formatGeneroLabel,
+  formatRawFieldLabel,
+  summarizeExtraApiField,
 } from '../../lib/emergenciasStats';
 import {
   EmergenciasReportConfig,
@@ -25,6 +32,7 @@ import {
   formatReportDateTimeRange,
   hexToRgbTuple,
 } from '../../lib/emergenciasReportConfig';
+import { generateMediaBriefing } from '../../lib/emergenciasMediaBriefing';
 
 interface EmergenciasPdfReportModalProps {
   isOpen: boolean;
@@ -148,6 +156,13 @@ export default function EmergenciasPdfReportModal({
   const [orientation, setOrientation] = useState<PdfOrientation>(reportConfig.pdfOrientacionDefault);
   const [anonymizeAnnex, setAnonymizeAnnex] = useState(true);
   const [sections, setSections] = useState<PdfSectionOptions>(DEFAULT_SECTIONS);
+  const [includeMediaBriefing, setIncludeMediaBriefing] = useState<boolean>(
+    reportConfig.pdfIncluirPunteoMediosDefault ?? true
+  );
+  const [showBriefingPreview, setShowBriefingPreview] = useState<boolean>(false);
+  const [extraBriefingNote, setExtraBriefingNote] = useState<string>('');
+  const [copiedBriefing, setCopiedBriefing] = useState<boolean>(false);
+  const [includeExtraFields, setIncludeExtraFields] = useState<boolean>(true);
   const [generating, setGenerating] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [doneMsg, setDoneMsg] = useState<string | null>(null);
@@ -157,16 +172,56 @@ export default function EmergenciasPdfReportModal({
       setReportTitle(reportConfig.pdfTitulo);
       setReportSubtitle(reportConfig.pdfSubtitulo);
       setOrientation(reportConfig.pdfOrientacionDefault);
+      setIncludeMediaBriefing(reportConfig.pdfIncluirPunteoMediosDefault ?? true);
+      setShowBriefingPreview(false);
+      setCopiedBriefing(false);
+      setIncludeExtraFields(true);
       setErrorMsg(null);
       setDoneMsg(null);
     }
-  }, [isOpen, reportConfig.pdfTitulo, reportConfig.pdfSubtitulo, reportConfig.pdfOrientacionDefault]);
+  }, [
+    isOpen,
+    reportConfig.pdfTitulo,
+    reportConfig.pdfSubtitulo,
+    reportConfig.pdfOrientacionDefault,
+    reportConfig.pdfIncluirPunteoMediosDefault,
+  ]);
 
   const filterLines = useMemo(() => describeActiveFilters(filters), [filters]);
   const dateTimeRange = useMemo(
     () => formatReportDateTimeRange(records, filters),
     [records, filters]
   );
+
+  const mediaBriefing = useMemo(
+    () =>
+      generateMediaBriefing({
+        records,
+        summary,
+        filters,
+        dateTimeRange,
+        reportConfig,
+      }),
+    [records, summary, filters, dateTimeRange, reportConfig]
+  );
+
+  const configuredExtraPdfKeys = useMemo(
+    () => (Array.isArray(reportConfig.extraFieldsPdf) ? reportConfig.extraFieldsPdf : []).filter(Boolean),
+    [reportConfig.extraFieldsPdf]
+  );
+
+  const handleCopyBriefing = async () => {
+    try {
+      const fullText = extraBriefingNote.trim()
+        ? `${mediaBriefing.textoPlanoCopiar}\n\nNOTAS ADICIONALES DE VOCERÍA:\n${extraBriefingNote.trim()}`
+        : mediaBriefing.textoPlanoCopiar;
+      await navigator.clipboard.writeText(fullText);
+      setCopiedBriefing(true);
+      setTimeout(() => setCopiedBriefing(false), 2200);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
 
   if (!isOpen) return null;
 
@@ -880,6 +935,161 @@ export default function EmergenciasPdfReportModal({
         }
       }
 
+      // --- GUÍA DE VOCERÍA Y PUNTEO PARA MEDIOS (0 TOKENS / DETERMINÍSTICO) ---
+      if (includeMediaBriefing) {
+        drawSectionTitle(
+          String(secIdx++),
+          'Guía de Vocería y Punteo para Medios de Comunicación',
+          'Síntesis estructurada automática sin IA para brindar declaraciones oficiales a nombre de la institución',
+          62
+        );
+
+        // Titular sugerido en caja destacada
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(8.2);
+        const headlineLines = doc.splitTextToSize(mediaBriefing.titularSugerido, contentW - 10);
+        const headlineBoxH = headlineLines.length * 4.2 + 9.5;
+        ensureSpace(headlineBoxH + 4);
+        doc.setFillColor(...PRIMARY_SOFT);
+        doc.setDrawColor(...PRIMARY_BORDER);
+        doc.roundedRect(marginX, y, contentW, headlineBoxH, 1.8, 1.8, 'FD');
+        doc.setFillColor(...PRIMARY);
+        doc.rect(marginX, y, 2.2, headlineBoxH, 'F');
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(6.8);
+        doc.setTextColor(...PRIMARY);
+        doc.text('TITULAR SUGERIDO PARA DECLARACIÓN INICIAL', marginX + 5.5, y + 4.8);
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(8.2);
+        doc.setTextColor(...SLATE_900);
+        doc.text(headlineLines, marginX + 5.5, y + 9.2);
+        y += headlineBoxH + 4;
+
+        // Tabla estructurada de puntos clave (con salto limpio por fila)
+        autoTable(doc, {
+          startY: y,
+          margin: sharedTableMargins,
+          rowPageBreak: 'avoid',
+          showHead: 'everyPage',
+          head: [['#', 'Eje de Vocería', 'Punteo clave para medios de comunicación']],
+          body: mediaBriefing.puntosClave.map((pt, idx) => [
+            String(idx + 1),
+            `${pt.categoria}\n${pt.titulo}`,
+            pt.texto,
+          ]),
+          styles: { fontSize: 7.5, cellPadding: 2.2, textColor: SLATE_900, valign: 'top' },
+          headStyles: { fillColor: PRIMARY, textColor: [255, 255, 255], fontStyle: 'bold' },
+          columnStyles: {
+            0: { halign: 'center', cellWidth: 8 },
+            1: { fontStyle: 'bold', cellWidth: orientation === 'landscape' ? 56 : 42 },
+          },
+          alternateRowStyles: { fillColor: [248, 250, 252] },
+        });
+        y = getLastAutoTableY() + 4.5;
+
+        // Mensajes preventivos + Cierre institucional
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(7.6);
+        const prevWrapped: string[] = [];
+        for (const msg of mediaBriefing.mensajesPreventivos) {
+          const split = doc.splitTextToSize(`• ${msg}`, contentW - 10);
+          prevWrapped.push(...split);
+        }
+        const extraNoteClean = extraBriefingNote.trim();
+        const extraNoteLines = extraNoteClean
+          ? doc.splitTextToSize(`Nota de vocería: ${extraNoteClean}`, contentW - 10)
+          : [];
+        const closingLines = doc.splitTextToSize(mediaBriefing.cierreInstitucional, contentW - 10);
+
+        const prevBoxH =
+          8 +
+          prevWrapped.length * 3.8 +
+          (extraNoteLines.length > 0 ? extraNoteLines.length * 3.8 + 3 : 0) +
+          closingLines.length * 3.8 +
+          6;
+        ensureSpace(prevBoxH + 2);
+        doc.setFillColor(248, 250, 252);
+        doc.setDrawColor(...SLATE_200);
+        doc.roundedRect(marginX, y, contentW, prevBoxH, 1.8, 1.8, 'FD');
+
+        let py = y + 5.2;
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(7.4);
+        doc.setTextColor(...PRIMARY);
+        doc.text('MENSAJES PREVENTIVOS RECOMENDADOS', marginX + 4.5, py);
+        py += 4.3;
+
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(7.5);
+        doc.setTextColor(...SLATE_900);
+        doc.text(prevWrapped, marginX + 4.5, py);
+        py += prevWrapped.length * 3.8 + 2.5;
+
+        if (extraNoteLines.length > 0) {
+          doc.setFont('helvetica', 'italic');
+          doc.setTextColor(...SLATE_600);
+          doc.text(extraNoteLines, marginX + 4.5, py);
+          py += extraNoteLines.length * 3.8 + 2.5;
+        }
+
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(7.5);
+        doc.setTextColor(...SLATE_900);
+        doc.text(closingLines, marginX + 4.5, py);
+        y += prevBoxH + 6;
+      }
+
+      // --- CAMPOS ADICIONALES CONFIGURADOS DESDE LA API ---
+      if (includeExtraFields && configuredExtraPdfKeys.length > 0 && records.length > 0) {
+        const extraSummaries = configuredExtraPdfKeys
+          .map((key) => summarizeExtraApiField(records, key, 10))
+          .filter((s) => s.nonEmptyCount > 0);
+
+        if (extraSummaries.length > 0) {
+          drawSectionTitle(
+            String(secIdx++),
+            'Desglose de Campos Adicionales de la API',
+            `${extraSummaries.length} columna(s) seleccionada(s) en Campos de la API`,
+            42
+          );
+
+          for (const extraSum of extraSummaries) {
+            const subLabel = extraSum.isNumeric
+              ? `${extraSum.label} (${extraSum.key}) — ${fmtInt(extraSum.nonEmptyCount)} datos (${extraSum.coveragePct.toFixed(0)}%) · Suma: ${fmtInt(extraSum.numericSum || 0)} · Prom.: ${(extraSum.numericAvg || 0).toFixed(1)}`
+              : `${extraSum.label} (${extraSum.key}) — ${fmtInt(extraSum.nonEmptyCount)} datos (${extraSum.coveragePct.toFixed(0)}%) · ${fmtInt(extraSum.uniqueCount)} valores únicos`;
+
+            const estH = estimateTableMm(extraSum.topValues.length, 5.6, 12);
+            ensureSpace(Math.min(estH, 52));
+            doc.setFont('helvetica', 'bold');
+            doc.setFontSize(8.2);
+            doc.setTextColor(...SLATE_900);
+            doc.text(subLabel, marginX, y + 3.5);
+            y += 5.5;
+
+            autoTable(doc, {
+              startY: y,
+              margin: sharedTableMargins,
+              rowPageBreak: 'avoid',
+              showHead: 'everyPage',
+              head: [['Valor reportado', 'Registros', '% sobre datos válidos']],
+              body: extraSum.topValues.map((v) => [
+                v.label.slice(0, 72),
+                fmtInt(v.count),
+                fmtPct(v.percentage),
+              ]),
+              styles: { fontSize: 7.4, cellPadding: 1.7, textColor: SLATE_900 },
+              headStyles: { fillColor: SECONDARY, textColor: [255, 255, 255], fontStyle: 'bold' },
+              columnStyles: {
+                1: { halign: 'right', cellWidth: 22 },
+                2: { halign: 'right', cellWidth: 32 },
+              },
+              alternateRowStyles: { fillColor: [248, 250, 252] },
+            });
+            y = getLastAutoTableY() + 6;
+          }
+        }
+      }
+
       // --- OBSERVACIONES INSTITUCIONALES ---
       if (observations.trim()) {
         doc.setFont('helvetica', 'normal');
@@ -909,18 +1119,25 @@ export default function EmergenciasPdfReportModal({
         );
 
         const sample = records.slice(0, 100);
-        const headRow = anonymizeAnnex
+        const annexExtraCols = includeExtraFields ? configuredExtraPdfKeys.slice(0, 3) : [];
+        const baseHead = anonymizeAnnex
           ? ['Fecha / Hora', 'Tipo de Emergencia', 'Seccional', 'Depto / Distrito', 'Equipo', 'Gén. / Edad']
           : ['Fecha / Hora', 'Paciente', 'Tipo de Emergencia', 'Seccional', 'Depto / Distrito', 'Gén. / Edad'];
+        const headRow = [...baseHead, ...annexExtraCols.map((k) => formatRawFieldLabel(k))];
 
         const bodyRows = sample.map((r) => {
           const dtStr = `${r.fechaISO || '-'} ${r.hora24 || ''}`.trim();
           const locStr = r.distrito ? `${r.departamento} - ${r.distrito}` : r.departamento;
           const demoStr = `${formatGeneroLabel(r.genero).slice(0, 1)} / ${r.edadNum !== null ? r.edadNum : 'ND'}`;
-          if (anonymizeAnnex) {
-            return [dtStr, r.tipo, r.seccional, locStr, r.equipo || '-', demoStr];
-          }
-          return [dtStr, r.nombrePaciente || '-', r.tipo, r.seccional, locStr, demoStr];
+          const base = anonymizeAnnex
+            ? [dtStr, r.tipo, r.seccional, locStr, r.equipo || '-', demoStr]
+            : [dtStr, r.nombrePaciente || '-', r.tipo, r.seccional, locStr, demoStr];
+          const extras = annexExtraCols.map((k) => {
+            const v = r.raw?.[k];
+            if (v === undefined || v === null || v === '') return '-';
+            return String(v).slice(0, 28);
+          });
+          return [...base, ...extras];
         });
 
         autoTable(doc, {
@@ -930,7 +1147,7 @@ export default function EmergenciasPdfReportModal({
           showHead: 'everyPage',
           head: [headRow],
           body: bodyRows,
-          styles: { fontSize: 6.8, cellPadding: 1.6, textColor: SLATE_900 },
+          styles: { fontSize: annexExtraCols.length > 0 ? 6.2 : 6.8, cellPadding: 1.5, textColor: SLATE_900 },
           headStyles: { fillColor: SLATE_900, textColor: [255, 255, 255], fontStyle: 'bold' },
           alternateRowStyles: { fillColor: [248, 250, 252] },
         });
@@ -1117,6 +1334,113 @@ export default function EmergenciasPdfReportModal({
                 ))}
               </div>
             </div>
+
+            {/* Pregunta destacada: Punteo para Medios de Comunicación (sin IA / 0 tokens) */}
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-4 space-y-3">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <div className="w-8 h-8 rounded-lg bg-emerald-100 text-emerald-800 flex items-center justify-center shrink-0 mt-0.5">
+                    <Megaphone className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-slate-900">
+                      ¿Deseas incluir el Punteo y Guía para Medios de Comunicación?
+                    </p>
+                    <p className="text-[11px] text-slate-600 mt-0.5">
+                      Genera automáticamente un punteo ejecutivo con cifras exactas, horarios críticos,
+                      mensajes preventivos y cierre oficial para declaraciones (100% local, sin IA).
+                    </p>
+                  </div>
+                </div>
+                <label className="inline-flex items-center gap-2 text-xs font-semibold text-emerald-900 shrink-0 cursor-pointer select-none pt-1">
+                  <input
+                    type="checkbox"
+                    checked={includeMediaBriefing}
+                    onChange={(e) => setIncludeMediaBriefing(e.target.checked)}
+                    className="rounded border-emerald-400 text-emerald-700 focus:ring-emerald-600"
+                  />
+                  <span>{includeMediaBriefing ? 'Sí, incluir' : 'No incluir'}</span>
+                </label>
+              </div>
+
+              {includeMediaBriefing && (
+                <div className="space-y-2.5 pt-2 border-t border-emerald-200/70">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowBriefingPreview((v) => !v)}
+                      className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-800 hover:text-emerald-950 cursor-pointer"
+                    >
+                      {showBriefingPreview ? (
+                        <ChevronUp className="w-3.5 h-3.5" />
+                      ) : (
+                        <ChevronDown className="w-3.5 h-3.5" />
+                      )}
+                      {showBriefingPreview
+                        ? 'Ocultar vista previa del punteo'
+                        : `Ver punteo generado (${mediaBriefing.puntosClave.length} puntos)`}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyBriefing()}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium bg-white border border-emerald-300 text-emerald-800 hover:bg-emerald-100 rounded-md cursor-pointer"
+                    >
+                      {copiedBriefing ? (
+                        <>
+                          <Check className="w-3 h-3" />
+                          Copiado para prensa
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3 h-3" />
+                          Copiar punteo
+                        </>
+                      )}
+                    </button>
+                  </div>
+
+                  {showBriefingPreview && (
+                    <div className="bg-white border border-emerald-200/80 rounded-lg p-3 space-y-2 max-h-52 overflow-y-auto text-[11px] text-slate-700 leading-relaxed">
+                      <p className="font-semibold text-slate-900">{mediaBriefing.titularSugerido}</p>
+                      <ul className="space-y-1.5 list-decimal pl-4">
+                        {mediaBriefing.puntosClave.map((pt, idx) => (
+                          <li key={idx}>
+                            <strong className="text-slate-900">{pt.titulo}:</strong> {pt.texto}
+                          </li>
+                        ))}
+                      </ul>
+                      <p className="text-slate-600 pt-1 border-t border-slate-100">
+                        {mediaBriefing.cierreInstitucional}
+                      </p>
+                    </div>
+                  )}
+
+                  <input
+                    type="text"
+                    value={extraBriefingNote}
+                    onChange={(e) => setExtraBriefingNote(e.target.value)}
+                    placeholder="Nota adicional opcional para el vocero (ej. nombre de operativo o mensaje especial)..."
+                    className="w-full px-2.5 py-1.5 text-[11px] bg-white border border-emerald-200 rounded-lg text-slate-900 focus:outline-none focus:border-emerald-600"
+                  />
+                </div>
+              )}
+            </div>
+
+            {configuredExtraPdfKeys.length > 0 && (
+              <label className="flex items-center justify-between gap-3 p-3 rounded-lg border border-slate-200 bg-slate-50 cursor-pointer text-xs text-slate-800">
+                <span>
+                  Incluir <strong>{configuredExtraPdfKeys.length}</strong> campo(s) adicional(es) de
+                  la API configurados en <em>Campos</em>
+                </span>
+                <input
+                  type="checkbox"
+                  checked={includeExtraFields}
+                  onChange={(e) => setIncludeExtraFields(e.target.checked)}
+                  className="rounded border-slate-300 text-emerald-700 focus:ring-emerald-600"
+                />
+              </label>
+            )}
 
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">

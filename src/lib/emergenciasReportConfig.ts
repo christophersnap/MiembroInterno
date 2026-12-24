@@ -28,12 +28,21 @@ export interface EmergenciasReportConfig {
   pdfOrientacionDefault: PdfOrientation;
   pdfColorPrimario: string;
   pdfColorSecundario: string;
+  pdfIncluirPunteoMediosDefault: boolean;
+
+  // Campos dinámicos detectados de la API visibles en Reporte PDF y Consolidado Redes
+  extraFieldsPdf: string[];
+  extraFieldsRedes: string[];
+  autoIncludeNewFieldsPdf: boolean;
+  autoIncludeNewFieldsRedes: boolean;
+  knownApiFields: string[];
 
   // Consolidado Digital para Redes (Estilo iOS)
   redesTitulo: string;
   redesSubtitulo: string;
   redesOrientacionDefault: RedesOrientation;
   redesFormatoDefault: RedesImageFormat;
+  redesEscalaDefault: 1 | 2 | 3;
   redesTemaPreset: string;
 
   // Colores base generales
@@ -502,11 +511,19 @@ export const DEFAULT_REPORT_CONFIG: EmergenciasReportConfig = {
   pdfOrientacionDefault: 'portrait',
   pdfColorPrimario: '#047857',
   pdfColorSecundario: '#0F766E',
+  pdfIncluirPunteoMediosDefault: true,
+
+  extraFieldsPdf: [],
+  extraFieldsRedes: [],
+  autoIncludeNewFieldsPdf: false,
+  autoIncludeNewFieldsRedes: false,
+  knownApiFields: [],
 
   redesTitulo: 'Consolidado de Emergencias Atendidas',
   redesSubtitulo: 'PLAN OPERATIVO INSTITUCIONAL',
   redesOrientacionDefault: 'horizontal',
   redesFormatoDefault: 'png',
+  redesEscalaDefault: 2,
   redesTemaPreset: 'cruz_verde_ios',
   ...REDES_COLOR_PRESETS[0].colors,
   redesMostrarGenero: true,

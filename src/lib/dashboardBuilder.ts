@@ -56,9 +56,124 @@ export type DashboardSectionType =
   | 'proximas_actividades'
   | 'reconocimiento_mes'
   | 'reglamento_recursos'
-  | 'banner_texto_libre';
+  | 'banner_texto_libre'
+  | 'estadisticas_emergencias_widget';
 
 export type DashboardSectionCategory = 'institucional' | 'comunidad' | 'operativo' | 'contenido';
+
+export type DashboardEmergenciaMetricMode =
+  | 'resumen_general'
+  | 'accidentes_transito'
+  | 'por_seccional'
+  | 'por_tipo'
+  | 'por_departamento'
+  | 'fallecidos_rescates';
+
+export type DashboardEmergenciaDateRange =
+  | 'hoy'
+  | 'ultimos_7d'
+  | 'ultimos_30d'
+  | 'este_mes'
+  | 'mes_anterior'
+  | 'este_anio'
+  | 'ultimos_n_dias'
+  | 'rango_fechas'
+  | 'todo';
+
+export interface DashboardEmergenciaWidgetConfig {
+  metricMode: DashboardEmergenciaMetricMode;
+  dateRangeMode: DashboardEmergenciaDateRange;
+  customDays?: number;
+  fechaInicio?: string;
+  fechaFin?: string;
+  filterTipo?: string;
+  filterCategoria?: string;
+  filterSeccional?: string;
+  filterDepartamento?: string;
+  topLimit?: number;
+  refreshIntervalSec: number; // 0 = manual, 60, 300, 900, 1800, 3600
+  showLastUpdated?: boolean;
+  showLinkToModule?: boolean;
+}
+
+export const DEFAULT_EMERGENCIA_WIDGET_CONFIG: DashboardEmergenciaWidgetConfig = {
+  metricMode: 'resumen_general',
+  dateRangeMode: 'este_mes',
+  customDays: 7,
+  fechaInicio: '',
+  fechaFin: '',
+  filterTipo: '',
+  filterCategoria: '',
+  filterSeccional: '',
+  filterDepartamento: '',
+  topLimit: 5,
+  refreshIntervalSec: 300,
+  showLastUpdated: true,
+  showLinkToModule: true,
+};
+
+export function normalizeEmergenciaWidgetConfig(raw: any): DashboardEmergenciaWidgetConfig {
+  if (!raw || typeof raw !== 'object') {
+    return { ...DEFAULT_EMERGENCIA_WIDGET_CONFIG };
+  }
+  const validModes: DashboardEmergenciaMetricMode[] = [
+    'resumen_general',
+    'accidentes_transito',
+    'por_seccional',
+    'por_tipo',
+    'por_departamento',
+    'fallecidos_rescates',
+  ];
+  const validRanges: DashboardEmergenciaDateRange[] = [
+    'hoy',
+    'ultimos_7d',
+    'ultimos_30d',
+    'este_mes',
+    'mes_anterior',
+    'este_anio',
+    'ultimos_n_dias',
+    'rango_fechas',
+    'todo',
+  ];
+  const metricMode: DashboardEmergenciaMetricMode = validModes.includes(raw.metricMode)
+    ? raw.metricMode
+    : 'resumen_general';
+  const dateRangeMode: DashboardEmergenciaDateRange = validRanges.includes(raw.dateRangeMode)
+    ? raw.dateRangeMode
+    : 'este_mes';
+  const customDaysNum = Number(raw.customDays);
+  const customDays =
+    Number.isFinite(customDaysNum) && customDaysNum >= 1 && customDaysNum <= 365
+      ? Math.round(customDaysNum)
+      : 7;
+  const topLimitNum = Number(raw.topLimit);
+  const topLimit =
+    Number.isFinite(topLimitNum) && topLimitNum >= 3 && topLimitNum <= 12
+      ? Math.round(topLimitNum)
+      : 5;
+  const refreshRaw = Number(raw.refreshIntervalSec);
+  const refreshIntervalSec =
+    Number.isFinite(refreshRaw) && refreshRaw >= 0 && refreshRaw <= 86400
+      ? Math.round(refreshRaw)
+      : 300;
+
+  return {
+    metricMode,
+    dateRangeMode,
+    customDays,
+    fechaInicio: typeof raw.fechaInicio === 'string' ? raw.fechaInicio.trim() : '',
+    fechaFin: typeof raw.fechaFin === 'string' ? raw.fechaFin.trim() : '',
+    filterTipo: typeof raw.filterTipo === 'string' ? raw.filterTipo.trim() : '',
+    filterCategoria: typeof raw.filterCategoria === 'string' ? raw.filterCategoria.trim() : '',
+    filterSeccional: typeof raw.filterSeccional === 'string' ? raw.filterSeccional.trim() : '',
+    filterDepartamento:
+      typeof raw.filterDepartamento === 'string' ? raw.filterDepartamento.trim() : '',
+    topLimit,
+    refreshIntervalSec,
+    showLastUpdated: raw.showLastUpdated !== false,
+    showLinkToModule: raw.showLinkToModule !== false,
+  };
+}
 
 export interface DashboardSectionConfig {
   id: string;
@@ -79,6 +194,7 @@ export interface DashboardSectionConfig {
   columns?: 1 | 2 | 3 | 4;
   compact?: boolean;
   items?: DashboardContentItem[];
+  emergenciaConfig?: DashboardEmergenciaWidgetConfig;
 }
 
 export interface DashboardBuilderConfig {
@@ -392,6 +508,7 @@ export function createDefaultDashboardBuilderConfig(): DashboardBuilderConfig {
 }
 
 export interface WidgetTemplateMeta {
+  id?: string;
   type: DashboardSectionType;
   name: string;
   shortDesc: string;
@@ -686,6 +803,153 @@ export const WIDGET_LIBRARY_TEMPLATES: WidgetTemplateMeta[] = [
       tone: 'pizarra',
     }),
   },
+  {
+    id: 'emerg_resumen_general',
+    type: 'estadisticas_emergencias_widget',
+    name: 'Emergencias: Resumen General',
+    shortDesc: 'Cuadro en vivo con total de emergencias, atención efectiva, tránsito, médicas y rescates.',
+    category: 'operativo',
+    isPro: true,
+    createSection: () => ({
+      id: makeId('sec_emerg_res'),
+      type: 'estadisticas_emergencias_widget',
+      label: 'Emergencias: Resumen General',
+      category: 'operativo',
+      visible: true,
+      audience: { ...DEFAULT_AUDIENCE_RULE },
+      title: 'Resumen Operativo de Emergencias',
+      subtitle: 'Atenciones reportadas en tiempo real desde la central',
+      emergenciaConfig: {
+        ...DEFAULT_EMERGENCIA_WIDGET_CONFIG,
+        metricMode: 'resumen_general',
+        dateRangeMode: 'este_mes',
+        refreshIntervalSec: 300,
+      },
+    }),
+  },
+  {
+    id: 'emerg_accidentes_transito',
+    type: 'estadisticas_emergencias_widget',
+    name: 'Emergencias: Accidentes de Tránsito',
+    shortDesc: 'Indicador independiente de accidentes viales (moto, vehículo y atropellados).',
+    category: 'operativo',
+    isPro: true,
+    createSection: () => ({
+      id: makeId('sec_emerg_acc'),
+      type: 'estadisticas_emergencias_widget',
+      label: 'Emergencias: Accidentes de Tránsito',
+      category: 'operativo',
+      visible: true,
+      audience: { ...DEFAULT_AUDIENCE_RULE },
+      title: 'Accidentes de Tránsito Atendidos',
+      subtitle: 'Desglose por motocicleta, vehículo y atropellado',
+      emergenciaConfig: {
+        ...DEFAULT_EMERGENCIA_WIDGET_CONFIG,
+        metricMode: 'accidentes_transito',
+        dateRangeMode: 'ultimos_7d',
+        refreshIntervalSec: 300,
+      },
+    }),
+  },
+  {
+    id: 'emerg_por_seccional',
+    type: 'estadisticas_emergencias_widget',
+    name: 'Emergencias por Seccional',
+    shortDesc: 'Ranking en vivo de las seccionales con mayor número de atenciones en el período.',
+    category: 'operativo',
+    isPro: true,
+    createSection: () => ({
+      id: makeId('sec_emerg_sec'),
+      type: 'estadisticas_emergencias_widget',
+      label: 'Emergencias por Seccional',
+      category: 'operativo',
+      visible: true,
+      audience: { ...DEFAULT_AUDIENCE_RULE },
+      title: 'Atenciones por Seccional',
+      subtitle: 'Ranking operativo según rango de fechas configurado',
+      emergenciaConfig: {
+        ...DEFAULT_EMERGENCIA_WIDGET_CONFIG,
+        metricMode: 'por_seccional',
+        dateRangeMode: 'este_mes',
+        topLimit: 6,
+        refreshIntervalSec: 300,
+      },
+    }),
+  },
+  {
+    id: 'emerg_por_tipo',
+    type: 'estadisticas_emergencias_widget',
+    name: 'Emergencias por Tipo',
+    shortDesc: 'Principales tipos de casos y emergencias atendidas en el período seleccionado.',
+    category: 'operativo',
+    isPro: true,
+    createSection: () => ({
+      id: makeId('sec_emerg_tipo'),
+      type: 'estadisticas_emergencias_widget',
+      label: 'Emergencias por Tipo',
+      category: 'operativo',
+      visible: true,
+      audience: { ...DEFAULT_AUDIENCE_RULE },
+      title: 'Emergencias por Tipo de Caso',
+      subtitle: 'Incidencia clasificada en tiempo real',
+      emergenciaConfig: {
+        ...DEFAULT_EMERGENCIA_WIDGET_CONFIG,
+        metricMode: 'por_tipo',
+        dateRangeMode: 'este_mes',
+        topLimit: 6,
+        refreshIntervalSec: 300,
+      },
+    }),
+  },
+  {
+    id: 'emerg_por_departamento',
+    type: 'estadisticas_emergencias_widget',
+    name: 'Emergencias por Departamento',
+    shortDesc: 'Cobertura territorial en vivo de atenciones agrupadas por departamento.',
+    category: 'operativo',
+    isPro: true,
+    createSection: () => ({
+      id: makeId('sec_emerg_depto'),
+      type: 'estadisticas_emergencias_widget',
+      label: 'Emergencias por Departamento',
+      category: 'operativo',
+      visible: true,
+      audience: { ...DEFAULT_AUDIENCE_RULE },
+      title: 'Cobertura por Departamento',
+      subtitle: 'Distribución geográfica de emergencias atendidas',
+      emergenciaConfig: {
+        ...DEFAULT_EMERGENCIA_WIDGET_CONFIG,
+        metricMode: 'por_departamento',
+        dateRangeMode: 'este_mes',
+        topLimit: 6,
+        refreshIntervalSec: 300,
+      },
+    }),
+  },
+  {
+    id: 'emerg_fallecidos_rescates',
+    type: 'estadisticas_emergencias_widget',
+    name: 'Emergencias: Rescates, Incendios y Fallecidos',
+    shortDesc: 'Resumen de eventos críticos: fallecidos, rescates técnicos, incendios y traslados.',
+    category: 'operativo',
+    isPro: true,
+    createSection: () => ({
+      id: makeId('sec_emerg_crit'),
+      type: 'estadisticas_emergencias_widget',
+      label: 'Emergencias: Rescates y Fallecidos',
+      category: 'operativo',
+      visible: true,
+      audience: { ...DEFAULT_AUDIENCE_RULE },
+      title: 'Rescates, Incendios y Fallecidos',
+      subtitle: 'Monitoreo de intervenciones críticas y recuperaciones',
+      emergenciaConfig: {
+        ...DEFAULT_EMERGENCIA_WIDGET_CONFIG,
+        metricMode: 'fallecidos_rescates',
+        dateRangeMode: 'este_mes',
+        refreshIntervalSec: 300,
+      },
+    }),
+  },
 ];
 
 export function mergeWithDefaultDashboardConfig(raw: any): DashboardBuilderConfig {
@@ -735,6 +999,10 @@ export function mergeWithDefaultDashboardConfig(raw: any): DashboardBuilderConfi
         columns: s.columns || defMatch?.columns,
         compact: Boolean(s.compact),
         items: mergedItems,
+        emergenciaConfig:
+          s.type === 'estadisticas_emergencias_widget' || s.emergenciaConfig
+            ? normalizeEmergenciaWidgetConfig(s.emergenciaConfig)
+            : undefined,
       };
     });
 

@@ -164,7 +164,7 @@ export default function EstadisticasEmergencias() {
   }, []);
 
   const handleApplyFieldMapping = useCallback(
-    (nextOverrides: FieldMappingOverrides) => {
+    (nextOverrides: FieldMappingOverrides, nextReportConfig?: EmergenciasReportConfig) => {
       saveFieldMappingOverrides(nextOverrides);
       setMappingOverrides(nextOverrides);
       if (rawRecords.length > 0) {
@@ -173,14 +173,23 @@ export default function EstadisticasEmergencias() {
         setRawKeys(res.rawKeys);
         setSchema(res.schema);
       }
-      showToast('Mapeo de campos de la API actualizado.');
+      if (nextReportConfig) {
+        setReportConfig(nextReportConfig);
+        void saveEmergenciasReportConfig(nextReportConfig, {
+          id: user?.id || null,
+          name: userName || user?.email || 'Administrador',
+        });
+        showToast('Campos de la API y visibilidad en PDF/Redes guardados.');
+      } else {
+        showToast('Mapeo de campos de la API actualizado.');
+      }
     },
-    [rawRecords, showToast]
+    [rawRecords, showToast, user?.id, user?.email, userName]
   );
 
   const loadData = useCallback(
-    async (forceRefresh = false) => {
-      if (inFlightRef.current) return;
+    async (forceRefresh = false): Promise<string[]> => {
+      if (inFlightRef.current) return rawKeys;
       inFlightRef.current = true;
       setDataLoading(true);
       setDataError(null);
@@ -194,6 +203,7 @@ export default function EstadisticasEmergencias() {
         setRawKeys(result.rawKeys);
         setSchema(result.schema);
         setMeta(result.meta);
+        return result.rawKeys;
       } catch (err: any) {
         if (err?.code === 'NOT_CONFIGURED') {
           setRawRecords([]);
@@ -205,12 +215,13 @@ export default function EstadisticasEmergencias() {
         } else {
           setDataError(err?.message || 'No se pudieron consultar los datos de emergencias.');
         }
+        return [];
       } finally {
         setDataLoading(false);
         inFlightRef.current = false;
       }
     },
-    [mappingOverrides]
+    [mappingOverrides, rawKeys]
   );
 
   const loadStatusAndData = useCallback(
@@ -268,6 +279,42 @@ export default function EstadisticasEmergencias() {
     }, autoRefreshSec * 1000);
     return () => clearInterval(timer);
   }, [status?.configured, autoRefreshSec, loadData]);
+
+  // Detección automática de nuevas columnas de la API cuando las opciones automáticas están activas
+  useEffect(() => {
+    if (rawKeys.length === 0) return;
+    const known = reportConfig.knownApiFields || [];
+    if (known.length === 0) return;
+    const knownSet = new Set(known);
+    const newlyFound = rawKeys.filter((k) => !knownSet.has(k));
+    if (newlyFound.length === 0) return;
+
+    const nextExtraPdf = reportConfig.autoIncludeNewFieldsPdf
+      ? Array.from(new Set([...(reportConfig.extraFieldsPdf || []), ...newlyFound]))
+      : reportConfig.extraFieldsPdf || [];
+    const nextExtraRedes = reportConfig.autoIncludeNewFieldsRedes
+      ? Array.from(new Set([...(reportConfig.extraFieldsRedes || []), ...newlyFound]))
+      : reportConfig.extraFieldsRedes || [];
+
+    const nextCfg: EmergenciasReportConfig = {
+      ...reportConfig,
+      knownApiFields: Array.from(new Set([...known, ...newlyFound])),
+      extraFieldsPdf: nextExtraPdf,
+      extraFieldsRedes: nextExtraRedes,
+    };
+    setReportConfig(nextCfg);
+    if (canConfigReporte || canConfigApi) {
+      void saveEmergenciasReportConfig(nextCfg, {
+        id: user?.id || null,
+        name: userName || user?.email || 'Sistema',
+      });
+    }
+    if (reportConfig.autoIncludeNewFieldsPdf || reportConfig.autoIncludeNewFieldsRedes) {
+      showToast(
+        `Nuevos campos API detectados y agregados automáticamente: ${newlyFound.join(', ')}`
+      );
+    }
+  }, [rawKeys, reportConfig.knownApiFields, reportConfig.autoIncludeNewFieldsPdf, reportConfig.autoIncludeNewFieldsRedes]);
 
   // Fecha máxima real del dataset (para que presets como "Último día / 7 días / 30 días" siempre cuadren con los datos reales)
   const datasetDateBounds = useMemo(() => {
@@ -1327,11 +1374,14 @@ export default function EstadisticasEmergencias() {
         }}
       />
 
-      {/* Modal de adaptación de campos de la API */}
+      {/* Modal de adaptación y detección de campos de la API */}
       <EmergenciasFieldMapperModal
         isOpen={showFieldMapper && canConfigApi}
         schema={schema}
         overrides={mappingOverrides}
+        reportConfig={reportConfig}
+        refreshingApi={dataLoading}
+        onRefreshApi={() => loadData(true)}
         onClose={() => setShowFieldMapper(false)}
         onApply={handleApplyFieldMapping}
       />

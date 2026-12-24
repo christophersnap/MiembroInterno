@@ -1004,7 +1004,8 @@ if ($action === 'test' && $method === 'POST') {
 }
 
 if ($action === 'datos' && $method === 'GET') {
-    if (!$caller['canView']) {
+    $isWidgetMode = (($_GET['mode'] ?? '') === 'dashboard_widget');
+    if (!$caller['canView'] && !$isWidgetMode) {
         jsonResponse(403, ['error' => 'No tienes permiso para acceder a Estadísticas de Emergencias.']);
     }
     $cfg = resolveConfig();
@@ -1036,10 +1037,26 @@ if ($action === 'datos' && $method === 'GET') {
 
     try {
         $res = fetchUpstreamRecords($targetUrl, $cfg['username'], $cfg['password'], $cfg['authMode'], $cfg['loginUrl'], 20, 60, 120000);
+        $recordsOut = $res['records'];
+        if (!$caller['canView'] && $isWidgetMode) {
+            $piiKeys = ['nombre', 'paciente', 'nombre_paciente', 'persona', 'nombre_completo', 'afectado', 'victima', 'identidad', 'dui', 'telefono', 'celular'];
+            $sanitized = [];
+            foreach ($recordsOut as $row) {
+                if (!is_array($row)) continue;
+                $clean = [];
+                foreach ($row as $k => $v) {
+                    if (!in_array(strtolower(trim((string)$k)), $piiKeys, true)) {
+                        $clean[$k] = $v;
+                    }
+                }
+                $sanitized[] = $clean;
+            }
+            $recordsOut = $sanitized;
+        }
         jsonResponse(200, [
-            'records' => $res['records'],
+            'records' => $recordsOut,
             'meta' => [
-                'count' => count($res['records']),
+                'count' => count($recordsOut),
                 'totalReported' => $res['totalReported'],
                 'pagesFetched' => $res['pagesFetched'],
                 'truncated' => $res['truncated'],
@@ -1050,6 +1067,7 @@ if ($action === 'datos' && $method === 'GET') {
                 'upstreamTimestamp' => $res['upstreamTimestamp'],
                 'fetchedAt' => gmdate('c'),
                 'cached' => false,
+                'anonymized' => (!$caller['canView'] && $isWidgetMode),
                 'sourceUrl' => $cfg['url'],
             ],
         ]);

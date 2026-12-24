@@ -1,0 +1,628 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
+import {
+  Activity,
+  AlertTriangle,
+  ArrowUpRight,
+  Building2,
+  Car,
+  Flame,
+  MapPin,
+  RefreshCw,
+} from 'lucide-react';
+import {
+  DashboardEmergenciaDateRange,
+  DashboardEmergenciaWidgetConfig,
+  DashboardSectionConfig,
+  normalizeEmergenciaWidgetConfig,
+} from '../../lib/dashboardBuilder';
+import {
+  fetchEmergenciasDatosForWidget,
+  NormalizedEmergencia,
+} from '../../lib/emergenciasStats';
+import { formatFechaHoraSV, getElSalvadorDateString } from '../../utils/dateUtils';
+
+interface DashboardEmergenciasWidgetProps {
+  section: DashboardSectionConfig;
+  previewMode?: boolean;
+}
+
+function normText(v: string): string {
+  return String(v || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim()
+    .toLowerCase();
+}
+
+function shiftIsoDate(iso: string, deltaDays: number): string {
+  const [y, m, d] = iso.split('-').map(Number);
+  if (!y || !m || !d) return iso;
+  const dt = new Date(Date.UTC(y, m - 1, d + deltaDays));
+  return dt.toISOString().slice(0, 10);
+}
+
+function computeRangeBounds(
+  cfg: DashboardEmergenciaWidgetConfig
+): { start: string; end: string; label: string } {
+  const today = getElSalvadorDateString();
+  const [yearStr, monthStr] = today.split('-');
+  const year = Number(yearStr);
+  const month = Number(monthStr);
+
+  switch (cfg.dateRangeMode) {
+    case 'hoy':
+      return { start: today, end: today, label: `Hoy (${today})` };
+    case 'ultimos_7d':
+      return { start: shiftIsoDate(today, -6), end: today, label: 'Últimos 7 días' };
+    case 'ultimos_30d':
+      return { start: shiftIsoDate(today, -29), end: today, label: 'Últimos 30 días' };
+    case 'ultimos_n_dias': {
+      const days = Math.max(1, Math.min(365, cfg.customDays || 7));
+      return {
+        start: shiftIsoDate(today, -(days - 1)),
+        end: today,
+        label: days === 1 ? 'Último día' : `Últimos ${days} días`,
+      };
+    }
+    case 'este_mes': {
+      const start = `${yearStr}-${monthStr}-01`;
+      return { start, end: today, label: 'Este mes' };
+    }
+    case 'mes_anterior': {
+      const prevYear = month === 1 ? year - 1 : year;
+      const prevMonth = month === 1 ? 12 : month - 1;
+      const lastDay = new Date(Date.UTC(prevYear, prevMonth, 0)).getUTCDate();
+      const pm = String(prevMonth).padStart(2, '0');
+      return {
+        start: `${prevYear}-${pm}-01`,
+        end: `${prevYear}-${pm}-${String(lastDay).padStart(2, '0')}`,
+        label: 'Mes anterior',
+      };
+    }
+    case 'este_anio':
+      return { start: `${yearStr}-01-01`, end: today, label: `Año ${yearStr}` };
+    case 'rango_fechas': {
+      const start = cfg.fechaInicio || '';
+      const end = cfg.fechaFin || '';
+      if (start && end) return { start, end, label: `${start} al ${end}` };
+      if (start) return { start, end: '', label: `Desde ${start}` };
+      if (end) return { start: '', end, label: `Hasta ${end}` };
+      return { start: '', end: '', label: 'Rango personalizado (sin fechas)' };
+    }
+    case 'todo':
+    default:
+      return { start: '', end: '', label: 'Histórico completo' };
+  }
+}
+
+export function getDateRangeLabel(mode: DashboardEmergenciaDateRange): string {
+  switch (mode) {
+    case 'hoy':
+      return 'Hoy';
+    case 'ultimos_7d':
+      return 'Últimos 7 días';
+    case 'ultimos_30d':
+      return 'Últimos 30 días';
+    case 'este_mes':
+      return 'Este mes';
+    case 'mes_anterior':
+      return 'Mes anterior';
+    case 'este_anio':
+      return 'Este año';
+    case 'ultimos_n_dias':
+      return 'Últimos N días';
+    case 'rango_fechas':
+      return 'Rango de fechas';
+    case 'todo':
+    default:
+      return 'Todo el histórico';
+  }
+}
+
+function getRefreshLabel(sec: number): string {
+  if (!sec || sec <= 0) return 'Actualización manual';
+  if (sec < 60) return `Cada ${sec}s`;
+  if (sec < 3600) return `Cada ${Math.round(sec / 60)} min`;
+  const hrs = Math.round((sec / 3600) * 10) / 10;
+  return hrs === 1 ? 'Cada 1 hora' : `Cada ${hrs} horas`;
+}
+
+function getHeaderIcon(mode: DashboardEmergenciaWidgetConfig['metricMode']) {
+  switch (mode) {
+    case 'accidentes_transito':
+      return <Car className="w-4 h-4 text-emerald-700" />;
+    case 'por_seccional':
+      return <Building2 className="w-4 h-4 text-emerald-700" />;
+    case 'por_departamento':
+      return <MapPin className="w-4 h-4 text-emerald-700" />;
+    case 'fallecidos_rescates':
+      return <Flame className="w-4 h-4 text-emerald-700" />;
+    case 'por_tipo':
+    case 'resumen_general':
+    default:
+      return <Activity className="w-4 h-4 text-emerald-700" />;
+  }
+}
+
+function classifyTransitoSubtipo(r: NormalizedEmergencia): 'moto' | 'vehiculo' | 'atropellado' | 'otros' {
+  const hay = normText(`${r.tipo} ${r.subtipo} ${r.descripcion}`);
+  if (hay.includes('atropell')) return 'atropellado';
+  if (hay.includes('moto') || hay.includes('motocicl')) return 'moto';
+  if (
+    hay.includes('vehic') ||
+    hay.includes('colis') ||
+    hay.includes('choque') ||
+    hay.includes('volcad') ||
+    hay.includes('auto') ||
+    hay.includes('bus') ||
+    hay.includes('camion')
+  ) {
+    return 'vehiculo';
+  }
+  return 'otros';
+}
+
+function isAccidenteTransito(r: NormalizedEmergencia): boolean {
+  const cat = normText(r.categoriaOperativa);
+  const tipo = normText(r.tipo);
+  return (
+    cat.includes('transito') ||
+    cat.includes('accidente') ||
+    tipo.includes('transito') ||
+    tipo.includes('atropell') ||
+    tipo.includes('motocicl') ||
+    tipo.includes('vehiculo') ||
+    tipo.includes('colision') ||
+    tipo.includes('volcadura')
+  );
+}
+
+function isFallecidoRecord(r: NormalizedEmergencia): boolean {
+  return r.condicionAtencion === 'Fallecido / Recuperación' || r.fallecidos > 0;
+}
+
+function isRescateRecord(r: NormalizedEmergencia): boolean {
+  const hay = normText(`${r.categoriaOperativa} ${r.tipo} ${r.subtipo}`);
+  return hay.includes('rescate');
+}
+
+function isIncendioRecord(r: NormalizedEmergencia): boolean {
+  const hay = normText(`${r.categoriaOperativa} ${r.tipo} ${r.subtipo}`);
+  return hay.includes('incendio') || hay.includes('quema');
+}
+
+function isEmergenciaMedica(r: NormalizedEmergencia): boolean {
+  const cat = normText(r.categoriaOperativa);
+  const tipo = normText(r.tipo);
+  return cat.includes('medic') || tipo.includes('medic') || cat.includes('prehospital');
+}
+
+function buildTopRanking(
+  rows: NormalizedEmergencia[],
+  extractor: (r: NormalizedEmergencia) => string,
+  limit: number
+): Array<{ label: string; count: number; pct: number }> {
+  const map = new Map<string, number>();
+  for (const r of rows) {
+    const raw = extractor(r)?.trim() || 'Sin especificar';
+    map.set(raw, (map.get(raw) || 0) + 1);
+  }
+  const total = rows.length || 1;
+  return Array.from(map.entries())
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, limit)
+    .map(([label, count]) => ({
+      label,
+      count,
+      pct: Math.round((count / total) * 1000) / 10,
+    }));
+}
+
+export default function DashboardEmergenciasWidget({
+  section,
+  previewMode = false,
+}: DashboardEmergenciasWidgetProps) {
+  const cfg = useMemo(
+    () => normalizeEmergenciaWidgetConfig(section.emergenciaConfig),
+    [section.emergenciaConfig]
+  );
+
+  const [records, setRecords] = useState<NormalizedEmergencia[]>([]);
+  const [fetchedAtMs, setFetchedAtMs] = useState<number | null>(null);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [refreshing, setRefreshing] = useState<boolean>(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [notConfigured, setNotConfigured] = useState<boolean>(false);
+
+  const loadData = useCallback(
+    async (forceRefresh = false) => {
+      if (forceRefresh) {
+        setRefreshing(true);
+      } else {
+        setLoading((prev) => (records.length === 0 ? true : prev));
+      }
+      setErrorMsg(null);
+      setNotConfigured(false);
+      try {
+        const maxAgeMs =
+          cfg.refreshIntervalSec > 0 ? Math.max(30_000, cfg.refreshIntervalSec * 1000) : 120_000;
+        const entry = await fetchEmergenciasDatosForWidget({
+          refresh: forceRefresh,
+          maxAgeMs,
+        });
+        setRecords(entry.records);
+        setFetchedAtMs(entry.fetchedAtMs);
+      } catch (err: any) {
+        if (err?.code === 'NOT_CONFIGURED' || err?.status === 503) {
+          setNotConfigured(true);
+          setErrorMsg(
+            err?.message ||
+              'La API de emergencias aún no está configurada por un administrador.'
+          );
+        } else {
+          setErrorMsg(err?.message || 'No se pudieron consultar las estadísticas en vivo.');
+        }
+      } finally {
+        setLoading(false);
+        setRefreshing(false);
+      }
+    },
+    [cfg.refreshIntervalSec, records.length]
+  );
+
+  useEffect(() => {
+    void loadData(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cfg.refreshIntervalSec]);
+
+  useEffect(() => {
+    if (previewMode || !cfg.refreshIntervalSec || cfg.refreshIntervalSec <= 0) return;
+    const intervalMs = Math.max(30_000, cfg.refreshIntervalSec * 1000);
+    const id = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void loadData(true);
+      }
+    }, intervalMs);
+    return () => window.clearInterval(id);
+  }, [previewMode, cfg.refreshIntervalSec, loadData]);
+
+  const rangeInfo = useMemo(() => computeRangeBounds(cfg), [cfg]);
+
+  const filtered = useMemo(() => {
+    const fCat = normText(cfg.filterCategoria || '');
+    const fTipo = normText(cfg.filterTipo || '');
+    const fSec = normText(cfg.filterSeccional || '');
+    const fDep = normText(cfg.filterDepartamento || '');
+
+    return records.filter((r) => {
+      if (rangeInfo.start && (!r.fechaISO || r.fechaISO < rangeInfo.start)) return false;
+      if (rangeInfo.end && (!r.fechaISO || r.fechaISO > rangeInfo.end)) return false;
+      if (fCat && !normText(r.categoriaOperativa).includes(fCat)) return false;
+      if (fTipo && !normText(r.tipo).includes(fTipo) && !normText(r.subtipo).includes(fTipo)) {
+        return false;
+      }
+      if (fSec && !normText(r.seccional).includes(fSec)) return false;
+      if (fDep && !normText(r.departamento).includes(fDep)) return false;
+      return true;
+    });
+  }, [records, rangeInfo.start, rangeInfo.end, cfg.filterCategoria, cfg.filterTipo, cfg.filterSeccional, cfg.filterDepartamento]);
+
+  const activeFiltersSummary = useMemo(() => {
+    const parts: string[] = [];
+    if (cfg.filterSeccional) parts.push(`Seccional: ${cfg.filterSeccional}`);
+    if (cfg.filterDepartamento) parts.push(`Depto: ${cfg.filterDepartamento}`);
+    if (cfg.filterCategoria) parts.push(`Categoría: ${cfg.filterCategoria}`);
+    if (cfg.filterTipo) parts.push(`Tipo: ${cfg.filterTipo}`);
+    return parts;
+  }, [cfg.filterSeccional, cfg.filterDepartamento, cfg.filterCategoria, cfg.filterTipo]);
+
+  const metrics = useMemo(() => {
+    const total = filtered.length;
+    const efectivas = filtered.filter((r) => r.condicionAtencion === 'Atención efectiva').length;
+    const transitoRows = filtered.filter(isAccidenteTransito);
+    const medicas = filtered.filter(isEmergenciaMedica).length;
+    const rescates = filtered.filter(isRescateRecord).length;
+    const incendios = filtered.filter(isIncendioRecord).length;
+    const fallecidos = filtered.reduce((acc, r) => acc + (r.fallecidos > 0 ? r.fallecidos : isFallecidoRecord(r) ? 1 : 0), 0);
+    const trasladados = filtered.reduce((acc, r) => acc + (Number(r.trasladados) || 0), 0);
+    const pacientes = filtered.reduce((acc, r) => acc + (Number(r.pacientes) || 0), 0);
+    const tasaEfectiva = total > 0 ? Math.round((efectivas / total) * 100) : 0;
+
+    let moto = 0;
+    let vehiculo = 0;
+    let atropellado = 0;
+    let otrosTransito = 0;
+    for (const r of transitoRows) {
+      const sub = classifyTransitoSubtipo(r);
+      if (sub === 'moto') moto++;
+      else if (sub === 'vehiculo') vehiculo++;
+      else if (sub === 'atropellado') atropellado++;
+      else otrosTransito++;
+    }
+
+    const limit = cfg.topLimit || 5;
+    const rankingSeccional = buildTopRanking(filtered, (r) => r.seccional, limit);
+    const rankingTipo = buildTopRanking(filtered, (r) => r.tipo, limit);
+    const rankingDepto = buildTopRanking(filtered, (r) => r.departamento, limit);
+
+    return {
+      total,
+      efectivas,
+      tasaEfectiva,
+      transitoTotal: transitoRows.length,
+      moto,
+      vehiculo,
+      atropellado,
+      otrosTransito,
+      medicas,
+      rescates,
+      incendios,
+      fallecidos,
+      trasladados,
+      pacientes,
+      rankingSeccional,
+      rankingTipo,
+      rankingDepto,
+    };
+  }, [filtered, cfg.topLimit]);
+
+  const title = section.title || 'Estadísticas de Emergencias';
+  const subtitle = section.subtitle || '';
+
+  return (
+    <section className="bg-white rounded-3xl border border-slate-200/80 p-5 sm:p-6 shadow-xs space-y-4">
+      {/* Header limpio */}
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="flex items-start gap-3 min-w-0">
+          <div className="w-9 h-9 rounded-xl bg-emerald-50 border border-emerald-100 flex items-center justify-center shrink-0 mt-0.5">
+            {getHeaderIcon(cfg.metricMode)}
+          </div>
+          <div className="min-w-0">
+            <h2 className="text-base font-bold text-slate-900 tracking-tight truncate">
+              {title}
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              {subtitle ? `${subtitle} · ` : ''}
+              <span className="font-medium text-slate-700">{rangeInfo.label}</span>
+              {activeFiltersSummary.length > 0 ? ` · ${activeFiltersSummary.join(' · ')}` : ''}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => void loadData(true)}
+            disabled={refreshing}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-semibold text-slate-700 transition-colors cursor-pointer disabled:opacity-50"
+            title="Actualizar ahora"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+            <span className="hidden sm:inline">Actualizar</span>
+          </button>
+
+          {cfg.showLinkToModule !== false && !previewMode && (
+            <Link
+              to="/estadisticas-emergencias"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-emerald-800 text-white text-[11px] font-semibold transition-colors whitespace-nowrap"
+            >
+              <span>Ver módulo</span>
+              <ArrowUpRight className="w-3.5 h-3.5" />
+            </Link>
+          )}
+        </div>
+      </div>
+
+      {/* Estados: Cargando / Error / Sin configurar / Datos */}
+      {loading && records.length === 0 ? (
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 py-2">
+          {[0, 1, 2, 3].map((i) => (
+            <div key={i} className="h-20 rounded-2xl bg-slate-100 animate-pulse" />
+          ))}
+        </div>
+      ) : errorMsg ? (
+        <div className="rounded-2xl border border-slate-200 bg-slate-50/80 p-4 flex items-start gap-3">
+          <AlertTriangle
+            className={`w-4 h-4 shrink-0 mt-0.5 ${
+              notConfigured ? 'text-amber-600' : 'text-rose-600'
+            }`}
+          />
+          <div className="min-w-0 space-y-1">
+            <p className="text-xs font-semibold text-slate-800">
+              {notConfigured
+                ? 'Integración de emergencias pendiente de configuración'
+                : 'No fue posible actualizar el cuadro en vivo'}
+            </p>
+            <p className="text-[11px] text-slate-500">{errorMsg}</p>
+          </div>
+        </div>
+      ) : filtered.length === 0 ? (
+        <div className="rounded-2xl border border-dashed border-slate-200 bg-slate-50/60 p-6 text-center space-y-1">
+          <p className="text-xs font-semibold text-slate-700">
+            Sin emergencias registradas para este rango o filtro
+          </p>
+          <p className="text-[11px] text-slate-500">
+            Período evaluado: {rangeInfo.label}. Ajusta el rango de fechas o los filtros en el constructor si deseas ampliar la consulta.
+          </p>
+        </div>
+      ) : cfg.metricMode === 'resumen_general' ? (
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+          <div className="rounded-2xl bg-emerald-950 text-white p-4 space-y-1">
+            <p className="text-[11px] font-medium text-emerald-200">Total casos</p>
+            <p className="text-2xl font-bold font-mono tabular-nums">
+              {metrics.total.toLocaleString('es-SV')}
+            </p>
+            <p className="text-[11px] text-emerald-300 tabular-nums">
+              {metrics.tasaEfectiva}% atención efectiva
+            </p>
+          </div>
+
+          <div className="rounded-2xl bg-slate-50 border border-slate-200/80 p-4 space-y-1">
+            <p className="text-[11px] font-medium text-slate-500">Accidentes tránsito</p>
+            <p className="text-2xl font-bold font-mono text-slate-900 tabular-nums">
+              {metrics.transitoTotal.toLocaleString('es-SV')}
+            </p>
+            <p className="text-[11px] text-slate-500 tabular-nums">
+              {metrics.total > 0 ? Math.round((metrics.transitoTotal / metrics.total) * 100) : 0}% del total
+            </p>
+          </div>
+
+          <div className="rounded-2xl bg-slate-50 border border-slate-200/80 p-4 space-y-1">
+            <p className="text-[11px] font-medium text-slate-500">Emerg. médicas</p>
+            <p className="text-2xl font-bold font-mono text-slate-900 tabular-nums">
+              {metrics.medicas.toLocaleString('es-SV')}
+            </p>
+            <p className="text-[11px] text-slate-500 tabular-nums">
+              {metrics.total > 0 ? Math.round((metrics.medicas / metrics.total) * 100) : 0}% del total
+            </p>
+          </div>
+
+          <div className="rounded-2xl bg-slate-50 border border-slate-200/80 p-4 space-y-1">
+            <p className="text-[11px] font-medium text-slate-500">Rescates e incendios</p>
+            <p className="text-2xl font-bold font-mono text-slate-900 tabular-nums">
+              {(metrics.rescates + metrics.incendios).toLocaleString('es-SV')}
+            </p>
+            <p className="text-[11px] text-slate-500 tabular-nums">
+              {metrics.rescates} resc. · {metrics.incendios} inc.
+            </p>
+          </div>
+
+          <div className="rounded-2xl bg-slate-50 border border-slate-200/80 p-4 space-y-1 col-span-2 sm:col-span-1">
+            <p className="text-[11px] font-medium text-slate-500">Fallecidos</p>
+            <p className="text-2xl font-bold font-mono text-slate-900 tabular-nums">
+              {metrics.fallecidos.toLocaleString('es-SV')}
+            </p>
+            <p className="text-[11px] text-slate-500 tabular-nums">
+              {metrics.fallecidos === 0 ? 'Saldo blanco' : `${metrics.trasladados} trasladados`}
+            </p>
+          </div>
+        </div>
+      ) : cfg.metricMode === 'accidentes_transito' ? (
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <div className="rounded-2xl bg-slate-900 text-white p-4 space-y-1">
+            <p className="text-[11px] font-medium text-slate-300">Total accidentes</p>
+            <p className="text-2xl font-bold font-mono tabular-nums">
+              {metrics.transitoTotal.toLocaleString('es-SV')}
+            </p>
+            <p className="text-[11px] text-slate-300 tabular-nums">
+              {metrics.total > 0 ? Math.round((metrics.transitoTotal / metrics.total) * 100) : 0}% de {metrics.total} casos
+            </p>
+          </div>
+
+          <div className="rounded-2xl bg-slate-50 border border-slate-200/80 p-4 space-y-1">
+            <p className="text-[11px] font-medium text-slate-500">Motociclista</p>
+            <p className="text-2xl font-bold font-mono text-slate-900 tabular-nums">
+              {metrics.moto.toLocaleString('es-SV')}
+            </p>
+            <p className="text-[11px] text-slate-500 tabular-nums">
+              {metrics.transitoTotal > 0 ? Math.round((metrics.moto / metrics.transitoTotal) * 100) : 0}% viales
+            </p>
+          </div>
+
+          <div className="rounded-2xl bg-slate-50 border border-slate-200/80 p-4 space-y-1">
+            <p className="text-[11px] font-medium text-slate-500">Vehículo</p>
+            <p className="text-2xl font-bold font-mono text-slate-900 tabular-nums">
+              {metrics.vehiculo.toLocaleString('es-SV')}
+            </p>
+            <p className="text-[11px] text-slate-500 tabular-nums">
+              {metrics.transitoTotal > 0 ? Math.round((metrics.vehiculo / metrics.transitoTotal) * 100) : 0}% viales
+            </p>
+          </div>
+
+          <div className="rounded-2xl bg-slate-50 border border-slate-200/80 p-4 space-y-1">
+            <p className="text-[11px] font-medium text-slate-500">Atropellados</p>
+            <p className="text-2xl font-bold font-mono text-slate-900 tabular-nums">
+              {metrics.atropellado.toLocaleString('es-SV')}
+            </p>
+            <p className="text-[11px] text-slate-500 tabular-nums">
+              {metrics.otrosTransito > 0 ? `${metrics.otrosTransito} otros` : 'Sin otros subtipos'}
+            </p>
+          </div>
+        </div>
+      ) : cfg.metricMode === 'fallecidos_rescates' ? (
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <div className="rounded-2xl bg-slate-900 text-white p-4 space-y-1">
+            <p className="text-[11px] font-medium text-slate-300">Fallecidos / Recup.</p>
+            <p className="text-2xl font-bold font-mono tabular-nums">
+              {metrics.fallecidos.toLocaleString('es-SV')}
+            </p>
+            <p className="text-[11px] text-slate-300">
+              {metrics.fallecidos === 0 ? 'Saldo blanco' : 'En el período evaluado'}
+            </p>
+          </div>
+
+          <div className="rounded-2xl bg-slate-50 border border-slate-200/80 p-4 space-y-1">
+            <p className="text-[11px] font-medium text-slate-500">Rescates técnicos</p>
+            <p className="text-2xl font-bold font-mono text-slate-900 tabular-nums">
+              {metrics.rescates.toLocaleString('es-SV')}
+            </p>
+            <p className="text-[11px] text-slate-500">Intervenciones</p>
+          </div>
+
+          <div className="rounded-2xl bg-slate-50 border border-slate-200/80 p-4 space-y-1">
+            <p className="text-[11px] font-medium text-slate-500">Incendios / Quemas</p>
+            <p className="text-2xl font-bold font-mono text-slate-900 tabular-nums">
+              {metrics.incendios.toLocaleString('es-SV')}
+            </p>
+            <p className="text-[11px] text-slate-500">Atenciones de fuego</p>
+          </div>
+
+          <div className="rounded-2xl bg-slate-50 border border-slate-200/80 p-4 space-y-1">
+            <p className="text-[11px] font-medium text-slate-500">Traslados registrados</p>
+            <p className="text-2xl font-bold font-mono text-slate-900 tabular-nums">
+              {metrics.trasladados.toLocaleString('es-SV')}
+            </p>
+            <p className="text-[11px] text-slate-500 tabular-nums">
+              De {metrics.pacientes.toLocaleString('es-SV')} pacientes
+            </p>
+          </div>
+        </div>
+      ) : (
+        <div className="space-y-2.5">
+          {(() => {
+            const list =
+              cfg.metricMode === 'por_seccional'
+                ? metrics.rankingSeccional
+                : cfg.metricMode === 'por_tipo'
+                ? metrics.rankingTipo
+                : metrics.rankingDepto;
+            const maxVal = list[0]?.count || 1;
+            return list.map((row, idx) => (
+              <div key={`${row.label}-${idx}`} className="space-y-1">
+                <div className="flex items-center justify-between gap-3 text-xs">
+                  <span className="font-medium text-slate-800 truncate">
+                    {idx + 1}. {row.label}
+                  </span>
+                  <span className="font-mono font-semibold text-slate-900 tabular-nums shrink-0">
+                    {row.count.toLocaleString('es-SV')}{' '}
+                    <span className="text-[11px] font-normal text-slate-500">
+                      ({row.pct}%)
+                    </span>
+                  </span>
+                </div>
+                <div className="h-2 w-full rounded-full bg-slate-100 overflow-hidden">
+                  <div
+                    className="h-full rounded-full bg-emerald-700 transition-all duration-300"
+                    style={{ width: `${Math.max(3, Math.round((row.count / maxVal) * 100))}%` }}
+                  />
+                </div>
+              </div>
+            ));
+          })()}
+        </div>
+      )}
+
+      {/* Footer unboxed metadata */}
+      {cfg.showLastUpdated !== false && (
+        <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+          <span className="tabular-nums">
+            Base analizada: {filtered.length.toLocaleString('es-SV')} registro(s)
+            {fetchedAtMs ? ` · Actualizado ${formatFechaHoraSV(new Date(fetchedAtMs).toISOString())}` : ''}
+          </span>
+          <span>{getRefreshLabel(cfg.refreshIntervalSec)}</span>
+        </div>
+      )}
+    </section>
+  );
+}
