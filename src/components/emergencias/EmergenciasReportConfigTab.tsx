@@ -13,12 +13,14 @@ import {
   AlertCircle,
   Loader2,
   Eye,
+  MapPin,
 } from 'lucide-react';
 import { useSettings } from '../../contexts/SettingsContext';
 import { formatFechaHoraSV } from '../../utils/dateUtils';
 import {
   DEFAULT_REPORT_CONFIG,
   EmergenciasReportConfig,
+  MapaTileLayer,
   PdfOrientation,
   REDES_COLOR_PRESETS,
   RedesImageFormat,
@@ -1274,6 +1276,128 @@ export default function EmergenciasReportConfigTab({
                 </div>
               );
             })}
+          </div>
+        </div>
+      </section>
+
+      {/* Ajustes del Mapa Geográfico en Vivo */}
+      <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+        <div className="flex items-start gap-2.5">
+          <div className="w-8 h-8 rounded-lg bg-emerald-50 border border-emerald-100 flex items-center justify-center shrink-0 mt-0.5">
+            <MapPin className="w-4 h-4 text-emerald-700" />
+          </div>
+          <div>
+            <h3 className="text-sm font-semibold text-slate-900">
+              Mapa Geográfico en Vivo (sin API key requerida)
+            </h3>
+            <p className="text-xs text-slate-500">
+              Define cuántos registros y qué rango de horas se consideran «Recientes», el límite de pines en el mapa y el estilo visual base.
+            </p>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="space-y-1">
+            <label className="block text-xs font-medium text-slate-700">
+              Ventana para «Recientes» (horas)
+            </label>
+            <div className="flex items-center gap-1.5">
+              <select
+                value={
+                  [1, 3, 6, 12, 24, 48, 72].includes(config.mapaRecentHours)
+                    ? String(config.mapaRecentHours)
+                    : 'custom'
+                }
+                onChange={(e) => {
+                  if (e.target.value !== 'custom') {
+                    updateField('mapaRecentHours', Number(e.target.value));
+                  }
+                }}
+                className="flex-1 px-2.5 py-2 text-xs bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-emerald-600"
+              >
+                <option value="1">Última 1 hora</option>
+                <option value="3">Últimas 3 horas</option>
+                <option value="6">Últimas 6 horas</option>
+                <option value="12">Últimas 12 horas</option>
+                <option value="24">Últimas 24 horas</option>
+                <option value="48">Últimas 48 horas</option>
+                <option value="72">Últimas 72 horas</option>
+                <option value="custom">Personalizado</option>
+              </select>
+              <input
+                type="number"
+                min={1}
+                max={720}
+                value={config.mapaRecentHours}
+                onChange={(e) =>
+                  updateField(
+                    'mapaRecentHours',
+                    Math.max(1, Math.min(720, Number(e.target.value) || 24))
+                  )
+                }
+                aria-label="Horas exactas para recientes"
+                className="w-20 px-2 py-2 text-xs font-mono tabular-nums bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-emerald-600"
+              />
+            </div>
+          </div>
+
+          <div className="space-y-1">
+            <label className="block text-xs font-medium text-slate-700">
+              Máximo de registros recientes en lista
+            </label>
+            <input
+              type="number"
+              min={5}
+              max={1000}
+              step={5}
+              value={config.mapaRecentMaxCount}
+              onChange={(e) =>
+                updateField(
+                  'mapaRecentMaxCount',
+                  Math.max(5, Math.min(1000, Number(e.target.value) || 150))
+                )
+              }
+              className="w-full px-3 py-2 text-xs font-mono tabular-nums bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-emerald-600"
+            />
+            <p className="text-[10px] text-slate-400">De 5 a 1,000 registros</p>
+          </div>
+
+          <div className="space-y-1">
+            <label className="block text-xs font-medium text-slate-700">
+              Límite de pines dibujados en mapa
+            </label>
+            <input
+              type="number"
+              min={50}
+              max={2000}
+              step={50}
+              value={config.mapaMaxMarkers}
+              onChange={(e) =>
+                updateField(
+                  'mapaMaxMarkers',
+                  Math.max(50, Math.min(2000, Number(e.target.value) || 450))
+                )
+              }
+              className="w-full px-3 py-2 text-xs font-mono tabular-nums bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-emerald-600"
+            />
+            <p className="text-[10px] text-slate-400">Más pines = más detalle visual</p>
+          </div>
+
+          <div className="space-y-1">
+            <label className="block text-xs font-medium text-slate-700">
+              Mapa base predeterminado
+            </label>
+            <select
+              value={config.mapaTileLayer}
+              onChange={(e) => updateField('mapaTileLayer', e.target.value as MapaTileLayer)}
+              className="w-full px-2.5 py-2 text-xs bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-emerald-600"
+            >
+              <option value="osm">OpenStreetMap (Estándar gratuito)</option>
+              <option value="esri_street">Esri World Street Map (Calles)</option>
+              <option value="esri_sat">Esri World Imagery (Satélite)</option>
+              <option value="topo">OpenTopoMap (Topográfico)</option>
+            </select>
+            <p className="text-[10px] text-slate-400">Todos gratuitos, sin API key</p>
           </div>
         </div>
       </section>

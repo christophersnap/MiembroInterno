@@ -1440,6 +1440,10 @@ export default function EstadisticasEmergencias() {
                   newRecordIds={newRecordIds}
                   onRefresh={() => void loadData(true)}
                   refreshing={dataLoading}
+                  recentHours={reportConfig.mapaRecentHours}
+                  recentMaxCount={reportConfig.mapaRecentMaxCount}
+                  maxMarkers={reportConfig.mapaMaxMarkers}
+                  defaultTileLayer={reportConfig.mapaTileLayer}
                   lastUpdatedLabel={
                     meta?.fetchedAt ? `Actualizado ${formatFechaHoraSV(meta.fetchedAt)}` : undefined
                   }

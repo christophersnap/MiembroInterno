@@ -70,6 +70,16 @@ export type DashboardEmergenciaMetricMode =
   | 'fallecidos_rescates'
   | 'mapa_en_vivo';
 
+export interface DashboardCardColorSet {
+  bg?: string;
+  title?: string;
+  value?: string;
+  sub?: string;
+  border?: string;
+}
+
+export type DashboardMapaTileLayer = 'osm' | 'esri_street' | 'esri_sat' | 'topo';
+
 export interface DashboardWidgetCustomStyle {
   bgColor?: string;
   borderColor?: string;
@@ -82,6 +92,7 @@ export interface DashboardWidgetCustomStyle {
   innerTitleColor?: string;
   innerValueColor?: string;
   customLabels?: Record<string, string>;
+  cardColors?: Record<string, DashboardCardColorSet>;
 }
 
 export function normalizeWidgetCustomStyle(raw: any): DashboardWidgetCustomStyle | undefined {
@@ -103,6 +114,28 @@ export function normalizeWidgetCustomStyle(raw: any): DashboardWidgetCustomStyle
       customLabels = clean;
     }
   }
+  let cardColors: Record<string, DashboardCardColorSet> | undefined;
+  if (raw.cardColors && typeof raw.cardColors === 'object' && !Array.isArray(raw.cardColors)) {
+    const cleanCards: Record<string, DashboardCardColorSet> = {};
+    for (const [k, v] of Object.entries(raw.cardColors)) {
+      if (v && typeof v === 'object' && !Array.isArray(v)) {
+        const cObj = v as Record<string, any>;
+        const entry: DashboardCardColorSet = {
+          bg: pickHex(cObj.bg),
+          title: pickHex(cObj.title),
+          value: pickHex(cObj.value),
+          sub: pickHex(cObj.sub),
+          border: pickHex(cObj.border),
+        };
+        if (Object.values(entry).some((val) => val !== undefined)) {
+          cleanCards[k] = entry;
+        }
+      }
+    }
+    if (Object.keys(cleanCards).length > 0) {
+      cardColors = cleanCards;
+    }
+  }
   const result: DashboardWidgetCustomStyle = {
     bgColor: pickHex(raw.bgColor),
     borderColor: pickHex(raw.borderColor),
@@ -115,6 +148,7 @@ export function normalizeWidgetCustomStyle(raw: any): DashboardWidgetCustomStyle
     innerTitleColor: pickHex(raw.innerTitleColor),
     innerValueColor: pickHex(raw.innerValueColor),
     customLabels,
+    cardColors,
   };
   const hasAny = Object.values(result).some((v) => v !== undefined);
   return hasAny ? result : undefined;
@@ -145,6 +179,10 @@ export interface DashboardEmergenciaWidgetConfig {
   refreshIntervalSec: number; // 0 = manual, 60, 300, 900, 1800, 3600
   showLastUpdated?: boolean;
   showLinkToModule?: boolean;
+  mapRecentHours?: number;
+  mapRecentMaxCount?: number;
+  mapMaxMarkers?: number;
+  mapTileLayer?: DashboardMapaTileLayer;
 }
 
 export const DEFAULT_EMERGENCIA_WIDGET_CONFIG: DashboardEmergenciaWidgetConfig = {
@@ -187,6 +225,7 @@ export function normalizeEmergenciaWidgetConfig(raw: any): DashboardEmergenciaWi
     'rango_fechas',
     'todo',
   ];
+  const validTileLayers: DashboardMapaTileLayer[] = ['osm', 'esri_street', 'esri_sat', 'topo'];
   const metricMode: DashboardEmergenciaMetricMode = validModes.includes(raw.metricMode)
     ? raw.metricMode
     : 'resumen_general';
@@ -208,6 +247,24 @@ export function normalizeEmergenciaWidgetConfig(raw: any): DashboardEmergenciaWi
     Number.isFinite(refreshRaw) && refreshRaw >= 0 && refreshRaw <= 86400
       ? Math.round(refreshRaw)
       : 300;
+  const mapRecentHoursRaw = Number(raw.mapRecentHours);
+  const mapRecentHours =
+    Number.isFinite(mapRecentHoursRaw) && mapRecentHoursRaw >= 1 && mapRecentHoursRaw <= 720
+      ? Math.round(mapRecentHoursRaw)
+      : undefined;
+  const mapRecentMaxRaw = Number(raw.mapRecentMaxCount);
+  const mapRecentMaxCount =
+    Number.isFinite(mapRecentMaxRaw) && mapRecentMaxRaw >= 10 && mapRecentMaxRaw <= 1000
+      ? Math.round(mapRecentMaxRaw)
+      : undefined;
+  const mapMaxMarkersRaw = Number(raw.mapMaxMarkers);
+  const mapMaxMarkers =
+    Number.isFinite(mapMaxMarkersRaw) && mapMaxMarkersRaw >= 50 && mapMaxMarkersRaw <= 2500
+      ? Math.round(mapMaxMarkersRaw)
+      : undefined;
+  const mapTileLayer: DashboardMapaTileLayer | undefined = validTileLayers.includes(raw.mapTileLayer)
+    ? raw.mapTileLayer
+    : undefined;
 
   return {
     metricMode,
@@ -224,6 +281,10 @@ export function normalizeEmergenciaWidgetConfig(raw: any): DashboardEmergenciaWi
     refreshIntervalSec,
     showLastUpdated: raw.showLastUpdated !== false,
     showLinkToModule: raw.showLinkToModule !== false,
+    ...(mapRecentHours !== undefined ? { mapRecentHours } : {}),
+    ...(mapRecentMaxCount !== undefined ? { mapRecentMaxCount } : {}),
+    ...(mapMaxMarkers !== undefined ? { mapMaxMarkers } : {}),
+    ...(mapTileLayer !== undefined ? { mapTileLayer } : {}),
   };
 }
 

@@ -44,10 +44,12 @@ import {
   BUILTIN_ROLE_LABELS,
   createDefaultDashboardBuilderConfig,
   DashboardBuilderConfig,
+  DashboardCardColorSet,
   DashboardContentItem,
   DashboardEmergenciaDateRange,
   DashboardEmergenciaMetricMode,
   DashboardEmergenciaWidgetConfig,
+  DashboardMapaTileLayer,
   DashboardSectionConfig,
   DEFAULT_AUDIENCE_RULE,
   describeAudienceRule,
@@ -1403,6 +1405,107 @@ export default function DashboardBuilder({ onSaved }: DashboardBuilderProps) {
                             </div>
                           )}
 
+                          {eCfg.metricMode === 'mapa_en_vivo' && (
+                            <div className="pt-2 border-t border-slate-100 space-y-2.5">
+                              <p className="text-[11px] font-semibold text-slate-700">
+                                Ajustes del Mapa (sin API key requerida)
+                              </p>
+                              <div className="grid grid-cols-2 gap-2">
+                                <div>
+                                  <label className="block text-[10px] font-semibold text-slate-500 mb-1">
+                                    Recientes (horas)
+                                  </label>
+                                  <input
+                                    type="number"
+                                    min={1}
+                                    max={720}
+                                    placeholder="Global"
+                                    value={eCfg.mapRecentHours ?? ''}
+                                    onChange={(e) => {
+                                      const raw = e.target.value.trim();
+                                      patchEmerg({
+                                        mapRecentHours:
+                                          raw === ''
+                                            ? undefined
+                                            : Math.max(1, Math.min(720, Number(raw) || 24)),
+                                      });
+                                    }}
+                                    className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg outline-none focus:border-emerald-600 tabular-nums"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="block text-[10px] font-semibold text-slate-500 mb-1">
+                                    Máx. en lista
+                                  </label>
+                                  <input
+                                    type="number"
+                                    min={10}
+                                    max={1000}
+                                    placeholder="Global"
+                                    value={eCfg.mapRecentMaxCount ?? ''}
+                                    onChange={(e) => {
+                                      const raw = e.target.value.trim();
+                                      patchEmerg({
+                                        mapRecentMaxCount:
+                                          raw === ''
+                                            ? undefined
+                                            : Math.max(10, Math.min(1000, Number(raw) || 150)),
+                                      });
+                                    }}
+                                    className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg outline-none focus:border-emerald-600 tabular-nums"
+                                  />
+                                </div>
+                              </div>
+                              <div>
+                                <label className="block text-[10px] font-semibold text-slate-500 mb-1">
+                                  Máx. pines visibles en mapa (50 a 2500)
+                                </label>
+                                <input
+                                  type="number"
+                                  min={50}
+                                  max={2500}
+                                  placeholder="Global"
+                                  value={eCfg.mapMaxMarkers ?? ''}
+                                  onChange={(e) => {
+                                    const raw = e.target.value.trim();
+                                    patchEmerg({
+                                      mapMaxMarkers:
+                                        raw === ''
+                                          ? undefined
+                                          : Math.max(50, Math.min(2500, Number(raw) || 450)),
+                                    });
+                                  }}
+                                  className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg outline-none focus:border-emerald-600 tabular-nums"
+                                />
+                              </div>
+                              <div>
+                                <label className="block text-[10px] font-semibold text-slate-500 mb-1">
+                                  Mapa base gratuito
+                                </label>
+                                <select
+                                  value={eCfg.mapTileLayer || ''}
+                                  onChange={(e) =>
+                                    patchEmerg({
+                                      mapTileLayer: e.target.value
+                                        ? (e.target.value as DashboardMapaTileLayer)
+                                        : undefined,
+                                    })
+                                  }
+                                  className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg outline-none focus:border-emerald-600"
+                                >
+                                  <option value="">Usar predeterminado de Estadísticas</option>
+                                  <option value="osm">OpenStreetMap (Calles — Gratis)</option>
+                                  <option value="esri_street">Esri Calles (Gratis)</option>
+                                  <option value="esri_sat">Esri Satélite (Gratis)</option>
+                                  <option value="topo">OpenTopoMap (Relieve — Gratis)</option>
+                                </select>
+                              </div>
+                              <p className="text-[10px] text-slate-400">
+                                Deja los campos numéricos vacíos para heredar los ajustes globales de Estadísticas → Configuración de Reporte.
+                              </p>
+                            </div>
+                          )}
+
                           <div>
                             <label className="block text-[11px] font-semibold text-slate-500 mb-1">
                               Frecuencia de actualización automática
@@ -2054,6 +2157,187 @@ export default function DashboardBuilder({ onSaved }: DashboardBuilderProps) {
                               </div>
                             ))}
                           </div>
+
+                          {selectedSection.type === 'estadisticas_emergencias_widget' &&
+                            eMode !== 'mapa_en_vivo' &&
+                            (() => {
+                              const cardDefs: Array<{
+                                key: string;
+                                label: string;
+                                defaults: Required<DashboardCardColorSet>;
+                              }> =
+                                eMode === 'accidentes_transito'
+                                  ? [
+                                      {
+                                        key: 'total',
+                                        label: 'Tarjeta: Total accidentes',
+                                        defaults: { bg: '#0f172a', title: '#cbd5e1', value: '#ffffff', sub: '#cbd5e1', border: '#0f172a' },
+                                      },
+                                      {
+                                        key: 'moto',
+                                        label: 'Tarjeta: Motociclista',
+                                        defaults: { bg: '#f8fafc', title: '#64748b', value: '#0f172a', sub: '#64748b', border: '#e2e8f0' },
+                                      },
+                                      {
+                                        key: 'vehiculo',
+                                        label: 'Tarjeta: Vehículo',
+                                        defaults: { bg: '#f8fafc', title: '#64748b', value: '#0f172a', sub: '#64748b', border: '#e2e8f0' },
+                                      },
+                                      {
+                                        key: 'atropellado',
+                                        label: 'Tarjeta: Atropellados',
+                                        defaults: { bg: '#f8fafc', title: '#64748b', value: '#0f172a', sub: '#64748b', border: '#e2e8f0' },
+                                      },
+                                    ]
+                                  : eMode === 'fallecidos_rescates'
+                                  ? [
+                                      {
+                                        key: 'fallecidos',
+                                        label: 'Tarjeta: Fallecidos / Recup.',
+                                        defaults: { bg: '#0f172a', title: '#cbd5e1', value: '#ffffff', sub: '#cbd5e1', border: '#0f172a' },
+                                      },
+                                      {
+                                        key: 'rescates',
+                                        label: 'Tarjeta: Rescates técnicos',
+                                        defaults: { bg: '#f8fafc', title: '#64748b', value: '#0f172a', sub: '#64748b', border: '#e2e8f0' },
+                                      },
+                                      {
+                                        key: 'incendios',
+                                        label: 'Tarjeta: Incendios / Quemas',
+                                        defaults: { bg: '#f8fafc', title: '#64748b', value: '#0f172a', sub: '#64748b', border: '#e2e8f0' },
+                                      },
+                                      {
+                                        key: 'traslados',
+                                        label: 'Tarjeta: Traslados',
+                                        defaults: { bg: '#f8fafc', title: '#64748b', value: '#0f172a', sub: '#64748b', border: '#e2e8f0' },
+                                      },
+                                    ]
+                                  : ['por_seccional', 'por_tipo', 'por_departamento'].includes(eMode || '')
+                                  ? Array.from({ length: Math.min(6, selectedSection.emergenciaConfig?.topLimit || 5) }).map((_, i) => ({
+                                      key: `row_${i}`,
+                                      label: `Fila #${i + 1} del ranking`,
+                                      defaults: { bg: '#f8fafc', title: '#1e293b', value: '#047857', sub: '#64748b', border: '#e2e8f0' },
+                                    }))
+                                  : [
+                                      {
+                                        key: 'total',
+                                        label: 'Tarjeta: Total casos',
+                                        defaults: { bg: '#022c22', title: '#a7f3d0', value: '#ffffff', sub: '#a7f3d0', border: '#022c22' },
+                                      },
+                                      {
+                                        key: 'transito',
+                                        label: 'Tarjeta: Accidentes tránsito',
+                                        defaults: { bg: '#f8fafc', title: '#64748b', value: '#0f172a', sub: '#64748b', border: '#e2e8f0' },
+                                      },
+                                      {
+                                        key: 'medicas',
+                                        label: 'Tarjeta: Emergencias médicas',
+                                        defaults: { bg: '#f8fafc', title: '#64748b', value: '#0f172a', sub: '#64748b', border: '#e2e8f0' },
+                                      },
+                                      {
+                                        key: 'rescates',
+                                        label: 'Tarjeta: Rescates e incendios',
+                                        defaults: { bg: '#f8fafc', title: '#64748b', value: '#0f172a', sub: '#64748b', border: '#e2e8f0' },
+                                      },
+                                      {
+                                        key: 'fallecidos',
+                                        label: 'Tarjeta: Fallecidos',
+                                        defaults: { bg: '#f8fafc', title: '#64748b', value: '#0f172a', sub: '#64748b', border: '#e2e8f0' },
+                                      },
+                                    ];
+
+                              const isRanking = ['por_seccional', 'por_tipo', 'por_departamento'].includes(eMode || '');
+                              const patchCardColor = (
+                                cardKey: string,
+                                prop: keyof DashboardCardColorSet,
+                                val: string
+                              ) => {
+                                const prevMap = { ...(cs.cardColors || {}) };
+                                prevMap[cardKey] = {
+                                  ...(prevMap[cardKey] || {}),
+                                  [prop]: val,
+                                };
+                                patchStyle({ cardColors: prevMap });
+                              };
+                              const resetCardColor = (cardKey: string) => {
+                                const prevMap = { ...(cs.cardColors || {}) };
+                                delete prevMap[cardKey];
+                                patchStyle({
+                                  cardColors: Object.keys(prevMap).length > 0 ? prevMap : undefined,
+                                });
+                              };
+
+                              return (
+                                <div className="pt-3 border-t border-slate-200 space-y-2.5">
+                                  <div>
+                                    <p className="text-xs font-bold text-slate-900">
+                                      Color individual de cada tarjeta
+                                    </p>
+                                    <p className="text-[10px] text-slate-500">
+                                      {isRanking
+                                        ? 'Personaliza fondo, texto, barra/cifra, porcentaje y borde de cada fila.'
+                                        : 'Personaliza fondo, título, cifra, subtítulo y borde de cada cuadro por separado.'}
+                                    </p>
+                                  </div>
+
+                                  <div className="space-y-2">
+                                    {cardDefs.map((cd) => {
+                                      const cc = cs.cardColors?.[cd.key] || {};
+                                      const hasOverride = Object.values(cc).some((v) => Boolean(v));
+                                      const props: Array<{ key: keyof DashboardCardColorSet; label: string }> = [
+                                        { key: 'bg', label: 'Fondo' },
+                                        { key: 'title', label: 'Título' },
+                                        { key: 'value', label: isRanking ? 'Barra/Cifra' : 'Cifra' },
+                                        { key: 'sub', label: isRanking ? '%' : 'Subtítulo' },
+                                        { key: 'border', label: 'Borde' },
+                                      ];
+                                      return (
+                                        <div
+                                          key={cd.key}
+                                          className="p-2.5 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2"
+                                        >
+                                          <div className="flex items-center justify-between gap-2">
+                                            <span className="text-[11px] font-semibold text-slate-800 truncate">
+                                              {cd.label}
+                                            </span>
+                                            {hasOverride && (
+                                              <button
+                                                type="button"
+                                                onClick={() => resetCardColor(cd.key)}
+                                                className="text-[10px] font-semibold text-rose-700 hover:underline cursor-pointer shrink-0"
+                                              >
+                                                Limpiar
+                                              </button>
+                                            )}
+                                          </div>
+                                          <div className="grid grid-cols-5 gap-1.5">
+                                            {props.map((pr) => (
+                                              <label
+                                                key={pr.key}
+                                                className="flex flex-col items-center gap-0.5 cursor-pointer"
+                                                title={`${cd.label} — ${pr.label}`}
+                                              >
+                                                <input
+                                                  type="color"
+                                                  value={cc[pr.key] || cd.defaults[pr.key]}
+                                                  onChange={(e) =>
+                                                    patchCardColor(cd.key, pr.key, e.target.value)
+                                                  }
+                                                  className="w-full h-6 rounded border border-slate-300 bg-white p-0 cursor-pointer"
+                                                />
+                                                <span className="text-[9px] text-slate-600 font-medium leading-none truncate">
+                                                  {pr.label}
+                                                </span>
+                                              </label>
+                                            ))}
+                                          </div>
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+                              );
+                            })()}
                         </div>
                       );
                     })()}

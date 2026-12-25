@@ -11,6 +11,7 @@ import {
 export type PdfOrientation = 'portrait' | 'landscape';
 export type RedesOrientation = 'horizontal' | 'vertical';
 export type RedesImageFormat = 'png' | 'jpg';
+export type MapaTileLayer = 'osm' | 'esri_street' | 'esri_sat' | 'topo';
 
 export interface EmergenciasReportConfig {
   // Identidad institucional y doble logo
@@ -39,6 +40,12 @@ export interface EmergenciasReportConfig {
   knownApiFields: string[];
   // Alias personalizados para renombrar valores recibidos de la API en reportes/gráficas
   valueAliases: EmergenciasValueAliases;
+
+  // Mapa Geográfico en Vivo (sin API key requerida)
+  mapaRecentHours: number;
+  mapaRecentMaxCount: number;
+  mapaMaxMarkers: number;
+  mapaTileLayer: MapaTileLayer;
 
   // Consolidado Digital para Redes (Estilo iOS)
   redesTitulo: string;
@@ -522,6 +529,11 @@ export const DEFAULT_REPORT_CONFIG: EmergenciasReportConfig = {
   autoIncludeNewFieldsRedes: false,
   knownApiFields: [],
   valueAliases: {},
+
+  mapaRecentHours: 24,
+  mapaRecentMaxCount: 150,
+  mapaMaxMarkers: 450,
+  mapaTileLayer: 'osm',
 
   redesTitulo: 'Consolidado de Emergencias Atendidas',
   redesSubtitulo: 'PLAN OPERATIVO INSTITUCIONAL',

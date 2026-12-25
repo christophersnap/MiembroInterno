@@ -22,7 +22,11 @@ import {
   fetchEmergenciasDatosForWidget,
   NormalizedEmergencia,
 } from '../../lib/emergenciasStats';
-import { loadEmergenciasReportConfig } from '../../lib/emergenciasReportConfig';
+import {
+  DEFAULT_REPORT_CONFIG,
+  loadEmergenciasReportConfig,
+  MapaTileLayer,
+} from '../../lib/emergenciasReportConfig';
 import EmergenciasMapaPanel from '../emergencias/EmergenciasMapaPanel';
 import { formatFechaHoraSV, getElSalvadorDateString } from '../../utils/dateUtils';
 
@@ -239,6 +243,17 @@ export default function DashboardEmergenciasWidget({
 
   const [records, setRecords] = useState<NormalizedEmergencia[]>([]);
   const [valueAliases, setValueAliases] = useState<EmergenciasValueAliases>({});
+  const [mapaDefaults, setMapaDefaults] = useState<{
+    recentHours: number;
+    recentMaxCount: number;
+    maxMarkers: number;
+    tileLayer: MapaTileLayer;
+  }>({
+    recentHours: DEFAULT_REPORT_CONFIG.mapaRecentHours,
+    recentMaxCount: DEFAULT_REPORT_CONFIG.mapaRecentMaxCount,
+    maxMarkers: DEFAULT_REPORT_CONFIG.mapaMaxMarkers,
+    tileLayer: DEFAULT_REPORT_CONFIG.mapaTileLayer,
+  });
   const [newRecordIds, setNewRecordIds] = useState<string[]>([]);
   const [fetchedAtMs, setFetchedAtMs] = useState<number | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
@@ -256,9 +271,16 @@ export default function DashboardEmergenciasWidget({
     let active = true;
     loadEmergenciasReportConfig()
       .then((res) => {
-        if (active && res.config?.valueAliases) {
+        if (!active || !res.config) return;
+        if (res.config.valueAliases) {
           setValueAliases(res.config.valueAliases);
         }
+        setMapaDefaults({
+          recentHours: res.config.mapaRecentHours ?? DEFAULT_REPORT_CONFIG.mapaRecentHours,
+          recentMaxCount: res.config.mapaRecentMaxCount ?? DEFAULT_REPORT_CONFIG.mapaRecentMaxCount,
+          maxMarkers: res.config.mapaMaxMarkers ?? DEFAULT_REPORT_CONFIG.mapaMaxMarkers,
+          tileLayer: res.config.mapaTileLayer ?? DEFAULT_REPORT_CONFIG.mapaTileLayer,
+        });
       })
       .catch(() => {});
     return () => {
@@ -447,6 +469,42 @@ export default function DashboardEmergenciasWidget({
     ? { color: cs.innerValueColor }
     : undefined;
 
+  const cardColors = cs?.cardColors;
+  const getCardStyles = (key: string, isAccent = false) => {
+    const cc = cardColors?.[key];
+    const box: React.CSSProperties = {
+      ...(isAccent ? accentCardStyle : innerCardStyle),
+      ...(cc?.bg ? { backgroundColor: cc.bg } : {}),
+      ...(cc?.border ? { borderColor: cc.border, borderWidth: '1px', borderStyle: 'solid' } : {}),
+    };
+    const titleSt: React.CSSProperties | undefined = cc?.title
+      ? { color: cc.title }
+      : isAccent
+      ? cc?.value
+        ? undefined
+        : cs?.accentTextColor
+        ? { color: cs.accentTextColor }
+        : undefined
+      : innerTitleStyle;
+    const valueSt: React.CSSProperties | undefined = cc?.value
+      ? { color: cc.value }
+      : isAccent
+      ? cs?.accentTextColor
+        ? { color: cs.accentTextColor }
+        : undefined
+      : innerValueStyle;
+    const subSt: React.CSSProperties | undefined = cc?.sub
+      ? { color: cc.sub }
+      : isAccent
+      ? cs?.accentTextColor
+        ? { color: cs.accentTextColor }
+        : undefined
+      : cs?.subtitleColor
+      ? { color: cs.subtitleColor }
+      : undefined;
+    return { box, titleSt, valueSt, subSt, hasCustomBox: Boolean(cc?.bg || cc?.border) };
+  };
+
   // Modo Mapa en Vivo independiente en el Dashboard
   if (cfg.metricMode === 'mapa_en_vivo' && !errorMsg && !(loading && records.length === 0)) {
     return (
@@ -458,6 +516,10 @@ export default function DashboardEmergenciasWidget({
         compact
         onRefresh={() => void loadData(true)}
         refreshing={refreshing}
+        recentHours={cfg.mapRecentHours ?? mapaDefaults.recentHours}
+        recentMaxCount={cfg.mapRecentMaxCount ?? mapaDefaults.recentMaxCount}
+        maxMarkers={cfg.mapMaxMarkers ?? mapaDefaults.maxMarkers}
+        defaultTileLayer={cfg.mapTileLayer ?? mapaDefaults.tileLayer}
         lastUpdatedLabel={
           cfg.showLastUpdated !== false && fetchedAtMs
             ? `Actualizado ${formatFechaHoraSV(new Date(fetchedAtMs).toISOString())}`
@@ -571,165 +633,230 @@ export default function DashboardEmergenciasWidget({
         </div>
       ) : cfg.metricMode === 'resumen_general' ? (
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
-          <div style={accentCardStyle} className="rounded-2xl bg-emerald-950 text-white p-4 space-y-1">
-            <p className="text-[11px] font-medium opacity-85">
-              {labels.totalLabel || 'Total casos'}
-            </p>
-            <p className="text-2xl font-bold font-mono tabular-nums">
-              {metrics.total.toLocaleString('es-SV')}
-            </p>
-            <p className="text-[11px] opacity-80 tabular-nums">
-              {metrics.tasaEfectiva}% atención efectiva
-            </p>
-          </div>
+          {(() => {
+            const c = getCardStyles('total', true);
+            return (
+              <div style={c.box} className="rounded-2xl bg-emerald-950 text-white p-4 space-y-1">
+                <p style={c.titleSt} className="text-[11px] font-medium opacity-85">
+                  {labels.totalLabel || 'Total casos'}
+                </p>
+                <p style={c.valueSt} className="text-2xl font-bold font-mono tabular-nums">
+                  {metrics.total.toLocaleString('es-SV')}
+                </p>
+                <p style={c.subSt} className="text-[11px] opacity-80 tabular-nums">
+                  {metrics.tasaEfectiva}% atención efectiva
+                </p>
+              </div>
+            );
+          })()}
 
-          <div style={innerCardStyle} className="rounded-2xl bg-slate-50 border border-slate-200/80 p-4 space-y-1">
-            <p style={innerTitleStyle} className="text-[11px] font-medium text-slate-500">
-              {labels.transitoLabel || 'Accidentes tránsito'}
-            </p>
-            <p style={innerValueStyle} className="text-2xl font-bold font-mono text-slate-900 tabular-nums">
-              {metrics.transitoTotal.toLocaleString('es-SV')}
-            </p>
-            <p style={cs?.subtitleColor ? { color: cs.subtitleColor } : undefined} className="text-[11px] text-slate-500 tabular-nums">
-              {metrics.total > 0 ? Math.round((metrics.transitoTotal / metrics.total) * 100) : 0}% del total
-            </p>
-          </div>
+          {(() => {
+            const c = getCardStyles('transito');
+            return (
+              <div style={c.box} className="rounded-2xl bg-slate-50 border border-slate-200/80 p-4 space-y-1">
+                <p style={c.titleSt} className="text-[11px] font-medium text-slate-500">
+                  {labels.transitoLabel || 'Accidentes tránsito'}
+                </p>
+                <p style={c.valueSt} className="text-2xl font-bold font-mono text-slate-900 tabular-nums">
+                  {metrics.transitoTotal.toLocaleString('es-SV')}
+                </p>
+                <p style={c.subSt} className="text-[11px] text-slate-500 tabular-nums">
+                  {metrics.total > 0 ? Math.round((metrics.transitoTotal / metrics.total) * 100) : 0}% del total
+                </p>
+              </div>
+            );
+          })()}
 
-          <div style={innerCardStyle} className="rounded-2xl bg-slate-50 border border-slate-200/80 p-4 space-y-1">
-            <p style={innerTitleStyle} className="text-[11px] font-medium text-slate-500">
-              {labels.medicasLabel || 'Emerg. médicas'}
-            </p>
-            <p style={innerValueStyle} className="text-2xl font-bold font-mono text-slate-900 tabular-nums">
-              {metrics.medicas.toLocaleString('es-SV')}
-            </p>
-            <p style={cs?.subtitleColor ? { color: cs.subtitleColor } : undefined} className="text-[11px] text-slate-500 tabular-nums">
-              {metrics.total > 0 ? Math.round((metrics.medicas / metrics.total) * 100) : 0}% del total
-            </p>
-          </div>
+          {(() => {
+            const c = getCardStyles('medicas');
+            return (
+              <div style={c.box} className="rounded-2xl bg-slate-50 border border-slate-200/80 p-4 space-y-1">
+                <p style={c.titleSt} className="text-[11px] font-medium text-slate-500">
+                  {labels.medicasLabel || 'Emerg. médicas'}
+                </p>
+                <p style={c.valueSt} className="text-2xl font-bold font-mono text-slate-900 tabular-nums">
+                  {metrics.medicas.toLocaleString('es-SV')}
+                </p>
+                <p style={c.subSt} className="text-[11px] text-slate-500 tabular-nums">
+                  {metrics.total > 0 ? Math.round((metrics.medicas / metrics.total) * 100) : 0}% del total
+                </p>
+              </div>
+            );
+          })()}
 
-          <div style={innerCardStyle} className="rounded-2xl bg-slate-50 border border-slate-200/80 p-4 space-y-1">
-            <p style={innerTitleStyle} className="text-[11px] font-medium text-slate-500">
-              {labels.rescatesLabel || 'Rescates e incendios'}
-            </p>
-            <p style={innerValueStyle} className="text-2xl font-bold font-mono text-slate-900 tabular-nums">
-              {(metrics.rescates + metrics.incendios).toLocaleString('es-SV')}
-            </p>
-            <p style={cs?.subtitleColor ? { color: cs.subtitleColor } : undefined} className="text-[11px] text-slate-500 tabular-nums">
-              {metrics.rescates} resc. · {metrics.incendios} inc.
-            </p>
-          </div>
+          {(() => {
+            const c = getCardStyles('rescates');
+            return (
+              <div style={c.box} className="rounded-2xl bg-slate-50 border border-slate-200/80 p-4 space-y-1">
+                <p style={c.titleSt} className="text-[11px] font-medium text-slate-500">
+                  {labels.rescatesLabel || 'Rescates e incendios'}
+                </p>
+                <p style={c.valueSt} className="text-2xl font-bold font-mono text-slate-900 tabular-nums">
+                  {(metrics.rescates + metrics.incendios).toLocaleString('es-SV')}
+                </p>
+                <p style={c.subSt} className="text-[11px] text-slate-500 tabular-nums">
+                  {metrics.rescates} resc. · {metrics.incendios} inc.
+                </p>
+              </div>
+            );
+          })()}
 
-          <div style={innerCardStyle} className="rounded-2xl bg-slate-50 border border-slate-200/80 p-4 space-y-1 col-span-2 sm:col-span-1">
-            <p style={innerTitleStyle} className="text-[11px] font-medium text-slate-500">
-              {labels.fallecidosLabel || 'Fallecidos'}
-            </p>
-            <p style={innerValueStyle} className="text-2xl font-bold font-mono text-slate-900 tabular-nums">
-              {metrics.fallecidos.toLocaleString('es-SV')}
-            </p>
-            <p style={cs?.subtitleColor ? { color: cs.subtitleColor } : undefined} className="text-[11px] text-slate-500 tabular-nums">
-              {metrics.fallecidos === 0 ? 'Saldo blanco' : `${metrics.trasladados} trasladados`}
-            </p>
-          </div>
+          {(() => {
+            const c = getCardStyles('fallecidos');
+            return (
+              <div style={c.box} className="rounded-2xl bg-slate-50 border border-slate-200/80 p-4 space-y-1 col-span-2 sm:col-span-1">
+                <p style={c.titleSt} className="text-[11px] font-medium text-slate-500">
+                  {labels.fallecidosLabel || 'Fallecidos'}
+                </p>
+                <p style={c.valueSt} className="text-2xl font-bold font-mono text-slate-900 tabular-nums">
+                  {metrics.fallecidos.toLocaleString('es-SV')}
+                </p>
+                <p style={c.subSt} className="text-[11px] text-slate-500 tabular-nums">
+                  {metrics.fallecidos === 0 ? 'Saldo blanco' : `${metrics.trasladados} trasladados`}
+                </p>
+              </div>
+            );
+          })()}
         </div>
       ) : cfg.metricMode === 'accidentes_transito' ? (
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-          <div style={accentCardStyle} className="rounded-2xl bg-slate-900 text-white p-4 space-y-1">
-            <p className="text-[11px] font-medium opacity-85">
-              {labels.totalLabel || 'Total accidentes'}
-            </p>
-            <p className="text-2xl font-bold font-mono tabular-nums">
-              {metrics.transitoTotal.toLocaleString('es-SV')}
-            </p>
-            <p className="text-[11px] opacity-80 tabular-nums">
-              {metrics.total > 0 ? Math.round((metrics.transitoTotal / metrics.total) * 100) : 0}% de {metrics.total} casos
-            </p>
-          </div>
+          {(() => {
+            const c = getCardStyles('total', true);
+            return (
+              <div style={c.box} className="rounded-2xl bg-slate-900 text-white p-4 space-y-1">
+                <p style={c.titleSt} className="text-[11px] font-medium opacity-85">
+                  {labels.totalLabel || 'Total accidentes'}
+                </p>
+                <p style={c.valueSt} className="text-2xl font-bold font-mono tabular-nums">
+                  {metrics.transitoTotal.toLocaleString('es-SV')}
+                </p>
+                <p style={c.subSt} className="text-[11px] opacity-80 tabular-nums">
+                  {metrics.total > 0 ? Math.round((metrics.transitoTotal / metrics.total) * 100) : 0}% de {metrics.total} casos
+                </p>
+              </div>
+            );
+          })()}
 
-          <div style={innerCardStyle} className="rounded-2xl bg-slate-50 border border-slate-200/80 p-4 space-y-1">
-            <p style={innerTitleStyle} className="text-[11px] font-medium text-slate-500">
-              {labels.motoLabel || 'Motociclista'}
-            </p>
-            <p style={innerValueStyle} className="text-2xl font-bold font-mono text-slate-900 tabular-nums">
-              {metrics.moto.toLocaleString('es-SV')}
-            </p>
-            <p style={cs?.subtitleColor ? { color: cs.subtitleColor } : undefined} className="text-[11px] text-slate-500 tabular-nums">
-              {metrics.transitoTotal > 0 ? Math.round((metrics.moto / metrics.transitoTotal) * 100) : 0}% viales
-            </p>
-          </div>
+          {(() => {
+            const c = getCardStyles('moto');
+            return (
+              <div style={c.box} className="rounded-2xl bg-slate-50 border border-slate-200/80 p-4 space-y-1">
+                <p style={c.titleSt} className="text-[11px] font-medium text-slate-500">
+                  {labels.motoLabel || 'Motociclista'}
+                </p>
+                <p style={c.valueSt} className="text-2xl font-bold font-mono text-slate-900 tabular-nums">
+                  {metrics.moto.toLocaleString('es-SV')}
+                </p>
+                <p style={c.subSt} className="text-[11px] text-slate-500 tabular-nums">
+                  {metrics.transitoTotal > 0 ? Math.round((metrics.moto / metrics.transitoTotal) * 100) : 0}% viales
+                </p>
+              </div>
+            );
+          })()}
 
-          <div style={innerCardStyle} className="rounded-2xl bg-slate-50 border border-slate-200/80 p-4 space-y-1">
-            <p style={innerTitleStyle} className="text-[11px] font-medium text-slate-500">
-              {labels.vehiculoLabel || 'Vehículo'}
-            </p>
-            <p style={innerValueStyle} className="text-2xl font-bold font-mono text-slate-900 tabular-nums">
-              {metrics.vehiculo.toLocaleString('es-SV')}
-            </p>
-            <p style={cs?.subtitleColor ? { color: cs.subtitleColor } : undefined} className="text-[11px] text-slate-500 tabular-nums">
-              {metrics.transitoTotal > 0 ? Math.round((metrics.vehiculo / metrics.transitoTotal) * 100) : 0}% viales
-            </p>
-          </div>
+          {(() => {
+            const c = getCardStyles('vehiculo');
+            return (
+              <div style={c.box} className="rounded-2xl bg-slate-50 border border-slate-200/80 p-4 space-y-1">
+                <p style={c.titleSt} className="text-[11px] font-medium text-slate-500">
+                  {labels.vehiculoLabel || 'Vehículo'}
+                </p>
+                <p style={c.valueSt} className="text-2xl font-bold font-mono text-slate-900 tabular-nums">
+                  {metrics.vehiculo.toLocaleString('es-SV')}
+                </p>
+                <p style={c.subSt} className="text-[11px] text-slate-500 tabular-nums">
+                  {metrics.transitoTotal > 0 ? Math.round((metrics.vehiculo / metrics.transitoTotal) * 100) : 0}% viales
+                </p>
+              </div>
+            );
+          })()}
 
-          <div style={innerCardStyle} className="rounded-2xl bg-slate-50 border border-slate-200/80 p-4 space-y-1">
-            <p style={innerTitleStyle} className="text-[11px] font-medium text-slate-500">
-              {labels.atropelladoLabel || 'Atropellados'}
-            </p>
-            <p style={innerValueStyle} className="text-2xl font-bold font-mono text-slate-900 tabular-nums">
-              {metrics.atropellado.toLocaleString('es-SV')}
-            </p>
-            <p style={cs?.subtitleColor ? { color: cs.subtitleColor } : undefined} className="text-[11px] text-slate-500 tabular-nums">
-              {metrics.otrosTransito > 0 ? `${metrics.otrosTransito} otros` : 'Sin otros subtipos'}
-            </p>
-          </div>
+          {(() => {
+            const c = getCardStyles('atropellado');
+            return (
+              <div style={c.box} className="rounded-2xl bg-slate-50 border border-slate-200/80 p-4 space-y-1">
+                <p style={c.titleSt} className="text-[11px] font-medium text-slate-500">
+                  {labels.atropelladoLabel || 'Atropellados'}
+                </p>
+                <p style={c.valueSt} className="text-2xl font-bold font-mono text-slate-900 tabular-nums">
+                  {metrics.atropellado.toLocaleString('es-SV')}
+                </p>
+                <p style={c.subSt} className="text-[11px] text-slate-500 tabular-nums">
+                  {metrics.otrosTransito > 0 ? `${metrics.otrosTransito} otros` : 'Sin otros subtipos'}
+                </p>
+              </div>
+            );
+          })()}
         </div>
       ) : cfg.metricMode === 'fallecidos_rescates' ? (
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-          <div style={accentCardStyle} className="rounded-2xl bg-slate-900 text-white p-4 space-y-1">
-            <p className="text-[11px] font-medium opacity-85">
-              {labels.fallecidosLabel || 'Fallecidos / Recup.'}
-            </p>
-            <p className="text-2xl font-bold font-mono tabular-nums">
-              {metrics.fallecidos.toLocaleString('es-SV')}
-            </p>
-            <p className="text-[11px] opacity-80">
-              {metrics.fallecidos === 0 ? 'Saldo blanco' : 'En el período evaluado'}
-            </p>
-          </div>
+          {(() => {
+            const c = getCardStyles('fallecidos', true);
+            return (
+              <div style={c.box} className="rounded-2xl bg-slate-900 text-white p-4 space-y-1">
+                <p style={c.titleSt} className="text-[11px] font-medium opacity-85">
+                  {labels.fallecidosLabel || 'Fallecidos / Recup.'}
+                </p>
+                <p style={c.valueSt} className="text-2xl font-bold font-mono tabular-nums">
+                  {metrics.fallecidos.toLocaleString('es-SV')}
+                </p>
+                <p style={c.subSt} className="text-[11px] opacity-80">
+                  {metrics.fallecidos === 0 ? 'Saldo blanco' : 'En el período evaluado'}
+                </p>
+              </div>
+            );
+          })()}
 
-          <div style={innerCardStyle} className="rounded-2xl bg-slate-50 border border-slate-200/80 p-4 space-y-1">
-            <p style={innerTitleStyle} className="text-[11px] font-medium text-slate-500">
-              {labels.rescatesLabel || 'Rescates técnicos'}
-            </p>
-            <p style={innerValueStyle} className="text-2xl font-bold font-mono text-slate-900 tabular-nums">
-              {metrics.rescates.toLocaleString('es-SV')}
-            </p>
-            <p style={cs?.subtitleColor ? { color: cs.subtitleColor } : undefined} className="text-[11px] text-slate-500">
-              Intervenciones
-            </p>
-          </div>
+          {(() => {
+            const c = getCardStyles('rescates');
+            return (
+              <div style={c.box} className="rounded-2xl bg-slate-50 border border-slate-200/80 p-4 space-y-1">
+                <p style={c.titleSt} className="text-[11px] font-medium text-slate-500">
+                  {labels.rescatesLabel || 'Rescates técnicos'}
+                </p>
+                <p style={c.valueSt} className="text-2xl font-bold font-mono text-slate-900 tabular-nums">
+                  {metrics.rescates.toLocaleString('es-SV')}
+                </p>
+                <p style={c.subSt} className="text-[11px] text-slate-500">
+                  Intervenciones
+                </p>
+              </div>
+            );
+          })()}
 
-          <div style={innerCardStyle} className="rounded-2xl bg-slate-50 border border-slate-200/80 p-4 space-y-1">
-            <p style={innerTitleStyle} className="text-[11px] font-medium text-slate-500">
-              {labels.incendiosLabel || 'Incendios / Quemas'}
-            </p>
-            <p style={innerValueStyle} className="text-2xl font-bold font-mono text-slate-900 tabular-nums">
-              {metrics.incendios.toLocaleString('es-SV')}
-            </p>
-            <p style={cs?.subtitleColor ? { color: cs.subtitleColor } : undefined} className="text-[11px] text-slate-500">
-              Atenciones de fuego
-            </p>
-          </div>
+          {(() => {
+            const c = getCardStyles('incendios');
+            return (
+              <div style={c.box} className="rounded-2xl bg-slate-50 border border-slate-200/80 p-4 space-y-1">
+                <p style={c.titleSt} className="text-[11px] font-medium text-slate-500">
+                  {labels.incendiosLabel || 'Incendios / Quemas'}
+                </p>
+                <p style={c.valueSt} className="text-2xl font-bold font-mono text-slate-900 tabular-nums">
+                  {metrics.incendios.toLocaleString('es-SV')}
+                </p>
+                <p style={c.subSt} className="text-[11px] text-slate-500">
+                  Atenciones de fuego
+                </p>
+              </div>
+            );
+          })()}
 
-          <div style={innerCardStyle} className="rounded-2xl bg-slate-50 border border-slate-200/80 p-4 space-y-1">
-            <p style={innerTitleStyle} className="text-[11px] font-medium text-slate-500">
-              {labels.trasladosLabel || 'Traslados registrados'}
-            </p>
-            <p style={innerValueStyle} className="text-2xl font-bold font-mono text-slate-900 tabular-nums">
-              {metrics.trasladados.toLocaleString('es-SV')}
-            </p>
-            <p style={cs?.subtitleColor ? { color: cs.subtitleColor } : undefined} className="text-[11px] text-slate-500 tabular-nums">
-              De {metrics.pacientes.toLocaleString('es-SV')} pacientes
-            </p>
-          </div>
+          {(() => {
+            const c = getCardStyles('traslados');
+            return (
+              <div style={c.box} className="rounded-2xl bg-slate-50 border border-slate-200/80 p-4 space-y-1">
+                <p style={c.titleSt} className="text-[11px] font-medium text-slate-500">
+                  {labels.trasladosLabel || 'Traslados registrados'}
+                </p>
+                <p style={c.valueSt} className="text-2xl font-bold font-mono text-slate-900 tabular-nums">
+                  {metrics.trasladados.toLocaleString('es-SV')}
+                </p>
+                <p style={c.subSt} className="text-[11px] text-slate-500 tabular-nums">
+                  De {metrics.pacientes.toLocaleString('es-SV')} pacientes
+                </p>
+              </div>
+            );
+          })()}
         </div>
       ) : (
         <div className="space-y-2.5">
@@ -741,30 +868,60 @@ export default function DashboardEmergenciasWidget({
                 ? metrics.rankingTipo
                 : metrics.rankingDepto;
             const maxVal = list[0]?.count || 1;
-            return list.map((row, idx) => (
-              <div key={`${row.label}-${idx}`} className="space-y-1">
-                <div className="flex items-center justify-between gap-3 text-xs">
-                  <span style={innerTitleStyle} className="font-medium text-slate-800 truncate">
-                    {idx + 1}. {row.label}
-                  </span>
-                  <span style={innerValueStyle} className="font-mono font-semibold text-slate-900 tabular-nums shrink-0">
-                    {row.count.toLocaleString('es-SV')}{' '}
-                    <span style={cs?.subtitleColor ? { color: cs.subtitleColor } : undefined} className="text-[11px] font-normal text-slate-500">
-                      ({row.pct}%)
+            return list.map((row, idx) => {
+              const cc = cardColors?.[`row_${idx}`];
+              const rowBox: React.CSSProperties | undefined =
+                cc?.bg || cc?.border
+                  ? {
+                      ...(cc?.bg ? { backgroundColor: cc.bg } : {}),
+                      ...(cc?.border ? { borderColor: cc.border, borderWidth: '1px', borderStyle: 'solid' } : {}),
+                    }
+                  : undefined;
+              const barColor = cc?.value || cc?.border || cs?.accentColor;
+              return (
+                <div
+                  key={`${row.label}-${idx}`}
+                  style={rowBox}
+                  className={rowBox ? 'space-y-1 rounded-xl px-2.5 py-2' : 'space-y-1'}
+                >
+                  <div className="flex items-center justify-between gap-3 text-xs">
+                    <span
+                      style={cc?.title ? { color: cc.title } : innerTitleStyle}
+                      className="font-medium text-slate-800 truncate"
+                    >
+                      {idx + 1}. {row.label}
                     </span>
-                  </span>
+                    <span
+                      style={cc?.value ? { color: cc.value } : innerValueStyle}
+                      className="font-mono font-semibold text-slate-900 tabular-nums shrink-0"
+                    >
+                      {row.count.toLocaleString('es-SV')}{' '}
+                      <span
+                        style={
+                          cc?.sub
+                            ? { color: cc.sub }
+                            : cs?.subtitleColor
+                            ? { color: cs.subtitleColor }
+                            : undefined
+                        }
+                        className="text-[11px] font-normal text-slate-500"
+                      >
+                        ({row.pct}%)
+                      </span>
+                    </span>
+                  </div>
+                  <div className="h-2 w-full rounded-full bg-slate-100 overflow-hidden">
+                    <div
+                      className="h-full rounded-full bg-emerald-700 transition-all duration-300"
+                      style={{
+                        width: `${Math.max(3, Math.round((row.count / maxVal) * 100))}%`,
+                        ...(barColor ? { backgroundColor: barColor } : {}),
+                      }}
+                    />
+                  </div>
                 </div>
-                <div className="h-2 w-full rounded-full bg-slate-100 overflow-hidden">
-                  <div
-                    className="h-full rounded-full bg-emerald-700 transition-all duration-300"
-                    style={{
-                      width: `${Math.max(3, Math.round((row.count / maxVal) * 100))}%`,
-                      ...(cs?.accentColor ? { backgroundColor: cs.accentColor } : {}),
-                    }}
-                  />
-                </div>
-              </div>
-            ));
+              );
+            });
           })()}
         </div>
       )}
