@@ -630,6 +630,11 @@ export async function saveEmergenciasReportConfig(
   user?: { id?: string | null; name?: string | null }
 ): Promise<{ savedToDb: boolean; errorMessage?: string }> {
   writeLocalReportConfig(cfg);
+  const notifyUpdated = () => {
+    try {
+      window.dispatchEvent(new Event('emergencias_report_config_updated'));
+    } catch {}
+  };
   try {
     const { error } = await supabase
       .from('estadisticas_emergencias_reporte_config')
@@ -643,11 +648,13 @@ export async function saveEmergenciasReportConfig(
         { onConflict: 'id' }
       );
 
+    notifyUpdated();
     if (!error) {
       return { savedToDb: true };
     }
     return { savedToDb: false, errorMessage: error.message };
   } catch (err: any) {
+    notifyUpdated();
     return { savedToDb: false, errorMessage: err?.message };
   }
 }

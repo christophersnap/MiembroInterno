@@ -101,8 +101,6 @@ const LEAFLET_TILE_LAYERS: Record<
   },
 };
 
-const HAS_GOOGLE_MAPS_KEY = Boolean(import.meta.env.VITE_GOOGLE_MAPS_API_KEY);
-
 function normStr(v: string): string {
   return String(v || '')
     .normalize('NFD')
@@ -173,9 +171,7 @@ export default function EmergenciasMapaPanel({
   defaultTileLayer = 'osm',
 }: EmergenciasMapaPanelProps) {
   const [filterMode, setFilterMode] = useState<MapFilterMode>('todos');
-  const [tileLayerKey, setTileLayerKey] = useState<MapaTileLayer>(
-    defaultTileLayer === 'google' && !HAS_GOOGLE_MAPS_KEY ? 'osm' : defaultTileLayer
-  );
+  const [tileLayerKey, setTileLayerKey] = useState<MapaTileLayer>(defaultTileLayer);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [focusSeq, setFocusSeq] = useState(0);
@@ -184,7 +180,7 @@ export default function EmergenciasMapaPanel({
   const [rawSearch, setRawSearch] = useState('');
   const [copiedCoords, setCopiedCoords] = useState(false);
 
-  const isGoogleActive = tileLayerKey === 'google' && HAS_GOOGLE_MAPS_KEY;
+  const isGoogleActive = tileLayerKey === 'google';
 
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapInstanceRef = useRef<L.Map | null>(null);
@@ -194,9 +190,7 @@ export default function EmergenciasMapaPanel({
   const itemByIdRef = useRef<Map<string, MappedItem>>(new Map());
 
   useEffect(() => {
-    setTileLayerKey(
-      defaultTileLayer === 'google' && !HAS_GOOGLE_MAPS_KEY ? 'osm' : defaultTileLayer
-    );
+    setTileLayerKey(defaultTileLayer);
   }, [defaultTileLayer]);
 
   const safeRecentHours = Math.max(1, Math.min(720, Math.round(recentHours || 24)));
@@ -390,8 +384,7 @@ export default function EmergenciasMapaPanel({
       map.removeLayer(tileLayerRef.current);
       tileLayerRef.current = null;
     }
-    const leafletKey = tileLayerKey === 'google' ? 'osm' : tileLayerKey;
-    const cfg = LEAFLET_TILE_LAYERS[leafletKey] || LEAFLET_TILE_LAYERS.osm;
+    const cfg = LEAFLET_TILE_LAYERS[tileLayerKey] || LEAFLET_TILE_LAYERS.osm;
     const tl = L.tileLayer(cfg.url, {
       attribution: cfg.attribution,
       maxZoom: cfg.maxZoom,
@@ -622,9 +615,7 @@ export default function EmergenciasMapaPanel({
                 onChange={(e) => setTileLayerKey(e.target.value as MapaTileLayer)}
                 className="bg-transparent text-slate-700 font-medium focus:outline-none cursor-pointer"
               >
-                {HAS_GOOGLE_MAPS_KEY && (
-                  <option value="google">Google Maps</option>
-                )}
+                <option value="google">Google Maps</option>
                 {(Object.keys(LEAFLET_TILE_LAYERS) as Array<Exclude<MapaTileLayer, 'google'>>).map((k) => (
                   <option key={k} value={k}>
                     {LEAFLET_TILE_LAYERS[k].label}

@@ -269,22 +269,27 @@ export default function DashboardEmergenciasWidget({
 
   useEffect(() => {
     let active = true;
-    loadEmergenciasReportConfig()
-      .then((res) => {
-        if (!active || !res.config) return;
-        if (res.config.valueAliases) {
-          setValueAliases(res.config.valueAliases);
-        }
-        setMapaDefaults({
-          recentHours: res.config.mapaRecentHours ?? DEFAULT_REPORT_CONFIG.mapaRecentHours,
-          recentMaxCount: res.config.mapaRecentMaxCount ?? DEFAULT_REPORT_CONFIG.mapaRecentMaxCount,
-          maxMarkers: res.config.mapaMaxMarkers ?? DEFAULT_REPORT_CONFIG.mapaMaxMarkers,
-          tileLayer: res.config.mapaTileLayer ?? DEFAULT_REPORT_CONFIG.mapaTileLayer,
-        });
-      })
-      .catch(() => {});
+    const syncGlobalConfig = () => {
+      loadEmergenciasReportConfig()
+        .then((res) => {
+          if (!active || !res.config) return;
+          if (res.config.valueAliases) {
+            setValueAliases(res.config.valueAliases);
+          }
+          setMapaDefaults({
+            recentHours: res.config.mapaRecentHours ?? DEFAULT_REPORT_CONFIG.mapaRecentHours,
+            recentMaxCount: res.config.mapaRecentMaxCount ?? DEFAULT_REPORT_CONFIG.mapaRecentMaxCount,
+            maxMarkers: res.config.mapaMaxMarkers ?? DEFAULT_REPORT_CONFIG.mapaMaxMarkers,
+            tileLayer: res.config.mapaTileLayer ?? DEFAULT_REPORT_CONFIG.mapaTileLayer,
+          });
+        })
+        .catch(() => {});
+    };
+    syncGlobalConfig();
+    window.addEventListener('emergencias_report_config_updated', syncGlobalConfig);
     return () => {
       active = false;
+      window.removeEventListener('emergencias_report_config_updated', syncGlobalConfig);
     };
   }, []);
 
