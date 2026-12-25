@@ -2,6 +2,7 @@ import { supabase } from './supabase';
 import {
   AggregatedBucket,
   EmergenciasFilterState,
+  EmergenciasValueAliases,
   ExecutiveEmergenciasSummary,
   MESES_LARGOS,
   NormalizedEmergencia,
@@ -36,6 +37,8 @@ export interface EmergenciasReportConfig {
   autoIncludeNewFieldsPdf: boolean;
   autoIncludeNewFieldsRedes: boolean;
   knownApiFields: string[];
+  // Alias personalizados para renombrar valores recibidos de la API en reportes/gráficas
+  valueAliases: EmergenciasValueAliases;
 
   // Consolidado Digital para Redes (Estilo iOS)
   redesTitulo: string;
@@ -518,6 +521,7 @@ export const DEFAULT_REPORT_CONFIG: EmergenciasReportConfig = {
   autoIncludeNewFieldsPdf: false,
   autoIncludeNewFieldsRedes: false,
   knownApiFields: [],
+  valueAliases: {},
 
   redesTitulo: 'Consolidado de Emergencias Atendidas',
   redesSubtitulo: 'PLAN OPERATIVO INSTITUCIONAL',

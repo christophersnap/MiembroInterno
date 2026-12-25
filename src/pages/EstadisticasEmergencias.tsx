@@ -39,6 +39,8 @@ import {
   saveFieldMappingOverrides,
   resolveDatePresetRange,
   applyEmergenciasFilters,
+  applyValueAliasesToRecords,
+  EmergenciasValueAliases,
   computeExecutiveSummary,
   formatGeneroLabel,
   loadSavedEmergenciaViews,
@@ -50,6 +52,8 @@ import EmergenciasFieldMapperModal from '../components/emergencias/EmergenciasFi
 import EmergenciasPdfReportModal from '../components/emergencias/EmergenciasPdfReportModal';
 import EmergenciasConsolidadoRedesModal from '../components/emergencias/EmergenciasConsolidadoRedesModal';
 import EmergenciasReportConfigTab from '../components/emergencias/EmergenciasReportConfigTab';
+import EmergenciasValueAliasesTab from '../components/emergencias/EmergenciasValueAliasesTab';
+import EmergenciasMapaPanel from '../components/emergencias/EmergenciasMapaPanel';
 import {
   DEFAULT_REPORT_CONFIG,
   EmergenciasReportConfig,
@@ -67,12 +71,17 @@ import {
 
 type ActiveTab =
   | 'resumen'
+  | 'mapa'
   | 'territorio'
   | 'tipos'
   | 'anual'
   | 'personalizadas'
   | 'tabla'
-  | 'config_reporte';
+  | 'config_reporte'
+  | 'alias';
+
+const HOURS_24 = Array.from({ length: 24 }, (_, i) => String(i).padStart(2, '0'));
+const MINUTES_60 = Array.from({ length: 60 }, (_, i) => String(i).padStart(2, '0'));
 
 const DATE_PRESETS: Array<{ key: DatePresetKey; label: string }> = [
   { key: 'todo', label: 'Todo' },
@@ -145,6 +154,7 @@ export default function EstadisticasEmergencias() {
   const [showAdvancedFilters, setShowAdvancedFilters] = useState<boolean>(true);
 
   const [savedViews, setSavedViews] = useState<SavedEmergenciaView[]>([]);
+  const [newRecordIds, setNewRecordIds] = useState<string[]>([]);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
   const inFlightRef = useRef(false);
@@ -152,6 +162,7 @@ export default function EstadisticasEmergencias() {
   const mappingOverridesRef = useRef<FieldMappingOverrides>(mappingOverrides);
   const reportConfigRef = useRef<EmergenciasReportConfig>(reportConfig);
   const processedNewFieldsRef = useRef<Set<string>>(new Set());
+  const seenRecordIdsRef = useRef<Set<string>>(new Set());
   const canConfigApi = status?.canConfigure ?? canConfigApiLocal;
 
   useEffect(() => {
@@ -167,7 +178,7 @@ export default function EstadisticasEmergencias() {
   }, [reportConfig]);
 
   useEffect(() => {
-    if (!canConfigReporte && activeTab === 'config_reporte') {
+    if (!canConfigReporte && (activeTab === 'config_reporte' || activeTab === 'alias')) {
       setActiveTab('resumen');
     }
   }, [canConfigReporte, activeTab]);
@@ -217,6 +228,24 @@ export default function EstadisticasEmergencias() {
           refresh: forceRefresh,
           mappingOverrides: mappingOverridesRef.current,
         });
+        // Detectar nuevos registros agregados después de la carga inicial
+        if (seenRecordIdsRef.current.size === 0) {
+          const seed = new Set<string>();
+          for (const rec of result.records) seed.add(rec.id);
+          seenRecordIdsRef.current = seed;
+          setNewRecordIds([]);
+        } else {
+          const added: string[] = [];
+          for (const rec of result.records) {
+            if (!seenRecordIdsRef.current.has(rec.id)) {
+              added.push(rec.id);
+              seenRecordIdsRef.current.add(rec.id);
+            }
+          }
+          if (added.length > 0) {
+            setNewRecordIds((prev) => Array.from(new Set([...added, ...prev])).slice(0, 150));
+          }
+        }
         setRawRecords(result.rawRecords);
         setRecords(result.records);
         rawKeysRef.current = result.rawKeys;
@@ -344,17 +373,23 @@ export default function EstadisticasEmergencias() {
     }
   }, [rawKeys, canConfigReporte, canConfigApi, user?.id, user?.email, userName, showToast]);
 
+  // Registros con alias personalizados aplicados (conservando `records` y `rec.raw` intactos)
+  const aliasedRecords = useMemo(
+    () => applyValueAliasesToRecords(records, reportConfig.valueAliases),
+    [records, reportConfig.valueAliases]
+  );
+
   // Fecha máxima real del dataset (para que presets como "Último día / 7 días / 30 días" siempre cuadren con los datos reales)
   const datasetDateBounds = useMemo(() => {
     let min = '';
     let max = '';
-    for (const r of records) {
+    for (const r of aliasedRecords) {
       if (!r.fechaISO) continue;
       if (!min || r.fechaISO < min) min = r.fechaISO;
       if (!max || r.fechaISO > max) max = r.fechaISO;
     }
     return { min, max };
-  }, [records]);
+  }, [aliasedRecords]);
 
   // Catálogos únicos derivados de la API (incluyendo distritos en cascada según departamento)
   const filterOptions = useMemo(() => {
@@ -367,7 +402,7 @@ export default function EstadisticasEmergencias() {
     const equipos = new Set<string>();
     const generos = new Set<string>();
 
-    for (const r of records) {
+    for (const r of aliasedRecords) {
       if (r.tipo) tipos.add(r.tipo);
       if (r.categoriaOperativa) categorias.add(r.categoriaOperativa);
       if (r.seccional) seccionales.add(r.seccional);
@@ -400,12 +435,12 @@ export default function EstadisticasEmergencias() {
       equipos: Array.from(equipos).sort((a, b) => a.localeCompare(b, 'es', { numeric: true })),
       generos: Array.from(generos).sort((a, b) => a.localeCompare(b, 'es')),
     };
-  }, [records, filters.departamento]);
+  }, [aliasedRecords, filters.departamento]);
 
   // Registros filtrados
   const filteredRecords = useMemo(
-    () => applyEmergenciasFilters(records, filters),
-    [records, filters]
+    () => applyEmergenciasFilters(aliasedRecords, filters),
+    [aliasedRecords, filters]
   );
 
   // Resumen ejecutivo integral (alimenta KPIs, gráficas y el generador de Reporte PDF)
@@ -538,6 +573,14 @@ export default function EstadisticasEmergencias() {
       showToast('Configuración de reporte guardada localmente.');
     }
     return res;
+  };
+
+  const handleSaveValueAliases = async (nextAliases: EmergenciasValueAliases) => {
+    const nextCfg: EmergenciasReportConfig = {
+      ...reportConfigRef.current,
+      valueAliases: nextAliases,
+    };
+    return handleSaveReportConfig(nextCfg);
   };
 
   return (
@@ -823,78 +866,136 @@ export default function EstadisticasEmergencias() {
 
             {showAdvancedFilters && (
               <div className="space-y-3.5 pt-3 border-t border-slate-100">
-                {/* Fila 1: Fecha desde/hasta, Hora desde/hasta, Día de semana, Búsqueda libre */}
+                {/* Fila 1: Fecha y hora combinada en formato 24h, Día de semana, Búsqueda libre */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3 items-end">
-                  <div className="lg:col-span-2 space-y-1">
+                  <div className="lg:col-span-4 space-y-1">
                     <label className="flex items-center gap-1 text-xs font-medium text-slate-700">
                       <Calendar className="w-3.5 h-3.5 text-slate-400" />
-                      Fecha desde
+                      Fecha y hora desde (24h)
                     </label>
-                    <input
-                      type="date"
-                      value={filters.fechaInicio}
-                      min={datasetDateBounds.min || undefined}
-                      max={datasetDateBounds.max || undefined}
-                      onChange={(e) =>
-                        setFilters((prev) => ({
-                          ...prev,
-                          preset: 'personalizado',
-                          fechaInicio: e.target.value,
-                        }))
-                      }
-                      className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-emerald-600"
-                    />
+                    <div className="flex items-center bg-white border border-slate-300 rounded-lg overflow-hidden focus-within:border-emerald-600 transition-colors">
+                      <input
+                        type="date"
+                        aria-label="Fecha desde"
+                        value={filters.fechaInicio}
+                        min={datasetDateBounds.min || undefined}
+                        max={datasetDateBounds.max || undefined}
+                        onChange={(e) =>
+                          setFilters((prev) => ({
+                            ...prev,
+                            preset: 'personalizado',
+                            fechaInicio: e.target.value,
+                          }))
+                        }
+                        className="flex-1 min-w-0 px-2.5 py-1.5 text-xs font-mono tabular-nums bg-transparent text-slate-900 focus:outline-none"
+                      />
+                      <span className="h-5 w-px bg-slate-200 shrink-0" aria-hidden="true" />
+                      <div className="flex items-center px-1.5 gap-0.5 shrink-0 bg-slate-50/70">
+                        <Clock className="w-3 h-3 text-slate-400 mr-0.5" />
+                        <select
+                          aria-label="Hora desde (00 a 23)"
+                          value={filters.horaInicio ? filters.horaInicio.split(':')[0] || '' : ''}
+                          onChange={(e) => {
+                            const h = e.target.value;
+                            setFilters((prev) => {
+                              if (!h) return { ...prev, horaInicio: '' };
+                              const mm = prev.horaInicio.split(':')[1] || '00';
+                              return { ...prev, horaInicio: `${h}:${mm}` };
+                            });
+                          }}
+                          className="py-1.5 text-xs font-mono tabular-nums bg-transparent text-slate-900 focus:outline-none cursor-pointer"
+                        >
+                          <option value="">--</option>
+                          {HOURS_24.map((h) => (
+                            <option key={h} value={h}>{h}</option>
+                          ))}
+                        </select>
+                        <span className="text-xs font-mono text-slate-400">:</span>
+                        <select
+                          aria-label="Minuto desde (00 a 59)"
+                          value={filters.horaInicio ? filters.horaInicio.split(':')[1] || '00' : ''}
+                          onChange={(e) => {
+                            const m = e.target.value;
+                            setFilters((prev) => {
+                              if (!m) return { ...prev, horaInicio: '' };
+                              const hh = prev.horaInicio.split(':')[0] || '00';
+                              return { ...prev, horaInicio: `${hh}:${m}` };
+                            });
+                          }}
+                          className="py-1.5 text-xs font-mono tabular-nums bg-transparent text-slate-900 focus:outline-none cursor-pointer"
+                        >
+                          <option value="">--</option>
+                          {MINUTES_60.map((m) => (
+                            <option key={m} value={m}>{m}</option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
                   </div>
 
-                  <div className="lg:col-span-2 space-y-1">
+                  <div className="lg:col-span-4 space-y-1">
                     <label className="flex items-center gap-1 text-xs font-medium text-slate-700">
                       <Calendar className="w-3.5 h-3.5 text-slate-400" />
-                      Fecha hasta
+                      Fecha y hora hasta (24h)
                     </label>
-                    <input
-                      type="date"
-                      value={filters.fechaFin}
-                      min={datasetDateBounds.min || undefined}
-                      max={datasetDateBounds.max || undefined}
-                      onChange={(e) =>
-                        setFilters((prev) => ({
-                          ...prev,
-                          preset: 'personalizado',
-                          fechaFin: e.target.value,
-                        }))
-                      }
-                      className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-emerald-600"
-                    />
-                  </div>
-
-                  <div className="lg:col-span-2 space-y-1">
-                    <label className="flex items-center gap-1 text-xs font-medium text-slate-700">
-                      <Clock className="w-3.5 h-3.5 text-slate-400" />
-                      Hora desde
-                    </label>
-                    <input
-                      type="time"
-                      value={filters.horaInicio}
-                      onChange={(e) =>
-                        setFilters((prev) => ({ ...prev, horaInicio: e.target.value }))
-                      }
-                      className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-emerald-600"
-                    />
-                  </div>
-
-                  <div className="lg:col-span-2 space-y-1">
-                    <label className="flex items-center gap-1 text-xs font-medium text-slate-700">
-                      <Clock className="w-3.5 h-3.5 text-slate-400" />
-                      Hora hasta
-                    </label>
-                    <input
-                      type="time"
-                      value={filters.horaFin}
-                      onChange={(e) =>
-                        setFilters((prev) => ({ ...prev, horaFin: e.target.value }))
-                      }
-                      className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-emerald-600"
-                    />
+                    <div className="flex items-center bg-white border border-slate-300 rounded-lg overflow-hidden focus-within:border-emerald-600 transition-colors">
+                      <input
+                        type="date"
+                        aria-label="Fecha hasta"
+                        value={filters.fechaFin}
+                        min={datasetDateBounds.min || undefined}
+                        max={datasetDateBounds.max || undefined}
+                        onChange={(e) =>
+                          setFilters((prev) => ({
+                            ...prev,
+                            preset: 'personalizado',
+                            fechaFin: e.target.value,
+                          }))
+                        }
+                        className="flex-1 min-w-0 px-2.5 py-1.5 text-xs font-mono tabular-nums bg-transparent text-slate-900 focus:outline-none"
+                      />
+                      <span className="h-5 w-px bg-slate-200 shrink-0" aria-hidden="true" />
+                      <div className="flex items-center px-1.5 gap-0.5 shrink-0 bg-slate-50/70">
+                        <Clock className="w-3 h-3 text-slate-400 mr-0.5" />
+                        <select
+                          aria-label="Hora hasta (00 a 23)"
+                          value={filters.horaFin ? filters.horaFin.split(':')[0] || '' : ''}
+                          onChange={(e) => {
+                            const h = e.target.value;
+                            setFilters((prev) => {
+                              if (!h) return { ...prev, horaFin: '' };
+                              const mm = prev.horaFin.split(':')[1] || '59';
+                              return { ...prev, horaFin: `${h}:${mm}` };
+                            });
+                          }}
+                          className="py-1.5 text-xs font-mono tabular-nums bg-transparent text-slate-900 focus:outline-none cursor-pointer"
+                        >
+                          <option value="">--</option>
+                          {HOURS_24.map((h) => (
+                            <option key={h} value={h}>{h}</option>
+                          ))}
+                        </select>
+                        <span className="text-xs font-mono text-slate-400">:</span>
+                        <select
+                          aria-label="Minuto hasta (00 a 59)"
+                          value={filters.horaFin ? filters.horaFin.split(':')[1] || '59' : ''}
+                          onChange={(e) => {
+                            const m = e.target.value;
+                            setFilters((prev) => {
+                              if (!m) return { ...prev, horaFin: '' };
+                              const hh = prev.horaFin.split(':')[0] || '23';
+                              return { ...prev, horaFin: `${hh}:${m}` };
+                            });
+                          }}
+                          className="py-1.5 text-xs font-mono tabular-nums bg-transparent text-slate-900 focus:outline-none cursor-pointer"
+                        >
+                          <option value="">--</option>
+                          {MINUTES_60.map((m) => (
+                            <option key={m} value={m}>{m}</option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
                   </div>
 
                   <div className="lg:col-span-2 space-y-1">
@@ -1246,13 +1347,17 @@ export default function EstadisticasEmergencias() {
             {(
               [
                 { id: 'resumen', label: 'Resumen Ejecutivo' },
+                { id: 'mapa', label: newRecordIds.length > 0 ? `Mapa en Vivo (+${newRecordIds.length})` : 'Mapa en Vivo' },
                 { id: 'territorio', label: 'Territorio, Demografía y Equipos' },
                 { id: 'tipos', label: 'Por Tipo de Emergencia' },
                 { id: 'anual', label: 'Comparativa Anual' },
                 { id: 'personalizadas', label: 'Análisis Personalizado' },
                 { id: 'tabla', label: `Tabla de Datos (${formatInt(filteredRecords.length)})` },
                 ...(canConfigReporte
-                  ? [{ id: 'config_reporte' as ActiveTab, label: 'Configuración de Reporte' }]
+                  ? [
+                      { id: 'config_reporte' as ActiveTab, label: 'Configuración de Reporte' },
+                      { id: 'alias' as ActiveTab, label: 'Alias de Valores' },
+                    ]
                   : []),
               ] as Array<{ id: ActiveTab; label: string }>
             ).map((tab) => (
@@ -1302,7 +1407,10 @@ export default function EstadisticasEmergencias() {
                 )}
               </div>
             </div>
-          ) : filteredRecords.length === 0 && activeTab !== 'anual' && activeTab !== 'config_reporte' ? (
+          ) : filteredRecords.length === 0 &&
+            activeTab !== 'anual' &&
+            activeTab !== 'config_reporte' &&
+            activeTab !== 'alias' ? (
             <div className="bg-white border border-slate-200 rounded-xl p-10 text-center space-y-3">
               <p className="text-sm font-medium text-slate-800">
                 Ninguna emergencia coincide con los filtros seleccionados.
@@ -1326,6 +1434,17 @@ export default function EstadisticasEmergencias() {
                   onSelectSeccional={handleSelectSeccional}
                 />
               )}
+              {activeTab === 'mapa' && (
+                <EmergenciasMapaPanel
+                  records={filteredRecords}
+                  newRecordIds={newRecordIds}
+                  onRefresh={() => void loadData(true)}
+                  refreshing={dataLoading}
+                  lastUpdatedLabel={
+                    meta?.fetchedAt ? `Actualizado ${formatFechaHoraSV(meta.fetchedAt)}` : undefined
+                  }
+                />
+              )}
               {activeTab === 'territorio' && (
                 <EmergenciasTerritorioDemografiaView
                   summary={executiveSummary}
@@ -1342,7 +1461,7 @@ export default function EstadisticasEmergencias() {
               )}
               {activeTab === 'anual' && (
                 <EmergenciasComparativaAnualView
-                  allRecords={applyEmergenciasFilters(records, {
+                  allRecords={applyEmergenciasFilters(aliasedRecords, {
                     ...filters,
                     preset: 'todo',
                     fechaInicio: '',
@@ -1384,6 +1503,17 @@ export default function EstadisticasEmergencias() {
                   onSaveConfig={handleSaveReportConfig}
                   onOpenPdfModal={() => setShowPdfModal(true)}
                   onOpenRedesModal={() => setShowRedesModal(true)}
+                />
+              )}
+              {activeTab === 'alias' && canConfigReporte && (
+                <EmergenciasValueAliasesTab
+                  records={records}
+                  valueAliases={reportConfig.valueAliases || {}}
+                  canSaveGlobal={canConfigReporte}
+                  onChangeAliases={(nextAliases) =>
+                    setReportConfig((prev) => ({ ...prev, valueAliases: nextAliases }))
+                  }
+                  onSaveAliases={handleSaveValueAliases}
                 />
               )}
             </div>

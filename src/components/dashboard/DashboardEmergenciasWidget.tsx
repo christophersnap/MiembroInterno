@@ -17,9 +17,13 @@ import {
   normalizeEmergenciaWidgetConfig,
 } from '../../lib/dashboardBuilder';
 import {
+  applyValueAliasesToRecords,
+  EmergenciasValueAliases,
   fetchEmergenciasDatosForWidget,
   NormalizedEmergencia,
 } from '../../lib/emergenciasStats';
+import { loadEmergenciasReportConfig } from '../../lib/emergenciasReportConfig';
+import EmergenciasMapaPanel from '../emergencias/EmergenciasMapaPanel';
 import { formatFechaHoraSV, getElSalvadorDateString } from '../../utils/dateUtils';
 
 interface DashboardEmergenciasWidgetProps {
@@ -128,20 +132,25 @@ function getRefreshLabel(sec: number): string {
   return hrs === 1 ? 'Cada 1 hora' : `Cada ${hrs} horas`;
 }
 
-function getHeaderIcon(mode: DashboardEmergenciaWidgetConfig['metricMode']) {
+function getHeaderIcon(
+  mode: DashboardEmergenciaWidgetConfig['metricMode'],
+  accentColor?: string
+) {
+  const style = accentColor ? { color: accentColor } : undefined;
   switch (mode) {
     case 'accidentes_transito':
-      return <Car className="w-4 h-4 text-emerald-700" />;
+      return <Car className="w-4 h-4 text-emerald-700" style={style} />;
     case 'por_seccional':
-      return <Building2 className="w-4 h-4 text-emerald-700" />;
+      return <Building2 className="w-4 h-4 text-emerald-700" style={style} />;
     case 'por_departamento':
-      return <MapPin className="w-4 h-4 text-emerald-700" />;
+    case 'mapa_en_vivo':
+      return <MapPin className="w-4 h-4 text-emerald-700" style={style} />;
     case 'fallecidos_rescates':
-      return <Flame className="w-4 h-4 text-emerald-700" />;
+      return <Flame className="w-4 h-4 text-emerald-700" style={style} />;
     case 'por_tipo':
     case 'resumen_general':
     default:
-      return <Activity className="w-4 h-4 text-emerald-700" />;
+      return <Activity className="w-4 h-4 text-emerald-700" style={style} />;
   }
 }
 
@@ -229,16 +238,33 @@ export default function DashboardEmergenciasWidget({
   );
 
   const [records, setRecords] = useState<NormalizedEmergencia[]>([]);
+  const [valueAliases, setValueAliases] = useState<EmergenciasValueAliases>({});
+  const [newRecordIds, setNewRecordIds] = useState<string[]>([]);
   const [fetchedAtMs, setFetchedAtMs] = useState<number | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [notConfigured, setNotConfigured] = useState<boolean>(false);
   const hasRecordsRef = React.useRef(false);
+  const seenIdsRef = React.useRef<Set<string>>(new Set());
 
   useEffect(() => {
     hasRecordsRef.current = records.length > 0;
   }, [records.length]);
+
+  useEffect(() => {
+    let active = true;
+    loadEmergenciasReportConfig()
+      .then((res) => {
+        if (active && res.config?.valueAliases) {
+          setValueAliases(res.config.valueAliases);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const loadData = useCallback(
     async (forceRefresh = false) => {
@@ -256,6 +282,22 @@ export default function DashboardEmergenciasWidget({
           refresh: forceRefresh,
           maxAgeMs,
         });
+        if (seenIdsRef.current.size === 0) {
+          const seed = new Set<string>();
+          for (const rec of entry.records) seed.add(rec.id);
+          seenIdsRef.current = seed;
+        } else {
+          const added: string[] = [];
+          for (const rec of entry.records) {
+            if (!seenIdsRef.current.has(rec.id)) {
+              added.push(rec.id);
+              seenIdsRef.current.add(rec.id);
+            }
+          }
+          if (added.length > 0) {
+            setNewRecordIds((prev) => Array.from(new Set([...added, ...prev])).slice(0, 120));
+          }
+        }
         setRecords(entry.records);
         setFetchedAtMs(entry.fetchedAtMs);
       } catch (err: any) {
@@ -294,13 +336,18 @@ export default function DashboardEmergenciasWidget({
 
   const rangeInfo = useMemo(() => computeRangeBounds(cfg), [cfg]);
 
+  const aliasedRecords = useMemo(
+    () => applyValueAliasesToRecords(records, valueAliases),
+    [records, valueAliases]
+  );
+
   const filtered = useMemo(() => {
     const fCat = normText(cfg.filterCategoria || '');
     const fTipo = normText(cfg.filterTipo || '');
     const fSec = normText(cfg.filterSeccional || '');
     const fDep = normText(cfg.filterDepartamento || '');
 
-    return records.filter((r) => {
+    return aliasedRecords.filter((r) => {
       if (rangeInfo.start && (!r.fechaISO || r.fechaISO < rangeInfo.start)) return false;
       if (rangeInfo.end && (!r.fechaISO || r.fechaISO > rangeInfo.end)) return false;
       if (fCat && !normText(r.categoriaOperativa).includes(fCat)) return false;
@@ -311,7 +358,7 @@ export default function DashboardEmergenciasWidget({
       if (fDep && !normText(r.departamento).includes(fDep)) return false;
       return true;
     });
-  }, [records, rangeInfo.start, rangeInfo.end, cfg.filterCategoria, cfg.filterTipo, cfg.filterSeccional, cfg.filterDepartamento]);
+  }, [aliasedRecords, rangeInfo.start, rangeInfo.end, cfg.filterCategoria, cfg.filterTipo, cfg.filterSeccional, cfg.filterDepartamento]);
 
   const activeFiltersSummary = useMemo(() => {
     const parts: string[] = [];
@@ -374,22 +421,82 @@ export default function DashboardEmergenciasWidget({
 
   const title = section.title || 'Estadísticas de Emergencias';
   const subtitle = section.subtitle || '';
+  const cs = section.customStyle;
+  const labels = cs?.customLabels || {};
+
+  const containerStyle: React.CSSProperties = {
+    ...(cs?.bgColor ? { backgroundColor: cs.bgColor } : {}),
+    ...(cs?.borderColor ? { borderColor: cs.borderColor } : {}),
+  };
+
+  const innerCardStyle: React.CSSProperties = {
+    ...(cs?.innerCardBg ? { backgroundColor: cs.innerCardBg } : {}),
+    ...(cs?.borderColor ? { borderColor: cs.borderColor } : {}),
+  };
+
+  const accentCardStyle: React.CSSProperties = {
+    ...(cs?.accentColor ? { backgroundColor: cs.accentColor, borderColor: cs.accentColor } : {}),
+    ...(cs?.accentTextColor ? { color: cs.accentTextColor } : {}),
+  };
+
+  const innerTitleStyle: React.CSSProperties | undefined = cs?.innerTitleColor
+    ? { color: cs.innerTitleColor }
+    : undefined;
+
+  const innerValueStyle: React.CSSProperties | undefined = cs?.innerValueColor
+    ? { color: cs.innerValueColor }
+    : undefined;
+
+  // Modo Mapa en Vivo independiente en el Dashboard
+  if (cfg.metricMode === 'mapa_en_vivo' && !errorMsg && !(loading && records.length === 0)) {
+    return (
+      <EmergenciasMapaPanel
+        records={filtered}
+        newRecordIds={newRecordIds}
+        title={title}
+        subtitle={`${subtitle ? `${subtitle} · ` : ''}${rangeInfo.label}${activeFiltersSummary.length > 0 ? ` · ${activeFiltersSummary.join(' · ')}` : ''}`}
+        compact
+        onRefresh={() => void loadData(true)}
+        refreshing={refreshing}
+        lastUpdatedLabel={
+          cfg.showLastUpdated !== false && fetchedAtMs
+            ? `Actualizado ${formatFechaHoraSV(new Date(fetchedAtMs).toISOString())}`
+            : undefined
+        }
+        customStyle={cs}
+      />
+    );
+  }
 
   return (
-    <section className="bg-white rounded-3xl border border-slate-200/80 p-5 sm:p-6 shadow-xs space-y-4">
+    <section
+      style={containerStyle}
+      className="bg-white rounded-3xl border border-slate-200/80 p-5 sm:p-6 shadow-xs space-y-4"
+    >
       {/* Header limpio */}
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex items-start gap-3 min-w-0">
-          <div className="w-9 h-9 rounded-xl bg-emerald-50 border border-emerald-100 flex items-center justify-center shrink-0 mt-0.5">
-            {getHeaderIcon(cfg.metricMode)}
+          <div
+            className="w-9 h-9 rounded-xl bg-emerald-50 border border-emerald-100 flex items-center justify-center shrink-0 mt-0.5"
+            style={cs?.innerCardBg ? { backgroundColor: cs.innerCardBg } : undefined}
+          >
+            {getHeaderIcon(cfg.metricMode, cs?.accentColor)}
           </div>
           <div className="min-w-0">
-            <h2 className="text-base font-bold text-slate-900 tracking-tight truncate">
+            <h2
+              className="text-base font-bold text-slate-900 tracking-tight truncate"
+              style={cs?.titleColor ? { color: cs.titleColor } : undefined}
+            >
               {title}
             </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
+            <p
+              className="text-xs text-slate-500 mt-0.5"
+              style={cs?.subtitleColor ? { color: cs.subtitleColor } : undefined}
+            >
               {subtitle ? `${subtitle} · ` : ''}
-              <span className="font-medium text-slate-700">{rangeInfo.label}</span>
+              <span className="font-medium text-slate-700" style={cs?.titleColor ? { color: cs.titleColor } : undefined}>
+                {rangeInfo.label}
+              </span>
               {activeFiltersSummary.length > 0 ? ` · ${activeFiltersSummary.join(' · ')}` : ''}
             </p>
           </div>
@@ -411,8 +518,16 @@ export default function DashboardEmergenciasWidget({
             <Link
               to="/estadisticas-emergencias"
               className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-emerald-800 text-white text-[11px] font-semibold transition-colors whitespace-nowrap"
+              style={
+                cs?.accentColor
+                  ? {
+                      backgroundColor: cs.accentColor,
+                      color: cs.accentTextColor || '#ffffff',
+                    }
+                  : undefined
+              }
             >
-              <span>Ver módulo</span>
+              <span>{labels.verModuloLabel || 'Ver módulo'}</span>
               <ArrowUpRight className="w-3.5 h-3.5" />
             </Link>
           )}
@@ -443,142 +558,175 @@ export default function DashboardEmergenciasWidget({
           </div>
         </div>
       ) : filtered.length === 0 ? (
-        <div className="rounded-2xl border border-dashed border-slate-200 bg-slate-50/60 p-6 text-center space-y-1">
-          <p className="text-xs font-semibold text-slate-700">
-            Sin emergencias registradas para este rango o filtro
+        <div
+          style={innerCardStyle}
+          className="rounded-2xl border border-dashed border-slate-200 bg-slate-50/60 p-6 text-center space-y-1"
+        >
+          <p className="text-xs font-semibold text-slate-700" style={innerTitleStyle}>
+            {labels.emptyText || 'Sin emergencias registradas para este rango o filtro'}
           </p>
-          <p className="text-[11px] text-slate-500">
+          <p className="text-[11px] text-slate-500" style={cs?.subtitleColor ? { color: cs.subtitleColor } : undefined}>
             Período evaluado: {rangeInfo.label}. Ajusta el rango de fechas o los filtros en el constructor si deseas ampliar la consulta.
           </p>
         </div>
       ) : cfg.metricMode === 'resumen_general' ? (
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
-          <div className="rounded-2xl bg-emerald-950 text-white p-4 space-y-1">
-            <p className="text-[11px] font-medium text-emerald-200">Total casos</p>
+          <div style={accentCardStyle} className="rounded-2xl bg-emerald-950 text-white p-4 space-y-1">
+            <p className="text-[11px] font-medium opacity-85">
+              {labels.totalLabel || 'Total casos'}
+            </p>
             <p className="text-2xl font-bold font-mono tabular-nums">
               {metrics.total.toLocaleString('es-SV')}
             </p>
-            <p className="text-[11px] text-emerald-300 tabular-nums">
+            <p className="text-[11px] opacity-80 tabular-nums">
               {metrics.tasaEfectiva}% atención efectiva
             </p>
           </div>
 
-          <div className="rounded-2xl bg-slate-50 border border-slate-200/80 p-4 space-y-1">
-            <p className="text-[11px] font-medium text-slate-500">Accidentes tránsito</p>
-            <p className="text-2xl font-bold font-mono text-slate-900 tabular-nums">
+          <div style={innerCardStyle} className="rounded-2xl bg-slate-50 border border-slate-200/80 p-4 space-y-1">
+            <p style={innerTitleStyle} className="text-[11px] font-medium text-slate-500">
+              {labels.transitoLabel || 'Accidentes tránsito'}
+            </p>
+            <p style={innerValueStyle} className="text-2xl font-bold font-mono text-slate-900 tabular-nums">
               {metrics.transitoTotal.toLocaleString('es-SV')}
             </p>
-            <p className="text-[11px] text-slate-500 tabular-nums">
+            <p style={cs?.subtitleColor ? { color: cs.subtitleColor } : undefined} className="text-[11px] text-slate-500 tabular-nums">
               {metrics.total > 0 ? Math.round((metrics.transitoTotal / metrics.total) * 100) : 0}% del total
             </p>
           </div>
 
-          <div className="rounded-2xl bg-slate-50 border border-slate-200/80 p-4 space-y-1">
-            <p className="text-[11px] font-medium text-slate-500">Emerg. médicas</p>
-            <p className="text-2xl font-bold font-mono text-slate-900 tabular-nums">
+          <div style={innerCardStyle} className="rounded-2xl bg-slate-50 border border-slate-200/80 p-4 space-y-1">
+            <p style={innerTitleStyle} className="text-[11px] font-medium text-slate-500">
+              {labels.medicasLabel || 'Emerg. médicas'}
+            </p>
+            <p style={innerValueStyle} className="text-2xl font-bold font-mono text-slate-900 tabular-nums">
               {metrics.medicas.toLocaleString('es-SV')}
             </p>
-            <p className="text-[11px] text-slate-500 tabular-nums">
+            <p style={cs?.subtitleColor ? { color: cs.subtitleColor } : undefined} className="text-[11px] text-slate-500 tabular-nums">
               {metrics.total > 0 ? Math.round((metrics.medicas / metrics.total) * 100) : 0}% del total
             </p>
           </div>
 
-          <div className="rounded-2xl bg-slate-50 border border-slate-200/80 p-4 space-y-1">
-            <p className="text-[11px] font-medium text-slate-500">Rescates e incendios</p>
-            <p className="text-2xl font-bold font-mono text-slate-900 tabular-nums">
+          <div style={innerCardStyle} className="rounded-2xl bg-slate-50 border border-slate-200/80 p-4 space-y-1">
+            <p style={innerTitleStyle} className="text-[11px] font-medium text-slate-500">
+              {labels.rescatesLabel || 'Rescates e incendios'}
+            </p>
+            <p style={innerValueStyle} className="text-2xl font-bold font-mono text-slate-900 tabular-nums">
               {(metrics.rescates + metrics.incendios).toLocaleString('es-SV')}
             </p>
-            <p className="text-[11px] text-slate-500 tabular-nums">
+            <p style={cs?.subtitleColor ? { color: cs.subtitleColor } : undefined} className="text-[11px] text-slate-500 tabular-nums">
               {metrics.rescates} resc. · {metrics.incendios} inc.
             </p>
           </div>
 
-          <div className="rounded-2xl bg-slate-50 border border-slate-200/80 p-4 space-y-1 col-span-2 sm:col-span-1">
-            <p className="text-[11px] font-medium text-slate-500">Fallecidos</p>
-            <p className="text-2xl font-bold font-mono text-slate-900 tabular-nums">
+          <div style={innerCardStyle} className="rounded-2xl bg-slate-50 border border-slate-200/80 p-4 space-y-1 col-span-2 sm:col-span-1">
+            <p style={innerTitleStyle} className="text-[11px] font-medium text-slate-500">
+              {labels.fallecidosLabel || 'Fallecidos'}
+            </p>
+            <p style={innerValueStyle} className="text-2xl font-bold font-mono text-slate-900 tabular-nums">
               {metrics.fallecidos.toLocaleString('es-SV')}
             </p>
-            <p className="text-[11px] text-slate-500 tabular-nums">
+            <p style={cs?.subtitleColor ? { color: cs.subtitleColor } : undefined} className="text-[11px] text-slate-500 tabular-nums">
               {metrics.fallecidos === 0 ? 'Saldo blanco' : `${metrics.trasladados} trasladados`}
             </p>
           </div>
         </div>
       ) : cfg.metricMode === 'accidentes_transito' ? (
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-          <div className="rounded-2xl bg-slate-900 text-white p-4 space-y-1">
-            <p className="text-[11px] font-medium text-slate-300">Total accidentes</p>
+          <div style={accentCardStyle} className="rounded-2xl bg-slate-900 text-white p-4 space-y-1">
+            <p className="text-[11px] font-medium opacity-85">
+              {labels.totalLabel || 'Total accidentes'}
+            </p>
             <p className="text-2xl font-bold font-mono tabular-nums">
               {metrics.transitoTotal.toLocaleString('es-SV')}
             </p>
-            <p className="text-[11px] text-slate-300 tabular-nums">
+            <p className="text-[11px] opacity-80 tabular-nums">
               {metrics.total > 0 ? Math.round((metrics.transitoTotal / metrics.total) * 100) : 0}% de {metrics.total} casos
             </p>
           </div>
 
-          <div className="rounded-2xl bg-slate-50 border border-slate-200/80 p-4 space-y-1">
-            <p className="text-[11px] font-medium text-slate-500">Motociclista</p>
-            <p className="text-2xl font-bold font-mono text-slate-900 tabular-nums">
+          <div style={innerCardStyle} className="rounded-2xl bg-slate-50 border border-slate-200/80 p-4 space-y-1">
+            <p style={innerTitleStyle} className="text-[11px] font-medium text-slate-500">
+              {labels.motoLabel || 'Motociclista'}
+            </p>
+            <p style={innerValueStyle} className="text-2xl font-bold font-mono text-slate-900 tabular-nums">
               {metrics.moto.toLocaleString('es-SV')}
             </p>
-            <p className="text-[11px] text-slate-500 tabular-nums">
+            <p style={cs?.subtitleColor ? { color: cs.subtitleColor } : undefined} className="text-[11px] text-slate-500 tabular-nums">
               {metrics.transitoTotal > 0 ? Math.round((metrics.moto / metrics.transitoTotal) * 100) : 0}% viales
             </p>
           </div>
 
-          <div className="rounded-2xl bg-slate-50 border border-slate-200/80 p-4 space-y-1">
-            <p className="text-[11px] font-medium text-slate-500">Vehículo</p>
-            <p className="text-2xl font-bold font-mono text-slate-900 tabular-nums">
+          <div style={innerCardStyle} className="rounded-2xl bg-slate-50 border border-slate-200/80 p-4 space-y-1">
+            <p style={innerTitleStyle} className="text-[11px] font-medium text-slate-500">
+              {labels.vehiculoLabel || 'Vehículo'}
+            </p>
+            <p style={innerValueStyle} className="text-2xl font-bold font-mono text-slate-900 tabular-nums">
               {metrics.vehiculo.toLocaleString('es-SV')}
             </p>
-            <p className="text-[11px] text-slate-500 tabular-nums">
+            <p style={cs?.subtitleColor ? { color: cs.subtitleColor } : undefined} className="text-[11px] text-slate-500 tabular-nums">
               {metrics.transitoTotal > 0 ? Math.round((metrics.vehiculo / metrics.transitoTotal) * 100) : 0}% viales
             </p>
           </div>
 
-          <div className="rounded-2xl bg-slate-50 border border-slate-200/80 p-4 space-y-1">
-            <p className="text-[11px] font-medium text-slate-500">Atropellados</p>
-            <p className="text-2xl font-bold font-mono text-slate-900 tabular-nums">
+          <div style={innerCardStyle} className="rounded-2xl bg-slate-50 border border-slate-200/80 p-4 space-y-1">
+            <p style={innerTitleStyle} className="text-[11px] font-medium text-slate-500">
+              {labels.atropelladoLabel || 'Atropellados'}
+            </p>
+            <p style={innerValueStyle} className="text-2xl font-bold font-mono text-slate-900 tabular-nums">
               {metrics.atropellado.toLocaleString('es-SV')}
             </p>
-            <p className="text-[11px] text-slate-500 tabular-nums">
+            <p style={cs?.subtitleColor ? { color: cs.subtitleColor } : undefined} className="text-[11px] text-slate-500 tabular-nums">
               {metrics.otrosTransito > 0 ? `${metrics.otrosTransito} otros` : 'Sin otros subtipos'}
             </p>
           </div>
         </div>
       ) : cfg.metricMode === 'fallecidos_rescates' ? (
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-          <div className="rounded-2xl bg-slate-900 text-white p-4 space-y-1">
-            <p className="text-[11px] font-medium text-slate-300">Fallecidos / Recup.</p>
+          <div style={accentCardStyle} className="rounded-2xl bg-slate-900 text-white p-4 space-y-1">
+            <p className="text-[11px] font-medium opacity-85">
+              {labels.fallecidosLabel || 'Fallecidos / Recup.'}
+            </p>
             <p className="text-2xl font-bold font-mono tabular-nums">
               {metrics.fallecidos.toLocaleString('es-SV')}
             </p>
-            <p className="text-[11px] text-slate-300">
+            <p className="text-[11px] opacity-80">
               {metrics.fallecidos === 0 ? 'Saldo blanco' : 'En el período evaluado'}
             </p>
           </div>
 
-          <div className="rounded-2xl bg-slate-50 border border-slate-200/80 p-4 space-y-1">
-            <p className="text-[11px] font-medium text-slate-500">Rescates técnicos</p>
-            <p className="text-2xl font-bold font-mono text-slate-900 tabular-nums">
+          <div style={innerCardStyle} className="rounded-2xl bg-slate-50 border border-slate-200/80 p-4 space-y-1">
+            <p style={innerTitleStyle} className="text-[11px] font-medium text-slate-500">
+              {labels.rescatesLabel || 'Rescates técnicos'}
+            </p>
+            <p style={innerValueStyle} className="text-2xl font-bold font-mono text-slate-900 tabular-nums">
               {metrics.rescates.toLocaleString('es-SV')}
             </p>
-            <p className="text-[11px] text-slate-500">Intervenciones</p>
+            <p style={cs?.subtitleColor ? { color: cs.subtitleColor } : undefined} className="text-[11px] text-slate-500">
+              Intervenciones
+            </p>
           </div>
 
-          <div className="rounded-2xl bg-slate-50 border border-slate-200/80 p-4 space-y-1">
-            <p className="text-[11px] font-medium text-slate-500">Incendios / Quemas</p>
-            <p className="text-2xl font-bold font-mono text-slate-900 tabular-nums">
+          <div style={innerCardStyle} className="rounded-2xl bg-slate-50 border border-slate-200/80 p-4 space-y-1">
+            <p style={innerTitleStyle} className="text-[11px] font-medium text-slate-500">
+              {labels.incendiosLabel || 'Incendios / Quemas'}
+            </p>
+            <p style={innerValueStyle} className="text-2xl font-bold font-mono text-slate-900 tabular-nums">
               {metrics.incendios.toLocaleString('es-SV')}
             </p>
-            <p className="text-[11px] text-slate-500">Atenciones de fuego</p>
+            <p style={cs?.subtitleColor ? { color: cs.subtitleColor } : undefined} className="text-[11px] text-slate-500">
+              Atenciones de fuego
+            </p>
           </div>
 
-          <div className="rounded-2xl bg-slate-50 border border-slate-200/80 p-4 space-y-1">
-            <p className="text-[11px] font-medium text-slate-500">Traslados registrados</p>
-            <p className="text-2xl font-bold font-mono text-slate-900 tabular-nums">
+          <div style={innerCardStyle} className="rounded-2xl bg-slate-50 border border-slate-200/80 p-4 space-y-1">
+            <p style={innerTitleStyle} className="text-[11px] font-medium text-slate-500">
+              {labels.trasladosLabel || 'Traslados registrados'}
+            </p>
+            <p style={innerValueStyle} className="text-2xl font-bold font-mono text-slate-900 tabular-nums">
               {metrics.trasladados.toLocaleString('es-SV')}
             </p>
-            <p className="text-[11px] text-slate-500 tabular-nums">
+            <p style={cs?.subtitleColor ? { color: cs.subtitleColor } : undefined} className="text-[11px] text-slate-500 tabular-nums">
               De {metrics.pacientes.toLocaleString('es-SV')} pacientes
             </p>
           </div>
@@ -596,12 +744,12 @@ export default function DashboardEmergenciasWidget({
             return list.map((row, idx) => (
               <div key={`${row.label}-${idx}`} className="space-y-1">
                 <div className="flex items-center justify-between gap-3 text-xs">
-                  <span className="font-medium text-slate-800 truncate">
+                  <span style={innerTitleStyle} className="font-medium text-slate-800 truncate">
                     {idx + 1}. {row.label}
                   </span>
-                  <span className="font-mono font-semibold text-slate-900 tabular-nums shrink-0">
+                  <span style={innerValueStyle} className="font-mono font-semibold text-slate-900 tabular-nums shrink-0">
                     {row.count.toLocaleString('es-SV')}{' '}
-                    <span className="text-[11px] font-normal text-slate-500">
+                    <span style={cs?.subtitleColor ? { color: cs.subtitleColor } : undefined} className="text-[11px] font-normal text-slate-500">
                       ({row.pct}%)
                     </span>
                   </span>
@@ -609,7 +757,10 @@ export default function DashboardEmergenciasWidget({
                 <div className="h-2 w-full rounded-full bg-slate-100 overflow-hidden">
                   <div
                     className="h-full rounded-full bg-emerald-700 transition-all duration-300"
-                    style={{ width: `${Math.max(3, Math.round((row.count / maxVal) * 100))}%` }}
+                    style={{
+                      width: `${Math.max(3, Math.round((row.count / maxVal) * 100))}%`,
+                      ...(cs?.accentColor ? { backgroundColor: cs.accentColor } : {}),
+                    }}
                   />
                 </div>
               </div>
@@ -620,7 +771,13 @@ export default function DashboardEmergenciasWidget({
 
       {/* Footer unboxed metadata */}
       {cfg.showLastUpdated !== false && (
-        <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+        <div
+          style={{
+            ...(cs?.borderColor ? { borderColor: cs.borderColor } : {}),
+            ...(cs?.subtitleColor ? { color: cs.subtitleColor } : {}),
+          }}
+          className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500"
+        >
           <span className="tabular-nums">
             Base analizada: {filtered.length.toLocaleString('es-SV')} registro(s)
             {fetchedAtMs ? ` · Actualizado ${formatFechaHoraSV(new Date(fetchedAtMs).toISOString())}` : ''}

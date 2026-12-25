@@ -67,7 +67,58 @@ export type DashboardEmergenciaMetricMode =
   | 'por_seccional'
   | 'por_tipo'
   | 'por_departamento'
-  | 'fallecidos_rescates';
+  | 'fallecidos_rescates'
+  | 'mapa_en_vivo';
+
+export interface DashboardWidgetCustomStyle {
+  bgColor?: string;
+  borderColor?: string;
+  titleColor?: string;
+  subtitleColor?: string;
+  bodyColor?: string;
+  accentColor?: string;
+  accentTextColor?: string;
+  innerCardBg?: string;
+  innerTitleColor?: string;
+  innerValueColor?: string;
+  customLabels?: Record<string, string>;
+}
+
+export function normalizeWidgetCustomStyle(raw: any): DashboardWidgetCustomStyle | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const pickHex = (v: any): string | undefined => {
+    if (typeof v !== 'string') return undefined;
+    const t = v.trim();
+    return t ? t : undefined;
+  };
+  let customLabels: Record<string, string> | undefined;
+  if (raw.customLabels && typeof raw.customLabels === 'object' && !Array.isArray(raw.customLabels)) {
+    const clean: Record<string, string> = {};
+    for (const [k, v] of Object.entries(raw.customLabels)) {
+      if (typeof v === 'string' && v.trim() !== '') {
+        clean[k] = v.trim();
+      }
+    }
+    if (Object.keys(clean).length > 0) {
+      customLabels = clean;
+    }
+  }
+  const result: DashboardWidgetCustomStyle = {
+    bgColor: pickHex(raw.bgColor),
+    borderColor: pickHex(raw.borderColor),
+    titleColor: pickHex(raw.titleColor),
+    subtitleColor: pickHex(raw.subtitleColor),
+    bodyColor: pickHex(raw.bodyColor),
+    accentColor: pickHex(raw.accentColor),
+    accentTextColor: pickHex(raw.accentTextColor),
+    innerCardBg: pickHex(raw.innerCardBg),
+    innerTitleColor: pickHex(raw.innerTitleColor),
+    innerValueColor: pickHex(raw.innerValueColor),
+    customLabels,
+  };
+  const hasAny = Object.values(result).some((v) => v !== undefined);
+  return hasAny ? result : undefined;
+}
 
 export type DashboardEmergenciaDateRange =
   | 'hoy'
@@ -123,6 +174,7 @@ export function normalizeEmergenciaWidgetConfig(raw: any): DashboardEmergenciaWi
     'por_tipo',
     'por_departamento',
     'fallecidos_rescates',
+    'mapa_en_vivo',
   ];
   const validRanges: DashboardEmergenciaDateRange[] = [
     'hoy',
@@ -195,6 +247,7 @@ export interface DashboardSectionConfig {
   compact?: boolean;
   items?: DashboardContentItem[];
   emergenciaConfig?: DashboardEmergenciaWidgetConfig;
+  customStyle?: DashboardWidgetCustomStyle;
 }
 
 export interface DashboardBuilderConfig {
@@ -950,6 +1003,30 @@ export const WIDGET_LIBRARY_TEMPLATES: WidgetTemplateMeta[] = [
       },
     }),
   },
+  {
+    id: 'emerg_mapa_en_vivo',
+    type: 'estadisticas_emergencias_widget',
+    name: 'Emergencias: Mapa en Vivo',
+    shortDesc: 'Mapa geográfico de El Salvador con panel de nuevos ingresos y opción de pantalla completa.',
+    category: 'operativo',
+    isPro: true,
+    createSection: () => ({
+      id: makeId('sec_emerg_mapa'),
+      type: 'estadisticas_emergencias_widget',
+      label: 'Emergencias: Mapa en Vivo',
+      category: 'operativo',
+      visible: true,
+      audience: { ...DEFAULT_AUDIENCE_RULE },
+      title: 'Mapa de Emergencias en Vivo',
+      subtitle: 'Ubicaciones recientes e ingresos actualizados en tiempo real',
+      emergenciaConfig: {
+        ...DEFAULT_EMERGENCIA_WIDGET_CONFIG,
+        metricMode: 'mapa_en_vivo',
+        dateRangeMode: 'ultimos_7d',
+        refreshIntervalSec: 300,
+      },
+    }),
+  },
 ];
 
 export function mergeWithDefaultDashboardConfig(raw: any): DashboardBuilderConfig {
@@ -1003,6 +1080,7 @@ export function mergeWithDefaultDashboardConfig(raw: any): DashboardBuilderConfi
           s.type === 'estadisticas_emergencias_widget' || s.emergenciaConfig
             ? normalizeEmergenciaWidgetConfig(s.emergenciaConfig)
             : undefined,
+        customStyle: normalizeWidgetCustomStyle(s.customStyle),
       };
     });
 

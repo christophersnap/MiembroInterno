@@ -248,14 +248,105 @@ export const DIAS_SEMANA = [
 ];
 
 export const GRUPOS_ETARIOS_ORDEN = [
-  '0–12 · Niñez',
-  '13–17 · Adolescencia',
-  '18–29 · Juventud',
-  '30–44 · Adulto joven',
-  '45–59 · Adulto',
-  '60+ · Adulto mayor',
+  '0–11 años Niñez',
+  '12–17 años Adolescencia',
+  '18–35 años Adulto joven',
+  '36–59 años Adulto',
+  '60 años o más Adulto mayor',
   'No especificado',
 ];
+
+export type AliasFieldCategory =
+  | 'tipo'
+  | 'categoriaOperativa'
+  | 'seccional'
+  | 'departamento'
+  | 'distrito'
+  | 'equipo'
+  | 'estado'
+  | 'genero';
+
+export type EmergenciasValueAliases = Partial<Record<AliasFieldCategory, Record<string, string>>>;
+
+function normalizeAliasLookupKey(val: string): string {
+  return String(val || '').trim().toUpperCase();
+}
+
+export function resolveAliasedValue(
+  category: AliasFieldCategory,
+  originalValue: string,
+  aliases?: EmergenciasValueAliases
+): string {
+  if (!aliases || !originalValue) return originalValue;
+  const bucket = aliases[category];
+  if (!bucket) return originalValue;
+  const direct = bucket[originalValue];
+  if (typeof direct === 'string' && direct.trim()) return direct.trim();
+  const norm = normalizeAliasLookupKey(originalValue);
+  for (const [k, v] of Object.entries(bucket)) {
+    if (normalizeAliasLookupKey(k) === norm && typeof v === 'string' && v.trim()) {
+      return v.trim();
+    }
+  }
+  return originalValue;
+}
+
+/**
+ * Aplica alias de nombres personalizados en memoria sin perder los valores originales en `rec.raw`.
+ * Permite renombrar por ejemplo "EMERGENCIA MEDICA" -> "Emergencias General" en gráficas, filtros y PDF.
+ */
+export function applyValueAliasesToRecords(
+  records: NormalizedEmergencia[],
+  aliases?: EmergenciasValueAliases
+): NormalizedEmergencia[] {
+  if (!aliases) return records;
+  const hasAny = Object.values(aliases).some(
+    (map) => map && Object.values(map).some((v) => typeof v === 'string' && v.trim() !== '')
+  );
+  if (!hasAny) return records;
+
+  return records.map((rec) => {
+    const tipo = resolveAliasedValue('tipo', rec.tipo, aliases);
+    const categoriaOperativa = resolveAliasedValue(
+      'categoriaOperativa',
+      rec.categoriaOperativa,
+      aliases
+    );
+    const seccional = resolveAliasedValue('seccional', rec.seccional, aliases);
+    const departamento = resolveAliasedValue('departamento', rec.departamento, aliases);
+    const distrito = resolveAliasedValue('distrito', rec.distrito, aliases);
+    const equipo = resolveAliasedValue('equipo', rec.equipo, aliases);
+    const estado = resolveAliasedValue('estado', rec.estado, aliases);
+    const genero = resolveAliasedValue('genero', rec.genero, aliases);
+
+    if (
+      tipo === rec.tipo &&
+      categoriaOperativa === rec.categoriaOperativa &&
+      seccional === rec.seccional &&
+      departamento === rec.departamento &&
+      distrito === rec.distrito &&
+      equipo === rec.equipo &&
+      estado === rec.estado &&
+      genero === rec.genero
+    ) {
+      return rec;
+    }
+
+    return {
+      ...rec,
+      tipo,
+      categoriaOperativa,
+      seccional,
+      departamento,
+      distrito,
+      municipio: distrito,
+      equipo,
+      unidad: equipo,
+      estado,
+      genero,
+    };
+  });
+}
 
 export const FRANJAS_HORARIAS_ORDEN = [
   'Madrugada (00:00–05:59)',
@@ -913,12 +1004,11 @@ export function parseEdadInfo(rawEdad: unknown): {
     return { edadRaw: rawStr, edadNum: null, grupoEtario: 'No especificado' };
   }
   let grupoEtario = 'No especificado';
-  if (n <= 12) grupoEtario = '0–12 · Niñez';
-  else if (n <= 17) grupoEtario = '13–17 · Adolescencia';
-  else if (n <= 29) grupoEtario = '18–29 · Juventud';
-  else if (n <= 44) grupoEtario = '30–44 · Adulto joven';
-  else if (n <= 59) grupoEtario = '45–59 · Adulto';
-  else grupoEtario = '60+ · Adulto mayor';
+  if (n <= 11) grupoEtario = '0–11 años Niñez';
+  else if (n <= 17) grupoEtario = '12–17 años Adolescencia';
+  else if (n <= 35) grupoEtario = '18–35 años Adulto joven';
+  else if (n <= 59) grupoEtario = '36–59 años Adulto';
+  else grupoEtario = '60 años o más Adulto mayor';
 
   return { edadRaw: rawStr, edadNum: n, grupoEtario };
 }
@@ -1707,20 +1797,26 @@ export function applyEmergenciasFilters(
       ? Number(filters.edadMax)
       : null;
 
+  const hasDateBounds = Boolean(filters.fechaInicio || filters.fechaFin);
+
   return records.filter((rec) => {
-    if (filters.fechaInicio && (!rec.fechaISO || rec.fechaISO < filters.fechaInicio)) {
-      return false;
-    }
-    if (filters.fechaFin && (!rec.fechaISO || rec.fechaISO > filters.fechaFin)) {
-      return false;
-    }
+    // Filtro combinado Fecha + Hora (24h) cuando hay fecha definida:
+    // evalúa el timestamp exacto "YYYY-MM-DD HH:mm" de inicio a fin.
+    if (hasDateBounds) {
+      if (!rec.fechaISO) return false;
+      const recTime = rec.hora24 || '00:00';
+      const recStamp = `${rec.fechaISO} ${recTime}`;
 
-    if (diaFilter !== null && rec.diaSemana !== diaFilter) {
-      return false;
-    }
-
-    // Filtro de rango de hora (soporta turnos diurnos 06:00-17:59 y nocturnos 18:00-05:59)
-    if (startMin !== null || endMin !== null) {
+      if (filters.fechaInicio) {
+        const startStamp = `${filters.fechaInicio} ${filters.horaInicio || '00:00'}`;
+        if (recStamp < startStamp) return false;
+      }
+      if (filters.fechaFin) {
+        const endStamp = `${filters.fechaFin} ${filters.horaFin || '23:59'}`;
+        if (recStamp > endStamp) return false;
+      }
+    } else if (startMin !== null || endMin !== null) {
+      // Sin fechas: filtro por franja horaria diaria (soporta turnos nocturnos 18:00-05:59)
       if (rec.minutosDelDia === null) return false;
       if (startMin !== null && endMin !== null) {
         if (startMin <= endMin) {
@@ -1733,6 +1829,10 @@ export function applyEmergenciasFilters(
       } else if (endMin !== null) {
         if (rec.minutosDelDia > endMin) return false;
       }
+    }
+
+    if (diaFilter !== null && rec.diaSemana !== diaFilter) {
+      return false;
     }
 
     if (tiposSet && !tiposSet.has(rec.tipo)) return false;

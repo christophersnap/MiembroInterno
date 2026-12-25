@@ -1,4 +1,24 @@
 @import "tailwindcss";
+@import "leaflet/dist/leaflet.css";
+
+.leaflet-container {
+  font-family: inherit;
+  z-index: 1;
+}
+
+@keyframes cvs-map-ping {
+  0% { transform: scale(0.95); opacity: 0.9; }
+  70% { transform: scale(2.1); opacity: 0; }
+  100% { transform: scale(2.1); opacity: 0; }
+}
+
+.cvs-map-pin-new-ring {
+  position: absolute;
+  inset: -4px;
+  border-radius: 9999px;
+  border: 2px solid #dc2626;
+  animation: cvs-map-ping 1.8s cubic-bezier(0, 0, 0.2, 1) infinite;
+}
 
 @theme {
   --color-primary: var(--app-primary, #008f39);

@@ -1307,6 +1307,7 @@ export default function DashboardBuilder({ onSaved }: DashboardBuilderProps) {
                               <option value="por_tipo">Ranking por tipo de emergencia</option>
                               <option value="por_departamento">Ranking por departamento</option>
                               <option value="fallecidos_rescates">Rescates, incendios y fallecidos</option>
+                              <option value="mapa_en_vivo">Mapa en vivo (El Salvador + Nuevos)</option>
                             </select>
                           </div>
 
@@ -1901,6 +1902,161 @@ export default function DashboardBuilder({ onSaved }: DashboardBuilderProps) {
                         </div>
                       </div>
                     )}
+
+                    {/* Personalización individual de colores y textos para ESTE widget */}
+                    {(() => {
+                      const cs = selectedSection.customStyle || {};
+                      const patchStyle = (patch: Partial<NonNullable<typeof selectedSection.customStyle>>) => {
+                        const merged = {
+                          ...(selectedSection.customStyle || {}),
+                          ...patch,
+                        };
+                        updateSelectedSection({ customStyle: merged });
+                      };
+                      const patchLabel = (key: string, val: string) => {
+                        const nextLabels = { ...(cs.customLabels || {}) };
+                        if (val === '') {
+                          delete nextLabels[key];
+                        } else {
+                          nextLabels[key] = val;
+                        }
+                        patchStyle({ customLabels: nextLabels });
+                      };
+
+                      const colorFields: Array<{
+                        key:
+                          | 'bgColor'
+                          | 'borderColor'
+                          | 'titleColor'
+                          | 'subtitleColor'
+                          | 'bodyColor'
+                          | 'accentColor'
+                          | 'accentTextColor'
+                          | 'innerCardBg'
+                          | 'innerTitleColor'
+                          | 'innerValueColor';
+                        label: string;
+                        fallback: string;
+                      }> = [
+                        { key: 'bgColor', label: 'Fondo del widget', fallback: '#ffffff' },
+                        { key: 'borderColor', label: 'Borde', fallback: '#e2e8f0' },
+                        { key: 'titleColor', label: 'Color del título', fallback: '#0f172a' },
+                        { key: 'subtitleColor', label: 'Color del subtítulo / pie', fallback: '#64748b' },
+                        { key: 'bodyColor', label: 'Color de texto / cuerpo', fallback: '#475569' },
+                        { key: 'accentColor', label: 'Acento / botón / barra', fallback: '#047857' },
+                        { key: 'accentTextColor', label: 'Texto sobre acento', fallback: '#ffffff' },
+                        { key: 'innerCardBg', label: 'Fondo tarjetas internas', fallback: '#f8fafc' },
+                        { key: 'innerTitleColor', label: 'Título interno', fallback: '#334155' },
+                        { key: 'innerValueColor', label: 'Valor / cifra interna', fallback: '#0f172a' },
+                      ];
+
+                      const eMode = selectedSection.emergenciaConfig?.metricMode;
+                      const labelDefs: Array<{ key: string; label: string; placeholder: string }> =
+                        selectedSection.type === 'estadisticas_emergencias_widget'
+                          ? eMode === 'mapa_en_vivo'
+                            ? [
+                                { key: 'nuevosTitle', label: 'Título panel derecho', placeholder: 'Nuevos y Recientes' },
+                                { key: 'emptyText', label: 'Texto sin datos', placeholder: 'Sin emergencias registradas...' },
+                              ]
+                            : eMode === 'accidentes_transito'
+                            ? [
+                                { key: 'totalLabel', label: 'Etiqueta total', placeholder: 'Total accidentes' },
+                                { key: 'motoLabel', label: 'Etiqueta moto', placeholder: 'Motociclista' },
+                                { key: 'vehiculoLabel', label: 'Etiqueta vehículo', placeholder: 'Vehículo' },
+                                { key: 'atropelladoLabel', label: 'Etiqueta atropellados', placeholder: 'Atropellados' },
+                                { key: 'verModuloLabel', label: 'Texto botón módulo', placeholder: 'Ver módulo' },
+                              ]
+                            : eMode === 'fallecidos_rescates'
+                            ? [
+                                { key: 'fallecidosLabel', label: 'Etiqueta fallecidos', placeholder: 'Fallecidos / Recup.' },
+                                { key: 'rescatesLabel', label: 'Etiqueta rescates', placeholder: 'Rescates técnicos' },
+                                { key: 'incendiosLabel', label: 'Etiqueta incendios', placeholder: 'Incendios / Quemas' },
+                                { key: 'trasladosLabel', label: 'Etiqueta traslados', placeholder: 'Traslados registrados' },
+                                { key: 'verModuloLabel', label: 'Texto botón módulo', placeholder: 'Ver módulo' },
+                              ]
+                            : [
+                                { key: 'totalLabel', label: 'Etiqueta total', placeholder: 'Total casos' },
+                                { key: 'transitoLabel', label: 'Etiqueta tránsito', placeholder: 'Accidentes tránsito' },
+                                { key: 'medicasLabel', label: 'Etiqueta médicas', placeholder: 'Emerg. médicas' },
+                                { key: 'rescatesLabel', label: 'Etiqueta rescates', placeholder: 'Rescates e incendios' },
+                                { key: 'fallecidosLabel', label: 'Etiqueta fallecidos', placeholder: 'Fallecidos' },
+                                { key: 'verModuloLabel', label: 'Texto botón módulo', placeholder: 'Ver módulo' },
+                                { key: 'emptyText', label: 'Texto sin datos', placeholder: 'Sin emergencias registradas...' },
+                              ]
+                          : [
+                              { key: 'emptyText', label: 'Texto vacío (si aplica)', placeholder: 'Sin elementos visibles' },
+                              { key: 'linkLabel', label: 'Texto de enlace', placeholder: 'Abrir enlace' },
+                            ];
+
+                      return (
+                        <div className="pt-3 border-t border-slate-200 space-y-4">
+                          <div className="flex items-center justify-between gap-2">
+                            <div>
+                              <p className="text-xs font-bold text-slate-900">
+                                Colores individuales del widget
+                              </p>
+                              <p className="text-[10px] text-slate-500">
+                                Solo afecta a «{selectedSection.label}».
+                              </p>
+                            </div>
+                            {selectedSection.customStyle && (
+                              <button
+                                type="button"
+                                onClick={() => updateSelectedSection({ customStyle: undefined })}
+                                className="text-[10px] font-semibold text-rose-700 hover:underline cursor-pointer shrink-0"
+                              >
+                                Restablecer
+                              </button>
+                            )}
+                          </div>
+
+                          <div className="grid grid-cols-2 gap-2">
+                            {colorFields.map((f) => {
+                              const currentVal = cs[f.key] || '';
+                              return (
+                                <label
+                                  key={f.key}
+                                  className="flex items-center gap-2 p-1.5 rounded-lg border border-slate-200 bg-white cursor-pointer hover:border-slate-300"
+                                >
+                                  <input
+                                    type="color"
+                                    value={currentVal || f.fallback}
+                                    onChange={(e) => patchStyle({ [f.key]: e.target.value })}
+                                    className="w-6 h-6 rounded border-0 bg-transparent p-0 cursor-pointer shrink-0"
+                                  />
+                                  <span className="text-[10px] font-medium text-slate-700 leading-tight truncate">
+                                    {f.label}
+                                  </span>
+                                </label>
+                              );
+                            })}
+                          </div>
+
+                          <div className="pt-2 border-t border-slate-100 space-y-2">
+                            <p className="text-xs font-bold text-slate-900">
+                              Textos internos personalizados
+                            </p>
+                            <p className="text-[10px] text-slate-500">
+                              Cambia las etiquetas visibles solo en este widget (opcional).
+                            </p>
+                            {labelDefs.map((ld) => (
+                              <div key={ld.key}>
+                                <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">
+                                  {ld.label}
+                                </label>
+                                <input
+                                  type="text"
+                                  value={cs.customLabels?.[ld.key] || ''}
+                                  onChange={(e) => patchLabel(ld.key, e.target.value)}
+                                  placeholder={ld.placeholder}
+                                  className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg outline-none focus:border-emerald-600"
+                                />
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      );
+                    })()}
 
                     <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80 space-y-1">
                       <div className="flex items-center gap-1.5 text-slate-700 font-semibold">
