@@ -9,6 +9,49 @@ import {
 } from '@vis.gl/react-google-maps';
 import { NormalizedEmergencia } from '../../lib/emergenciasStats';
 import { GeoPoint } from '../../lib/elSalvadorGeo';
+import { supabase } from '../../lib/supabase';
+
+const ENV_MAPS_API_KEY = (
+  (import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string | undefined) || ''
+).trim();
+let cachedDbMapsApiKey: string | null = null;
+let pendingDbMapsApiKey: Promise<string> | null = null;
+
+function sanitizeMapsKey(raw: unknown): string {
+  return String(raw ?? '')
+    .trim()
+    .replace(/^["']|["']$/g, '')
+    .trim();
+}
+
+async function fetchMapsApiKeyFromSupabase(): Promise<string> {
+  if (cachedDbMapsApiKey !== null) return cachedDbMapsApiKey;
+  if (!pendingDbMapsApiKey) {
+    pendingDbMapsApiKey = (async () => {
+      try {
+        const { data, error } = await supabase
+          .from('configuracion')
+          .select('valor')
+          .eq('clave', 'google_maps_api_key')
+          .maybeSingle();
+        if (!error && data?.valor) {
+          const clean = sanitizeMapsKey(data.valor);
+          if (clean) {
+            cachedDbMapsApiKey = clean;
+            return clean;
+          }
+        }
+      } catch {
+        // Silencioso: se mostrará el respaldo a OpenStreetMap
+      }
+      cachedDbMapsApiKey = '';
+      return '';
+    })();
+  }
+  const result = await pendingDbMapsApiKey;
+  pendingDbMapsApiKey = null;
+  return result;
+}
 
 export interface GoogleMapMappedItem {
   rec: NormalizedEmergencia;
@@ -209,7 +252,12 @@ export default function EmergenciasGoogleMapView({
   onSwitchToOsm,
   getPrecisionLabel,
 }: EmergenciasGoogleMapViewProps) {
-  const apiKey = import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string | undefined;
+  const [apiKey, setApiKey] = useState<string>(
+    () => cachedDbMapsApiKey || ENV_MAPS_API_KEY || ''
+  );
+  const [checkingKey, setCheckingKey] = useState<boolean>(
+    () => cachedDbMapsApiKey === null
+  );
   const [quotaError, setQuotaError] = useState(false);
 
   useEffect(() => {
@@ -218,16 +266,47 @@ export default function EmergenciasGoogleMapView({
     return () => window.removeEventListener('gmp-quota-exceeded', onQuota);
   }, []);
 
+  useEffect(() => {
+    if (cachedDbMapsApiKey !== null) {
+      setApiKey(cachedDbMapsApiKey || ENV_MAPS_API_KEY || '');
+      setCheckingKey(false);
+      return;
+    }
+    let cancelled = false;
+    fetchMapsApiKeyFromSupabase().then((dbKey) => {
+      if (cancelled) return;
+      setApiKey(dbKey || ENV_MAPS_API_KEY || '');
+      setCheckingKey(false);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  if (checkingKey) {
+    return (
+      <div className="w-full h-full flex flex-col items-center justify-center bg-slate-50 p-6 text-center gap-2">
+        <div
+          className="w-6 h-6 rounded-full border-2 border-slate-200 animate-spin"
+          style={{ borderTopColor: accentColor }}
+        />
+        <p className="text-xs font-medium text-slate-600">Cargando Google Maps...</p>
+      </div>
+    );
+  }
+
   if (!apiKey || quotaError) {
     return (
       <div className="w-full h-full flex flex-col items-center justify-center bg-slate-50 p-6 text-center gap-3">
         <p className="text-sm font-semibold text-slate-800">
           {quotaError
-            ? 'Se alcanzó el límite de cuota de Google Maps.'
+            ? 'Google Maps rechazó la clave o alcanzó el límite de cuota.'
             : 'Google Maps no tiene una clave configurada en este entorno.'}
         </p>
         <p className="text-xs text-slate-500 max-w-md">
-          Puedes cambiar instantáneamente a OpenStreetMap gratuito para seguir visualizando todas las emergencias en el mapa.
+          {quotaError
+            ? 'Verifica en Google Cloud Console que la restricción de sitio web incluya este dominio y que Maps JavaScript API esté habilitada.'
+            : 'Puedes cambiar instantáneamente a OpenStreetMap gratuito para seguir visualizando todas las emergencias en el mapa.'}
         </p>
         <button
           type="button"
