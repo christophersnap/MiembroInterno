@@ -11,7 +11,7 @@ import {
 export type PdfOrientation = 'portrait' | 'landscape';
 export type RedesOrientation = 'horizontal' | 'vertical';
 export type RedesImageFormat = 'png' | 'jpg';
-export type MapaTileLayer = 'osm' | 'esri_street' | 'esri_sat' | 'topo';
+export type MapaTileLayer = 'google' | 'osm' | 'esri_street' | 'esri_sat' | 'topo';
 
 export interface EmergenciasReportConfig {
   // Identidad institucional y doble logo

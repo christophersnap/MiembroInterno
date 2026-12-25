@@ -1494,6 +1494,7 @@ export default function DashboardBuilder({ onSaved }: DashboardBuilderProps) {
                                   className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg outline-none focus:border-emerald-600"
                                 >
                                   <option value="">Usar predeterminado de Estadísticas</option>
+                                  <option value="google">Google Maps (Interactivo)</option>
                                   <option value="osm">OpenStreetMap (Calles — Gratis)</option>
                                   <option value="esri_street">Esri Calles (Gratis)</option>
                                   <option value="esri_sat">Esri Satélite (Gratis)</option>

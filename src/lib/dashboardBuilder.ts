@@ -78,7 +78,7 @@ export interface DashboardCardColorSet {
   border?: string;
 }
 
-export type DashboardMapaTileLayer = 'osm' | 'esri_street' | 'esri_sat' | 'topo';
+export type DashboardMapaTileLayer = 'google' | 'osm' | 'esri_street' | 'esri_sat' | 'topo';
 
 export interface DashboardWidgetCustomStyle {
   bgColor?: string;
@@ -225,7 +225,7 @@ export function normalizeEmergenciaWidgetConfig(raw: any): DashboardEmergenciaWi
     'rango_fechas',
     'todo',
   ];
-  const validTileLayers: DashboardMapaTileLayer[] = ['osm', 'esri_street', 'esri_sat', 'topo'];
+  const validTileLayers: DashboardMapaTileLayer[] = ['google', 'osm', 'esri_street', 'esri_sat', 'topo'];
   const metricMode: DashboardEmergenciaMetricMode = validModes.includes(raw.metricMode)
     ? raw.metricMode
     : 'resumen_general';

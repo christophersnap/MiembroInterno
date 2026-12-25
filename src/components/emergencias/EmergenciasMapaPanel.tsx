@@ -18,6 +18,7 @@ import {
 import { NormalizedEmergencia, formatGeneroLabel } from '../../lib/emergenciasStats';
 import { resolveEmergenciaGeoPoint, GeoPoint } from '../../lib/elSalvadorGeo';
 import { MapaTileLayer } from '../../lib/emergenciasReportConfig';
+import EmergenciasGoogleMapView from './EmergenciasGoogleMapView';
 
 export interface MapaCustomStyle {
   bgColor?: string;
@@ -68,37 +69,39 @@ interface MappedItem {
 const EL_SALVADOR_CENTER: [number, number] = [13.7942, -88.8965];
 const EL_SALVADOR_ZOOM = 9;
 
-// Todos los proveedores siguientes son 100% gratuitos y NO requieren API key.
-const TILE_LAYERS: Record<
-  MapaTileLayer,
+// Capas gratuitas de Leaflet (sin API key). Google Maps se renderiza de forma separada en EmergenciasGoogleMapView.
+const LEAFLET_TILE_LAYERS: Record<
+  Exclude<MapaTileLayer, 'google'>,
   { label: string; url: string; attribution: string; maxZoom: number; subdomains?: string }
 > = {
   osm: {
-    label: 'Estándar OSM',
+    label: 'Estándar OSM (Gratis)',
     url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
     attribution: '&copy; OpenStreetMap contributors',
     maxZoom: 19,
   },
   esri_street: {
-    label: 'Calles',
+    label: 'Calles Esri (Gratis)',
     url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
     attribution: 'Tiles &copy; Esri',
     maxZoom: 19,
   },
   esri_sat: {
-    label: 'Satélite',
+    label: 'Satélite Esri (Gratis)',
     url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
     attribution: 'Tiles &copy; Esri',
     maxZoom: 18,
   },
   topo: {
-    label: 'Topográfico',
+    label: 'Topográfico (Gratis)',
     url: 'https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png',
     attribution: '&copy; OpenStreetMap &copy; OpenTopoMap',
     subdomains: 'abc',
     maxZoom: 17,
   },
 };
+
+const HAS_GOOGLE_MAPS_KEY = Boolean(import.meta.env.VITE_GOOGLE_MAPS_API_KEY);
 
 function normStr(v: string): string {
   return String(v || '')
@@ -170,12 +173,18 @@ export default function EmergenciasMapaPanel({
   defaultTileLayer = 'osm',
 }: EmergenciasMapaPanelProps) {
   const [filterMode, setFilterMode] = useState<MapFilterMode>('todos');
-  const [tileLayerKey, setTileLayerKey] = useState<MapaTileLayer>(defaultTileLayer);
+  const [tileLayerKey, setTileLayerKey] = useState<MapaTileLayer>(
+    defaultTileLayer === 'google' && !HAS_GOOGLE_MAPS_KEY ? 'osm' : defaultTileLayer
+  );
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [focusSeq, setFocusSeq] = useState(0);
+  const [resetSeq, setResetSeq] = useState(0);
   const [detailItem, setDetailItem] = useState<MappedItem | null>(null);
   const [rawSearch, setRawSearch] = useState('');
   const [copiedCoords, setCopiedCoords] = useState(false);
+
+  const isGoogleActive = tileLayerKey === 'google' && HAS_GOOGLE_MAPS_KEY;
 
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapInstanceRef = useRef<L.Map | null>(null);
@@ -185,7 +194,9 @@ export default function EmergenciasMapaPanel({
   const itemByIdRef = useRef<Map<string, MappedItem>>(new Map());
 
   useEffect(() => {
-    setTileLayerKey(defaultTileLayer);
+    setTileLayerKey(
+      defaultTileLayer === 'google' && !HAS_GOOGLE_MAPS_KEY ? 'osm' : defaultTileLayer
+    );
   }, [defaultTileLayer]);
 
   const safeRecentHours = Math.max(1, Math.min(720, Math.round(recentHours || 24)));
@@ -314,8 +325,18 @@ export default function EmergenciasMapaPanel({
     itemByIdRef.current = map;
   }, [allMapped]);
 
-  // Inicializar Leaflet una sola vez
+  // Inicializar Leaflet solo cuando NO está activo Google Maps
   useEffect(() => {
+    if (isGoogleActive) {
+      if (mapInstanceRef.current) {
+        mapInstanceRef.current.remove();
+        mapInstanceRef.current = null;
+        tileLayerRef.current = null;
+        markersLayerRef.current = null;
+        markerByIdRef.current.clear();
+      }
+      return;
+    }
     if (!mapContainerRef.current || mapInstanceRef.current) return;
 
     const map = L.map(mapContainerRef.current, {
@@ -358,24 +379,26 @@ export default function EmergenciasMapaPanel({
       markersLayerRef.current = null;
       markerByIdRef.current.clear();
     };
-  }, []);
+  }, [isGoogleActive]);
 
-  // Actualizar capa base gratuita (sin API key) cuando cambia tileLayerKey
+  // Actualizar capa base gratuita (Leaflet) cuando cambia tileLayerKey
   useEffect(() => {
+    if (isGoogleActive) return;
     const map = mapInstanceRef.current;
     if (!map) return;
     if (tileLayerRef.current) {
       map.removeLayer(tileLayerRef.current);
       tileLayerRef.current = null;
     }
-    const cfg = TILE_LAYERS[tileLayerKey] || TILE_LAYERS.osm;
+    const leafletKey = tileLayerKey === 'google' ? 'osm' : tileLayerKey;
+    const cfg = LEAFLET_TILE_LAYERS[leafletKey] || LEAFLET_TILE_LAYERS.osm;
     const tl = L.tileLayer(cfg.url, {
       attribution: cfg.attribution,
       maxZoom: cfg.maxZoom,
       ...(cfg.subdomains ? { subdomains: cfg.subdomains } : {}),
     }).addTo(map);
     tileLayerRef.current = tl;
-  }, [tileLayerKey]);
+  }, [tileLayerKey, isGoogleActive]);
 
   // Reajustar tamaño al cambiar pantalla completa
   useEffect(() => {
@@ -405,8 +428,9 @@ export default function EmergenciasMapaPanel({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isFullscreen, detailItem]);
 
-  // Renderizar pines en el mapa
+  // Renderizar pines en Leaflet
   useEffect(() => {
+    if (isGoogleActive) return;
     const layer = markersLayerRef.current;
     if (!layer) return;
 
@@ -475,10 +499,14 @@ export default function EmergenciasMapaPanel({
       marker.addTo(layer);
       markerByIdRef.current.set(rec.id, marker);
     }
-  }, [allMapped, accentColor, safeRecentHours]);
+  }, [allMapped, accentColor, safeRecentHours, isGoogleActive]);
 
   const handleFocusItem = (item: MappedItem) => {
     setSelectedId(item.rec.id);
+    if (isGoogleActive) {
+      setFocusSeq((n) => n + 1);
+      return;
+    }
     const map = mapInstanceRef.current;
     const marker = markerByIdRef.current.get(item.rec.id);
     if (!map) return;
@@ -492,8 +520,12 @@ export default function EmergenciasMapaPanel({
   };
 
   const handleResetView = () => {
-    mapInstanceRef.current?.setView(EL_SALVADOR_CENTER, EL_SALVADOR_ZOOM, { animate: true });
     setSelectedId(null);
+    if (isGoogleActive) {
+      setResetSeq((n) => n + 1);
+      return;
+    }
+    mapInstanceRef.current?.setView(EL_SALVADOR_CENTER, EL_SALVADOR_ZOOM, { animate: true });
   };
 
   const handleCopyCoords = async (geo: GeoPoint) => {
@@ -581,7 +613,7 @@ export default function EmergenciasMapaPanel({
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-            {/* Selector de capa gratuita (sin API key) */}
+            {/* Selector de proveedor / capa visual */}
             <div className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-300 bg-white text-[11px]">
               <Layers className="w-3.5 h-3.5 text-slate-500 shrink-0" />
               <select
@@ -590,9 +622,12 @@ export default function EmergenciasMapaPanel({
                 onChange={(e) => setTileLayerKey(e.target.value as MapaTileLayer)}
                 className="bg-transparent text-slate-700 font-medium focus:outline-none cursor-pointer"
               >
-                {(Object.keys(TILE_LAYERS) as MapaTileLayer[]).map((k) => (
+                {HAS_GOOGLE_MAPS_KEY && (
+                  <option value="google">Google Maps</option>
+                )}
+                {(Object.keys(LEAFLET_TILE_LAYERS) as Array<Exclude<MapaTileLayer, 'google'>>).map((k) => (
                   <option key={k} value={k}>
-                    {TILE_LAYERS[k].label}
+                    {LEAFLET_TILE_LAYERS[k].label}
                   </option>
                 ))}
               </select>
@@ -700,7 +735,28 @@ export default function EmergenciasMapaPanel({
           <div
             className={`lg:col-span-8 relative rounded-xl border border-slate-200 overflow-hidden bg-slate-100 ${mapHeightClass}`}
           >
-            <div ref={mapContainerRef} className="w-full h-full" />
+            {isGoogleActive ? (
+              <EmergenciasGoogleMapView
+                items={allMapped}
+                selectedId={selectedId}
+                focusSeq={focusSeq}
+                resetSeq={resetSeq}
+                accentColor={accentColor}
+                recentHours={safeRecentHours}
+                onSelectMarker={(id) => setSelectedId(id)}
+                onOpenDetail={(gmItem) => {
+                  const found = itemByIdRef.current.get(gmItem.rec.id);
+                  if (found) {
+                    setRawSearch('');
+                    setDetailItem(found);
+                  }
+                }}
+                onSwitchToOsm={() => setTileLayerKey('osm')}
+                getPrecisionLabel={getPrecisionLabel}
+              />
+            ) : (
+              <div ref={mapContainerRef} className="w-full h-full" />
+            )}
             {truncatedCount > 0 && (
               <div className="absolute bottom-2 left-2 z-[400] px-2.5 py-1 rounded-md bg-white/95 border border-slate-200 text-[10px] text-slate-600 shadow-xs">
                 Mostrando los {safeMaxMarkers.toLocaleString('es-SV')} pines más recientes ({truncatedCount.toLocaleString('es-SV')} anteriores omitidos).

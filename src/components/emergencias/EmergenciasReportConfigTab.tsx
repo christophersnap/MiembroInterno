@@ -1288,7 +1288,7 @@ export default function EmergenciasReportConfigTab({
           </div>
           <div>
             <h3 className="text-sm font-semibold text-slate-900">
-              Mapa Geográfico en Vivo (sin API key requerida)
+              Mapa Geográfico en Vivo (Google Maps / OpenStreetMap)
             </h3>
             <p className="text-xs text-slate-500">
               Define cuántos registros y qué rango de horas se consideran «Recientes», el límite de pines en el mapa y el estilo visual base.
@@ -1392,12 +1392,13 @@ export default function EmergenciasReportConfigTab({
               onChange={(e) => updateField('mapaTileLayer', e.target.value as MapaTileLayer)}
               className="w-full px-2.5 py-2 text-xs bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-emerald-600"
             >
+              <option value="google">Google Maps (Interactivo)</option>
               <option value="osm">OpenStreetMap (Estándar gratuito)</option>
               <option value="esri_street">Esri World Street Map (Calles)</option>
               <option value="esri_sat">Esri World Imagery (Satélite)</option>
               <option value="topo">OpenTopoMap (Topográfico)</option>
             </select>
-            <p className="text-[10px] text-slate-400">Todos gratuitos, sin API key</p>
+            <p className="text-[10px] text-slate-400">Puedes alternar en vivo entre Google Maps y capas gratuitas</p>
           </div>
         </div>
       </section>
