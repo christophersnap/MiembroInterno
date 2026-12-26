@@ -14,11 +14,13 @@ import {
   Loader2,
   Eye,
   MapPin,
+  Filter,
 } from 'lucide-react';
 import { useSettings } from '../../contexts/SettingsContext';
 import { formatFechaHoraSV } from '../../utils/dateUtils';
 import {
   DEFAULT_REPORT_CONFIG,
+  DefaultFilterPreset,
   EmergenciasReportConfig,
   MapaTileLayer,
   PdfOrientation,
@@ -1278,6 +1280,92 @@ export default function EmergenciasReportConfigTab({
             })}
           </div>
         </div>
+      </section>
+
+      {/* Filtro fijo inicial de Estadísticas (optimización de carga API) */}
+      <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+        <div className="flex items-start gap-2.5">
+          <div className="w-8 h-8 rounded-lg bg-emerald-50 border border-emerald-100 flex items-center justify-center shrink-0 mt-0.5">
+            <Filter className="w-4 h-4 text-emerald-700" />
+          </div>
+          <div>
+            <h3 className="text-sm font-semibold text-slate-900">
+              Filtro fijo inicial de Estadísticas
+            </h3>
+            <p className="text-xs text-slate-500">
+              Define qué período cargar por defecto al entrar a Estadísticas (por ejemplo año actual o últimos 30 días) para evitar consultas lentas a toda la base.
+            </p>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+          <div className="space-y-1">
+            <label className="block text-xs font-medium text-slate-700">
+              Período predeterminado
+            </label>
+            <select
+              value={config.defaultFilterPreset || 'todo'}
+              onChange={(e) =>
+                updateField('defaultFilterPreset', e.target.value as DefaultFilterPreset)
+              }
+              className="w-full px-2.5 py-2 text-xs bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-emerald-600"
+            >
+              <option value="todo">Toda la base (sin filtro)</option>
+              <option value="hoy">Último día / Hoy</option>
+              <option value="ultimas_24h">Últimas 24 horas</option>
+              <option value="ultimos_7d">Últimos 7 días</option>
+              <option value="ultimos_30d">Últimos 30 días</option>
+              <option value="este_mes">Mes actual</option>
+              <option value="mes_anterior">Mes anterior</option>
+              <option value="este_anio">Año actual</option>
+              <option value="anio_anterior">Año anterior</option>
+              <option value="rango_fijo">Rango de fechas fijo</option>
+            </select>
+          </div>
+
+          {config.defaultFilterPreset === 'rango_fijo' && (
+            <>
+              <div className="space-y-1">
+                <label className="block text-xs font-medium text-slate-700">
+                  Fecha inicio fija
+                </label>
+                <input
+                  type="date"
+                  value={config.defaultFechaInicio || ''}
+                  onChange={(e) => updateField('defaultFechaInicio', e.target.value)}
+                  className="w-full px-2.5 py-2 text-xs bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-emerald-600"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="block text-xs font-medium text-slate-700">
+                  Fecha fin fija
+                </label>
+                <input
+                  type="date"
+                  value={config.defaultFechaFin || ''}
+                  onChange={(e) => updateField('defaultFechaFin', e.target.value)}
+                  className="w-full px-2.5 py-2 text-xs bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-emerald-600"
+                />
+              </div>
+            </>
+          )}
+        </div>
+
+        <label className="flex items-start gap-2.5 pt-1 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={config.defaultSendToApi !== false}
+            onChange={(e) => updateField('defaultSendToApi', e.target.checked)}
+            disabled={config.defaultFilterPreset === 'todo'}
+            className="mt-0.5 rounded border-slate-300 text-emerald-700 focus:ring-emerald-600 disabled:opacity-50"
+          />
+          <span className="text-xs text-slate-700 leading-relaxed">
+            Enviar el rango de fechas directamente a la API al abrir (si la API soporta filtrado remoto, reduce el tiempo de carga).
+            <span className="block text-[11px] text-slate-500">
+              Cualquier usuario puede cambiar el filtro temporalmente en la vista principal o volver a este ajuste con «Restablecer».
+            </span>
+          </span>
+        </label>
       </section>
 
       {/* Ajustes del Mapa Geográfico en Vivo */}

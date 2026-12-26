@@ -1050,8 +1050,63 @@ export default function EmergenciasPdfReportModal({
             String(secIdx++),
             'Desglose de Campos Adicionales de la API',
             `${extraSummaries.length} columna(s) seleccionada(s) en Campos de la API`,
-            42
+            54
           );
+
+          // Bloques resumen visuales (2 tarjetas por fila) para lectura rápida
+          const blockCols = orientation === 'landscape' ? 3 : 2;
+          const blockGap = 3.5;
+          const blockW = (contentW - blockGap * (blockCols - 1)) / blockCols;
+          const blockH = 22;
+
+          for (let i = 0; i < extraSummaries.length; i += blockCols) {
+            ensureSpace(blockH + 4);
+            const rowItems = extraSummaries.slice(i, i + blockCols);
+            rowItems.forEach((es, idx) => {
+              const bx = marginX + idx * (blockW + blockGap);
+              doc.setFillColor(...PRIMARY_SOFT);
+              doc.setDrawColor(...PRIMARY_BORDER);
+              doc.roundedRect(bx, y, blockW, blockH, 1.8, 1.8, 'FD');
+
+              doc.setFillColor(...PRIMARY);
+              doc.roundedRect(bx, y, blockW, 1.4, 0.7, 0.7, 'F');
+
+              doc.setFont('helvetica', 'bold');
+              doc.setFontSize(7.6);
+              doc.setTextColor(...PRIMARY);
+              const titleText = doc.splitTextToSize(es.label.toUpperCase(), blockW - 5)[0] || es.label;
+              doc.text(titleText, bx + 2.5, y + 5.5);
+
+              doc.setFont('helvetica', 'bold');
+              doc.setFontSize(10.2);
+              doc.setTextColor(...SLATE_900);
+              const mainStat = es.isNumeric
+                ? `Suma: ${fmtInt(es.numericSum || 0)}`
+                : es.topValues[0]
+                ? `${es.topValues[0].label.slice(0, 28)} (${fmtInt(es.topValues[0].count)})`
+                : 'Sin datos';
+              doc.text(doc.splitTextToSize(mainStat, blockW - 5)[0] || mainStat, bx + 2.5, y + 11.2);
+
+              doc.setFont('helvetica', 'normal');
+              doc.setFontSize(6.8);
+              doc.setTextColor(...SLATE_600);
+              const metaLine = es.isNumeric
+                ? `${fmtInt(es.nonEmptyCount)} datos (${es.coveragePct.toFixed(0)}%) · Prom: ${(es.numericAvg || 0).toFixed(1)}`
+                : `${fmtInt(es.nonEmptyCount)} datos (${es.coveragePct.toFixed(0)}%) · ${fmtInt(es.uniqueCount)} únicos`;
+              doc.text(metaLine, bx + 2.5, y + 15.8);
+
+              if (!es.isNumeric && es.topValues.length > 1) {
+                const subTop = es.topValues
+                  .slice(1, 3)
+                  .map((v) => `${v.label.slice(0, 14)}: ${fmtInt(v.count)}`)
+                  .join('  ·  ');
+                doc.setFontSize(6.3);
+                doc.text(doc.splitTextToSize(subTop, blockW - 5)[0] || subTop, bx + 2.5, y + 19.6);
+              }
+            });
+            y += blockH + 4;
+          }
+          y += 1.5;
 
           for (const extraSum of extraSummaries) {
             const subLabel = extraSum.isNumeric

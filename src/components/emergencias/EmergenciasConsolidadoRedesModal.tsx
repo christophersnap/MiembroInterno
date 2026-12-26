@@ -146,6 +146,23 @@ function truncateText(ctx: CanvasRenderingContext2D, text: string, maxW: number)
   return lo > 0 ? clean.slice(0, lo) + '…' : '…';
 }
 
+function fitFontSize(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxW: number,
+  maxFont: number,
+  minFont: number,
+  weight: string | number = 700
+): number {
+  const clean = String(text || '').trim();
+  if (!clean || maxW <= 8) return minFont;
+  for (let size = maxFont; size >= minFont; size -= 0.5) {
+    ctx.font = `${weight} ${size}px ${FONT_STACK}`;
+    if (ctx.measureText(clean).width <= maxW) return size;
+  }
+  return minFont;
+}
+
 function wrapTextLines(
   ctx: CanvasRenderingContext2D,
   text: string,
@@ -346,10 +363,13 @@ function drawRankingCard(
   ctx.arc(x + padX + 5, y + padTop + 7, 5, 0, Math.PI * 2);
   ctx.fill();
 
+  const titleMaxW = w - padX * 2 - 72;
+  const titleText = title;
+  const titleFont = fitFontSize(ctx, titleText, titleMaxW, compact ? 13.5 : 14.5, 10.5, 700);
   ctx.fillStyle = titleColor;
-  ctx.font = `700 ${compact ? 13.5 : 14.5}px ${FONT_STACK}`;
+  ctx.font = `700 ${titleFont}px ${FONT_STACK}`;
   ctx.textAlign = 'left';
-  ctx.fillText(truncateText(ctx, title, w - padX * 2 - 72), x + padX + 18, y + padTop + 12);
+  ctx.fillText(truncateText(ctx, titleText, titleMaxW), x + padX + 18, y + padTop + 12);
 
   ctx.fillStyle = getMutedColorForSurface(cardBg, subTextColor);
   ctx.font = `600 10.5px ${FONT_STACK}`;
@@ -383,11 +403,13 @@ function drawRankingCard(
     const countStr = fmtInt(item.count);
     ctx.font = `800 ${compact ? 12.5 : 13.5}px ${FONT_STACK}`;
     const countW = ctx.measureText(countStr).width + 24;
+    const labelMaxW = Math.max(40, w - padX * 2 - countW - 8);
+    const labelFont = fitFontSize(ctx, item.label, labelMaxW, compact ? 12 : 12.5, 9.5, 600);
 
     ctx.fillStyle = textColor;
-    ctx.font = `600 ${compact ? 12 : 12.5}px ${FONT_STACK}`;
+    ctx.font = `600 ${labelFont}px ${FONT_STACK}`;
     ctx.textAlign = 'left';
-    const labelText = truncateText(ctx, item.label, w - padX * 2 - countW - 8);
+    const labelText = truncateText(ctx, item.label, labelMaxW);
     ctx.fillText(labelText, x + padX + 9, ry + rowH * 0.66);
 
     ctx.fillStyle = textColor;
@@ -454,25 +476,28 @@ function drawHeroMetricCard(
   ctx.fillStyle = accent;
   ctx.fill();
 
-  // Título con espacio amplio
+  // Título con ajuste automático
+  const heroTitleText = title.toUpperCase();
+  const heroTitleFont = fitFontSize(ctx, heroTitleText, w - 40, 13, 10, 700);
   ctx.textAlign = 'left';
   ctx.fillStyle = titleColor;
-  ctx.font = `700 13px ${FONT_STACK}`;
-  ctx.fillText(truncateText(ctx, title.toUpperCase(), w - 40), x + 20, y + 36);
+  ctx.font = `700 ${heroTitleFont}px ${FONT_STACK}`;
+  ctx.fillText(truncateText(ctx, heroTitleText, w - 40), x + 20, y + 36);
 
-  // Total principal
+  // Total principal responsive
   const totalStr = fmtInt(total);
-  const totalFont = totalStr.length >= 6 ? 40 : 45;
+  const totalFont = fitFontSize(ctx, totalStr, w - 40, h < 230 ? 38 : 44, 24, 800);
   ctx.fillStyle = accent;
   ctx.font = `800 ${totalFont}px ${FONT_STACK}`;
-  ctx.fillText(totalStr, x + 20, y + 83);
+  const totalY = h < 230 ? y + 74 : y + 81;
+  ctx.fillText(totalStr, x + 20, totalY);
 
-  // Grilla de sub-cuadros internos con amplia separación vertical
+  // Grilla de sub-cuadros internos con texto envuelto hasta 2 líneas
   const cols = subCols || Math.min(subs.length, 4);
   const rowsCount = Math.ceil(subs.length / cols);
-  const gridTop = y + 98;
-  const gridH = Math.max(60, h - 114);
-  const gap = 10;
+  const gridTop = h < 230 ? y + 86 : y + 96;
+  const gridH = Math.max(54, h - (gridTop - y) - 14);
+  const gap = 8;
   const tileW = (w - 40 - gap * (cols - 1)) / cols;
   const tileH = (gridH - gap * (rowsCount - 1)) / rowsCount;
 
@@ -496,22 +521,33 @@ function drawHeroMetricCard(
     ctx.lineWidth = 1;
     ctx.stroke();
 
-    const labelY = rowsCount === 1 ? ty + Math.min(34, tileH * 0.34) : ty + 21;
+    const innerTextW = Math.max(24, tileW - 16);
+    const baseLabelFont = rowsCount === 1 ? 11.5 : 10.5;
     ctx.textAlign = 'left';
     ctx.fillStyle = innerDark
       ? titleColor === cardBg
         ? 'rgba(241,245,249,0.85)'
         : titleColor
       : subTextColor;
-    ctx.font = `600 ${rowsCount === 1 ? 12 : 11}px ${FONT_STACK}`;
-    const lbl = truncateText(ctx, s.label, tileW - 20);
-    ctx.fillText(lbl, tx + 11, labelY);
+    ctx.font = `600 ${baseLabelFont}px ${FONT_STACK}`;
+    let lines = wrapTextLines(ctx, s.label, innerTextW, 2);
+    if (lines.length === 2 && (lines[1].endsWith('…') || lines[1].length > 16)) {
+      ctx.font = `600 9.5px ${FONT_STACK}`;
+      lines = wrapTextLines(ctx, s.label, innerTextW, 2);
+    }
+    const lineStep = 11.5;
+    const firstLineY = rowsCount === 1 ? ty + Math.min(28, tileH * 0.28) : ty + 16;
+    lines.forEach((ln, li) => {
+      ctx.fillText(ln, tx + 9, firstLineY + li * lineStep);
+    });
 
-    const valFont = rowsCount === 1 ? 30 : tileH < 60 ? 19 : 22;
-    const valY = rowsCount === 1 ? ty + tileH - 26 : ty + tileH - 12;
+    const valStr = fmtInt(s.count);
+    const maxValFont = rowsCount === 1 ? 28 : tileH < 56 ? 18 : 21;
+    const valFont = fitFontSize(ctx, valStr, innerTextW, maxValFont, 13, 800);
+    const valY = rowsCount === 1 ? ty + tileH - 20 : ty + tileH - 10;
     ctx.fillStyle = textColor;
     ctx.font = `800 ${valFont}px ${FONT_STACK}`;
-    ctx.fillText(fmtInt(s.count), tx + 11, valY);
+    ctx.fillText(valStr, tx + 9, valY);
   });
 
   ctx.restore();
@@ -562,24 +598,49 @@ function drawMicroTile(
   ctx.fillStyle = accent;
   ctx.fill();
 
+  const innerW = Math.max(40, w - 28);
   ctx.textAlign = 'left';
   ctx.fillStyle = titleColor;
-  ctx.font = `700 11.5px ${FONT_STACK}`;
-  ctx.fillText(truncateText(ctx, title.toUpperCase(), w - 32), x + 16, y + 38);
+  const titleUpper = title.toUpperCase();
+  let titleFont = fitFontSize(ctx, titleUpper, innerW, 11.5, 9.2, 700);
+  ctx.font = `700 ${titleFont}px ${FONT_STACK}`;
+  let titleLines =
+    ctx.measureText(titleUpper).width <= innerW
+      ? [titleUpper]
+      : wrapTextLines(ctx, titleUpper, innerW, 2);
+  if (titleLines.length > 1) {
+    titleFont = Math.min(titleFont, 10);
+    ctx.font = `700 ${titleFont}px ${FONT_STACK}`;
+    titleLines = wrapTextLines(ctx, titleUpper, innerW, 2);
+  }
+  const titleStartY = y + 32;
+  titleLines.forEach((ln, li) => {
+    ctx.fillText(ln, x + 14, titleStartY + li * 11.5);
+  });
 
   const valStr = fmtInt(value);
-  const baseFont = valStr.length >= 5 ? 32 : 38;
+  const maxBaseFont = h < 140 ? 31 : 36;
+  const valFont = fitFontSize(ctx, valStr, innerW, showCaption ? maxBaseFont : maxBaseFont + 6, 20, 800);
   ctx.fillStyle = textColor;
   if (showCaption && caption.trim()) {
-    ctx.font = `800 ${baseFont}px ${FONT_STACK}`;
-    ctx.fillText(valStr, x + 16, y + Math.round(h * 0.62));
+    ctx.font = `800 ${valFont}px ${FONT_STACK}`;
+    const numY = titleLines.length > 1 ? Math.max(y + 78, y + Math.round(h * 0.62)) : y + Math.round(h * 0.60);
+    ctx.fillText(valStr, x + 14, numY);
 
     ctx.fillStyle = cardDark ? 'rgba(241,245,249,0.78)' : subTextColor;
-    ctx.font = `600 10.5px ${FONT_STACK}`;
-    ctx.fillText(truncateText(ctx, caption, w - 32), x + 16, y + h - 16);
+    const capFont = fitFontSize(ctx, caption, innerW, 10.2, 8.6, 600);
+    ctx.font = `600 ${capFont}px ${FONT_STACK}`;
+    const capLines =
+      ctx.measureText(caption).width <= innerW
+        ? [caption]
+        : wrapTextLines(ctx, caption, innerW, 2);
+    const capStartY = capLines.length > 1 ? y + h - 22 : y + h - 12;
+    capLines.forEach((cl, ci) => {
+      ctx.fillText(cl, x + 14, capStartY + ci * 10.5);
+    });
   } else {
-    ctx.font = `800 ${Math.min(44, baseFont + 5)}px ${FONT_STACK}`;
-    ctx.fillText(valStr, x + 16, y + Math.round(h * 0.72));
+    ctx.font = `800 ${valFont}px ${FONT_STACK}`;
+    ctx.fillText(valStr, x + 14, y + Math.round(h * 0.72));
   }
   ctx.restore();
 }
@@ -628,22 +689,26 @@ function drawFallecidosBar(
   ctx.fillStyle = accentColor;
   ctx.fill();
 
+  const fTitleFont = fitFontSize(ctx, 'FALLECIDOS TOTAL', leftW - 28, 12.5, 9.5, 700);
   ctx.fillStyle = titleColor;
-  ctx.font = `700 12.5px ${FONT_STACK}`;
+  ctx.font = `700 ${fTitleFont}px ${FONT_STACK}`;
   ctx.textAlign = 'left';
-  ctx.fillText('FALLECIDOS TOTAL', x + 22, y + 41);
+  ctx.fillText('FALLECIDOS TOTAL', x + 22, y + 36);
 
+  const fTotalStr = fmtInt(total);
+  const fTotalFont = fitFontSize(ctx, fTotalStr, leftW - 28, h < 130 ? 38 : 46, 24, 800);
   ctx.fillStyle = textColor;
   if (showSubtext) {
-    ctx.font = `800 48px ${FONT_STACK}`;
-    ctx.fillText(fmtInt(total), x + 22, y + Math.round(h * 0.67));
+    ctx.font = `800 ${fTotalFont}px ${FONT_STACK}`;
+    ctx.fillText(fTotalStr, x + 22, y + Math.round(h * 0.66));
 
     ctx.fillStyle = isBgDark ? 'rgba(203,213,225,0.82)' : 'rgba(71,85,105,0.9)';
-    ctx.font = `500 11.5px ${FONT_STACK}`;
-    ctx.fillText('Incluye recuperaciones', x + 22, y + h - 16);
+    const subFont = fitFontSize(ctx, 'Incluye recuperaciones', leftW - 28, 11.2, 9, 500);
+    ctx.font = `500 ${subFont}px ${FONT_STACK}`;
+    ctx.fillText(truncateText(ctx, 'Incluye recuperaciones', leftW - 28), x + 22, y + h - 14);
   } else {
-    ctx.font = `800 54px ${FONT_STACK}`;
-    ctx.fillText(fmtInt(total), x + 22, y + Math.round(h * 0.76));
+    ctx.font = `800 ${Math.min(52, fTotalFont + 4)}px ${FONT_STACK}`;
+    ctx.fillText(fTotalStr, x + 22, y + Math.round(h * 0.74));
   }
 
   // Sub-cuadros internos estilizados
@@ -651,8 +716,8 @@ function drawFallecidosBar(
   const rightW = w - leftW - 28;
   const gap = 10;
   const boxW = (rightW - gap * (subs.length - 1)) / Math.max(1, subs.length);
-  const boxH = h - 32;
-  const boxY = y + 16;
+  const boxH = h - 28;
+  const boxY = y + 14;
   const innerBorder = isDarkHex(innerBg) ? 'rgba(255,255,255,0.12)' : 'rgba(15,23,42,0.10)';
 
   subs.forEach((s, idx) => {
@@ -664,14 +729,25 @@ function drawFallecidosBar(
     ctx.lineWidth = 1;
     ctx.stroke();
 
+    const lblMaxW = Math.max(24, boxW - 14);
+    const lblText = s.label.toUpperCase();
     ctx.textAlign = 'center';
     ctx.fillStyle = titleColor;
-    ctx.font = `700 11.5px ${FONT_STACK}`;
-    ctx.fillText(truncateText(ctx, s.label.toUpperCase(), boxW - 14), bx + boxW / 2, boxY + 34);
+    const lblFont = fitFontSize(ctx, lblText, lblMaxW, 11, 8.8, 700);
+    ctx.font = `700 ${lblFont}px ${FONT_STACK}`;
+    const lblLines =
+      ctx.measureText(lblText).width <= lblMaxW
+        ? [lblText]
+        : wrapTextLines(ctx, lblText, lblMaxW, 2);
+    lblLines.forEach((ln, li) => {
+      ctx.fillText(ln, bx + boxW / 2, boxY + (lblLines.length > 1 ? 22 : 28) + li * 11);
+    });
 
+    const bValStr = fmtInt(s.count);
+    const bValFont = fitFontSize(ctx, bValStr, lblMaxW, h < 130 ? 26 : 31, 16, 800);
     ctx.fillStyle = textColor;
-    ctx.font = `800 32px ${FONT_STACK}`;
-    ctx.fillText(fmtInt(s.count), bx + boxW / 2, boxY + boxH - 26);
+    ctx.font = `800 ${bValFont}px ${FONT_STACK}`;
+    ctx.fillText(bValStr, bx + boxW / 2, boxY + boxH - (h < 130 ? 16 : 22));
   });
 
   ctx.restore();
@@ -808,21 +884,35 @@ function drawExtraFieldsStrip(
 
   drawCard(ctx, x, y, w, h, 16, cardBg, getCardBorder(cardBg, darkMode), darkMode);
   ctx.save();
-  const visible = fields.slice(0, 4);
-  const gap = 10;
-  const colW = (w - 28 - gap * (visible.length - 1)) / visible.length;
+  const visible = fields.slice(0, 6);
+  const cols = visible.length;
+  const gap = 12;
+  const padX = 16;
+  const colW = (w - padX * 2 - gap * (cols - 1)) / cols;
   const cardDark = isDarkHex(cardBg);
-  const muted = cardDark ? 'rgba(203,213,225,0.82)' : subTextColor;
+  const muted = cardDark ? 'rgba(203,213,225,0.84)' : subTextColor;
+  const innerBg = cardDark ? 'rgba(255,255,255,0.06)' : hexToRgba(accentColor, 0.055);
+  const innerBorder = cardDark ? 'rgba(255,255,255,0.12)' : hexToRgba(accentColor, 0.18);
+  const isTall = h >= 82;
 
   visible.forEach((f, idx) => {
-    const cx = x + 14 + idx * (colW + gap);
-    const valStr = f.isNumeric
-      ? `Total: ${fmtInt(f.numericSum || 0)} · Prom: ${(f.numericAvg || 0).toFixed(1)}`
-      : f.topValues[0]
-      ? `${f.topValues[0].label} (${fmtInt(f.topValues[0].count)})`
-      : 'Sin datos';
+    const cx = x + padX + idx * (colW + gap);
+    const cy = y + (isTall ? 10 : 6);
+    const ch = h - (isTall ? 20 : 12);
 
-    if (idx > 0) {
+    if (isTall) {
+      roundedRectPath(ctx, cx, cy, colW, ch, 12);
+      ctx.fillStyle = innerBg;
+      ctx.fill();
+      ctx.strokeStyle = innerBorder;
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      // Franja lateral de acento
+      roundedRectPath(ctx, cx + 10, cy + 9, 28, 3.5, 2);
+      ctx.fillStyle = accentColor;
+      ctx.fill();
+    } else if (idx > 0) {
       ctx.strokeStyle = cardDark ? 'rgba(255,255,255,0.12)' : 'rgba(15,23,42,0.08)';
       ctx.lineWidth = 1;
       ctx.beginPath();
@@ -831,23 +921,51 @@ function drawExtraFieldsStrip(
       ctx.stroke();
     }
 
+    const tx = isTall ? cx + 10 : cx;
+    const textW = Math.max(40, colW - (isTall ? 20 : 6));
+    const valStr = f.isNumeric
+      ? `Suma: ${fmtInt(f.numericSum || 0)}`
+      : f.topValues[0]
+      ? `${f.topValues[0].label} (${fmtInt(f.topValues[0].count)})`
+      : 'Sin datos';
+
     ctx.textAlign = 'left';
     ctx.fillStyle = accentColor;
-    ctx.font = `700 10.5px ${FONT_STACK}`;
-    ctx.fillText(truncateText(ctx, f.label.toUpperCase(), colW - 6), cx, y + 19);
+    const lblText = f.label.toUpperCase();
+    const lblFont = fitFontSize(ctx, lblText, textW, isTall ? 11 : 10, 8.8, 700);
+    ctx.font = `700 ${lblFont}px ${FONT_STACK}`;
+    ctx.fillText(truncateText(ctx, lblText, textW), tx, isTall ? cy + 26 : y + 18);
 
     ctx.fillStyle = textColor;
-    ctx.font = `700 12.5px ${FONT_STACK}`;
-    ctx.fillText(truncateText(ctx, valStr, colW - 6), cx, y + 36);
+    const valFont = fitFontSize(ctx, valStr, textW, isTall ? 14 : 12, 10, 800);
+    ctx.font = `800 ${valFont}px ${FONT_STACK}`;
+    ctx.fillText(truncateText(ctx, valStr, textW), tx, isTall ? cy + 46 : y + 35);
 
-    if (f.topValues.length > 1 && !f.isNumeric) {
+    if (isTall) {
       ctx.fillStyle = muted;
-      ctx.font = `500 10px ${FONT_STACK}`;
+      const metaStr = f.isNumeric
+        ? `Prom: ${(f.numericAvg || 0).toFixed(1)} · ${fmtInt(f.nonEmptyCount)} datos (${f.coveragePct.toFixed(0)}%)`
+        : f.topValues.length > 1
+        ? f.topValues
+            .slice(1, 3)
+            .map((v) => `${v.label}: ${fmtInt(v.count)}`)
+            .join(' · ')
+        : `${fmtInt(f.nonEmptyCount)} datos (${f.coveragePct.toFixed(0)}%)`;
+      const metaFont = fitFontSize(ctx, metaStr, textW, 10.5, 8.5, 500);
+      ctx.font = `500 ${metaFont}px ${FONT_STACK}`;
+      const metaLines = wrapTextLines(ctx, metaStr, textW, 2);
+      metaLines.forEach((ln, li) => {
+        ctx.fillText(ln, tx, cy + 64 + li * 11.5);
+      });
+    } else if (f.topValues.length > 1 && !f.isNumeric) {
+      ctx.fillStyle = muted;
       const secondary = f.topValues
         .slice(1, 3)
         .map((v) => `${v.label}: ${fmtInt(v.count)}`)
         .join(' · ');
-      ctx.fillText(truncateText(ctx, secondary, colW - 6), cx, y + 50);
+      const secFont = fitFontSize(ctx, secondary, textW, 10, 8.5, 500);
+      ctx.font = `500 ${secFont}px ${FONT_STACK}`;
+      ctx.fillText(truncateText(ctx, secondary, textW), tx, y + 49);
     }
   });
   ctx.restore();
@@ -981,37 +1099,31 @@ async function renderConsolidadoCanvas(
       darkMode
     );
 
-    // Títulos institucionales
+    // Títulos institucionales (auto-escalado responsive para no cortar textos largos)
     const titleStartX = config.mostrarLogoIzquierdo ? pad + logoSize + 24 : pad;
     const titleMaxW = Math.max(360, heroX - titleStartX - 24);
 
     ctx.save();
     ctx.textAlign = 'left';
+    const instLine = `${config.institucionNombre || 'CRUZ VERDE SALVADOREÑA'} · ${config.subtituloInstitucional || 'CENTRO ESTADÍSTICO DE EMERGENCIAS'}`.toUpperCase();
+    const instFont = fitFontSize(ctx, instLine, titleMaxW, 13.5, 10, 800);
     ctx.fillStyle = config.redesColorPrimario;
-    ctx.font = `800 13.5px ${FONT_STACK}`;
-    ctx.fillText(
-      truncateText(
-        ctx,
-        `${config.institucionNombre || 'CRUZ VERDE SALVADOREÑA'} · ${config.subtituloInstitucional || 'CENTRO ESTADÍSTICO DE EMERGENCIAS'}`.toUpperCase(),
-        titleMaxW
-      ),
-      titleStartX,
-      headY + 28
-    );
+    ctx.font = `800 ${instFont}px ${FONT_STACK}`;
+    ctx.fillText(truncateText(ctx, instLine, titleMaxW), titleStartX, headY + 26);
 
+    const mainTitleStr = title || config.redesTitulo;
+    const mainTitleFont = fitFontSize(ctx, mainTitleStr, titleMaxW, 33, 20, 800);
     ctx.fillStyle = config.redesColorTitulos || config.redesColorTexto;
-    ctx.font = `800 33px ${FONT_STACK}`;
-    ctx.fillText(
-      truncateText(ctx, title || config.redesTitulo, titleMaxW),
-      titleStartX,
-      headY + 69
-    );
+    ctx.font = `800 ${mainTitleFont}px ${FONT_STACK}`;
+    ctx.fillText(truncateText(ctx, mainTitleStr, titleMaxW), titleStartX, headY + 67);
 
     const subStr = subtitle.trim() || config.redesSubtitulo;
     let chipEndX = titleStartX;
     if (subStr) {
-      ctx.font = `700 12.5px ${FONT_STACK}`;
-      const chipText = truncateText(ctx, subStr.toUpperCase(), titleMaxW * 0.5);
+      const subUpper = subStr.toUpperCase();
+      const chipFont = fitFontSize(ctx, subUpper, titleMaxW * 0.48, 12.2, 9.5, 700);
+      ctx.font = `700 ${chipFont}px ${FONT_STACK}`;
+      const chipText = truncateText(ctx, subUpper, titleMaxW * 0.48);
       const chipW = ctx.measureText(chipText).width + 24;
       roundedRectPath(ctx, titleStartX, headY + 84, chipW, 28, 14);
       ctx.fillStyle = hexToRgba(config.redesColorPrimario, darkMode ? 0.24 : 0.12);
@@ -1021,19 +1133,18 @@ async function renderConsolidadoCanvas(
       chipEndX = titleStartX + chipW + 14;
     }
 
-    ctx.fillStyle = config.redesColorTextoSecundario;
-    ctx.font = `600 12.5px ${FONT_STACK}`;
+    const metaStr = `${data.dateRange.shortLabel}  ·  ${updatedText}`;
     const remainingW = Math.max(120, titleStartX + titleMaxW - chipEndX);
-    ctx.fillText(
-      truncateText(ctx, `${data.dateRange.shortLabel}  ·  ${updatedText}`, remainingW),
-      chipEndX,
-      headY + 102
-    );
+    const metaFont = fitFontSize(ctx, metaStr, remainingW, 12.2, 9.2, 600);
+    ctx.fillStyle = config.redesColorTextoSecundario;
+    ctx.font = `600 ${metaFont}px ${FONT_STACK}`;
+    ctx.fillText(truncateText(ctx, metaStr, remainingW), chipEndX, headY + 102);
     ctx.restore();
 
-    // --- CUERPO PRINCIPAL (y=156, h=782) ---
-    const bodyY = 156;
-    const bodyH = 782;
+    // --- CUERPO PRINCIPAL (se ajusta si hay bloques de campos extra visibles) ---
+    const hasExtraFields = extraFields.length > 0;
+    const bodyY = 152;
+    const bodyH = hasExtraFields ? 696 : 786;
     const leftColW = 424;
     const rightColW = 468;
     const centerColX = pad + leftColW + gap;
@@ -1165,11 +1276,29 @@ async function renderConsolidadoCanvas(
       });
     }
 
-    // 2) COLUMNA CENTRAL: Bento Principal (espaciado calibrado sin choques)
+    // 2) COLUMNA CENTRAL: Bento Principal (alturas proporcionales según si hay campos extra)
     const halfCenterW = (centerColW - gap) / 2;
-    const row1H = config.redesMostrarFallecidos ? 256 : 286;
-    const row2H = config.redesMostrarFallecidos ? 170 : 204;
-    const row3H = config.redesMostrarFallecidos ? 152 : 184;
+    const row1H = hasExtraFields
+      ? config.redesMostrarFallecidos
+        ? 226
+        : 256
+      : config.redesMostrarFallecidos
+      ? 256
+      : 286;
+    const row2H = hasExtraFields
+      ? config.redesMostrarFallecidos
+        ? 148
+        : 184
+      : config.redesMostrarFallecidos
+      ? 170
+      : 204;
+    const row3H = hasExtraFields
+      ? config.redesMostrarFallecidos
+        ? 138
+        : 168
+      : config.redesMostrarFallecidos
+      ? 152
+      : 184;
     const row4H = config.redesMostrarFallecidos ? bodyH - row1H - row2H - row3H - gap * 3 : 0;
 
     // Fila 1: Accidentes de Tránsito + Emergencias Médicas
@@ -1266,14 +1395,25 @@ async function renderConsolidadoCanvas(
       ctx.lineWidth = 1;
       ctx.stroke();
 
+      const resLblW = Math.max(24, resTileW - 14);
+      const resLblText = s.label.toUpperCase();
       ctx.textAlign = 'center';
       ctx.fillStyle = resInnerDark ? config.redesRescatesTitleColor : config.redesColorTextoSecundario;
-      ctx.font = `700 11.5px ${FONT_STACK}`;
-      ctx.fillText(truncateText(ctx, s.label.toUpperCase(), resTileW - 14), rx + resTileW / 2, ry + 36);
+      const resLblFont = fitFontSize(ctx, resLblText, resLblW, 11.2, 8.8, 700);
+      ctx.font = `700 ${resLblFont}px ${FONT_STACK}`;
+      const resLblLines =
+        ctx.measureText(resLblText).width <= resLblW
+          ? [resLblText]
+          : wrapTextLines(ctx, resLblText, resLblW, 2);
+      resLblLines.forEach((ln, li) => {
+        ctx.fillText(ln, rx + resTileW / 2, ry + (resLblLines.length > 1 ? 24 : 30) + li * 11.5);
+      });
 
+      const resValStr = fmtInt(s.count);
+      const resValFont = fitFontSize(ctx, resValStr, resLblW, row2H < 160 ? 29 : 35, 18, 800);
       ctx.fillStyle = config.redesRescatesText;
-      ctx.font = `800 36px ${FONT_STACK}`;
-      ctx.fillText(fmtInt(s.count), rx + resTileW / 2, ry + resTileH - 28);
+      ctx.font = `800 ${resValFont}px ${FONT_STACK}`;
+      ctx.fillText(resValStr, rx + resTileW / 2, ry + resTileH - (row2H < 160 ? 18 : 24));
     });
     ctx.restore();
 
@@ -1435,14 +1575,13 @@ async function renderConsolidadoCanvas(
       });
     }
 
-    // --- CAMPOS EXTRA DE LA API (si el usuario marcó columnas para Redes) ---
-    const hasExtraFields = extraFields.length > 0;
+    // --- BLOQUES VISIBLES DE CAMPOS ADICIONALES DE LA API ---
     if (hasExtraFields) {
       drawExtraFieldsStrip(ctx, {
         x: pad,
-        y: 944,
+        y: bodyY + bodyH + 12,
         w: W - pad * 2,
-        h: 58,
+        h: 106,
         fields: extraFields,
         cardBg: config.redesRankingsBg,
         accentColor: config.redesColorPrimario,
@@ -1452,9 +1591,9 @@ async function renderConsolidadoCanvas(
       });
     }
 
-    // --- PIE INSTITUCIONAL (y=954 normal, ajustado ligeramente si hay barra de campos extra) ---
-    const footY = hasExtraFields ? 1008 : 954;
-    const footH = hasExtraFields ? 56 : 106;
+    // --- PIE INSTITUCIONAL (sin traslapes entre columnas) ---
+    const footY = hasExtraFields ? 978 : 954;
+    const footH = hasExtraFields ? 82 : 106;
     drawCard(
       ctx,
       pad,
@@ -1469,35 +1608,73 @@ async function renderConsolidadoCanvas(
 
     ctx.save();
     if (hasExtraFields) {
-      // Pie compacto de 1 fila para no encimar con la barra de campos adicionales
-      ctx.textAlign = 'left';
+      // Pie limpio de 4 zonas con límites estrictos (cero solapamiento)
+      const phoneX = pad + 20;
+      const phoneW = 180;
       const phoneText = config.redesTelefonoEmergencia || '2284-5792';
-      roundedRectPath(ctx, pad + 18, footY + 11, 166, 34, 10);
+      roundedRectPath(ctx, phoneX, footY + 21, phoneW, 40, 12);
       ctx.fillStyle = config.redesFooterPhoneBg;
       ctx.fill();
       ctx.fillStyle = config.redesFooterPhoneText;
-      ctx.font = `800 18px ${FONT_STACK}`;
+      const phoneFont = fitFontSize(ctx, phoneText, phoneW - 18, 21, 14, 800);
+      ctx.font = `800 ${phoneFont}px ${FONT_STACK}`;
       ctx.textAlign = 'center';
-      ctx.fillText(phoneText, pad + 18 + 83, footY + 34);
+      ctx.fillText(phoneText, phoneX + phoneW / 2, footY + 48);
 
+      const webX = phoneX + phoneW + 18;
+      const webW = 240;
       ctx.textAlign = 'left';
       ctx.fillStyle = footerTextColor;
-      ctx.font = `700 12.5px ${FONT_STACK}`;
-      ctx.fillText(truncateText(ctx, `${config.redesSitioWeb || 'www.cruzverdesv.org'}  ·  ${config.redesFuente || 'Fuente: Cruz Verde Salvadoreña'}`, 460), pad + 198, footY + 32);
+      const webText = config.redesSitioWeb || 'www.cruzverdesv.org';
+      ctx.font = `700 ${fitFontSize(ctx, webText, webW, 13, 10, 700)}px ${FONT_STACK}`;
+      ctx.fillText(truncateText(ctx, webText, webW), webX, footY + 36);
+      ctx.fillStyle = footerSubColor;
+      const srcText = config.redesFuente || 'Fuente: Cruz Verde Salvadoreña';
+      ctx.font = `500 ${fitFontSize(ctx, srcText, webW, 11.2, 9, 500)}px ${FONT_STACK}`;
+      ctx.fillText(truncateText(ctx, srcText, webW), webX, footY + 55);
+
+      const rightSocW = 430;
+      const noteX = webX + webW + 20;
+      const noteW = Math.max(220, W - pad - 20 - rightSocW - 20 - noteX);
+      const noteSurfaceDark = isDarkHex(config.redesFooterNoteBg);
+      roundedRectPath(ctx, noteX, footY + 11, noteW, footH - 22, 14);
+      ctx.fillStyle = config.redesFooterNoteBg;
+      ctx.fill();
 
       ctx.textAlign = 'center';
-      ctx.fillStyle = footerSubColor;
-      ctx.font = `600 11.5px ${FONT_STACK}`;
-      ctx.fillText(truncateText(ctx, periodNote, 620), W / 2 + 120, footY + 32);
+      ctx.fillStyle = noteSurfaceDark ? '#F8FAFC' : config.redesColorTexto;
+      ctx.font = `700 12px ${FONT_STACK}`;
+      const noteLines = wrapTextLines(ctx, `NOTA: ${periodNote}`, noteW - 28, 2);
+      if (noteLines.length === 1) {
+        ctx.fillText(noteLines[0], noteX + noteW / 2, footY + 36);
+        ctx.fillStyle = noteSurfaceDark ? 'rgba(203,213,225,0.85)' : config.redesColorTextoSecundario;
+        ctx.font = `600 10.5px ${FONT_STACK}`;
+        ctx.fillText(truncateText(ctx, updatedText, noteW - 28), noteX + noteW / 2, footY + 56);
+      } else {
+        ctx.fillText(noteLines[0], noteX + noteW / 2, footY + 31);
+        ctx.fillText(noteLines[1], noteX + noteW / 2, footY + 47);
+        ctx.fillStyle = noteSurfaceDark ? 'rgba(203,213,225,0.85)' : config.redesColorTextoSecundario;
+        ctx.font = `600 10px ${FONT_STACK}`;
+        ctx.fillText(truncateText(ctx, updatedText, noteW - 28), noteX + noteW / 2, footY + 63);
+      }
 
-      ctx.textAlign = 'right';
-      ctx.fillStyle = config.redesColorPrimario;
-      ctx.font = `700 11.5px ${FONT_STACK}`;
-      ctx.fillText(
-        truncateText(ctx, socials.map((s) => `${s.tag}: ${s.val}`).join('  ·  '), 420),
-        W - pad - 20,
-        footY + 32
-      );
+      const socX = W - pad - 20 - rightSocW;
+      ctx.textAlign = 'left';
+      socials.forEach((s, idx) => {
+        const sy = footY + 24 + idx * 21;
+        drawSocialRow(ctx, {
+          x: socX,
+          y: sy,
+          tag: s.tag,
+          label: s.val,
+          img: s.img,
+          maxTextW: rightSocW - 36,
+          accentColor: config.redesColorPrimario,
+          textColor: footerTextColor,
+          surfaceDark: footerSurfaceDark,
+          fontSize: 11.5,
+        });
+      });
     } else {
       // Izquierda: Teléfono + Web + Fuente
       ctx.textAlign = 'left';
@@ -1942,7 +2119,7 @@ async function renderConsolidadoCanvas(
     const footH = 190;
     const footY = H - pad - footH;
     const hasExtraV = extraFields.length > 0;
-    const extraStripH = hasExtraV ? 58 : 0;
+    const extraStripH = hasExtraV ? 112 : 0;
     const rankingsAvailH = footY - cy - gap - (hasExtraV ? extraStripH + gap : 0);
 
     const visibleRankings: Array<{ title: string; rows: Array<{ label: string; count: number }> }> = [];
@@ -2128,7 +2305,7 @@ export default function EmergenciasConsolidadoRedesModal({
     return keys
       .map((k) => summarizeExtraApiField(records, k, 3))
       .filter((s) => s.nonEmptyCount > 0)
-      .slice(0, 4);
+      .slice(0, 6);
   }, [reportConfig.extraFieldsRedes, records]);
 
   const baseW = orientation === 'horizontal' ? 1920 : 1080;

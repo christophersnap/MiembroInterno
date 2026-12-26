@@ -1,17 +1,22 @@
 import { supabase } from './supabase';
 import {
   AggregatedBucket,
+  DatePresetKey,
   EmergenciasFilterState,
   EmergenciasValueAliases,
   ExecutiveEmergenciasSummary,
   MESES_LARGOS,
   NormalizedEmergencia,
+  resolveDatePresetRange,
 } from './emergenciasStats';
 
 export type PdfOrientation = 'portrait' | 'landscape';
 export type RedesOrientation = 'horizontal' | 'vertical';
 export type RedesImageFormat = 'png' | 'jpg';
 export type MapaTileLayer = 'google' | 'osm' | 'esri_street' | 'esri_sat' | 'topo';
+export type DefaultFilterPreset =
+  | Exclude<DatePresetKey, 'personalizado'>
+  | 'rango_fijo';
 
 export interface EmergenciasReportConfig {
   // Identidad institucional y doble logo
@@ -40,6 +45,12 @@ export interface EmergenciasReportConfig {
   knownApiFields: string[];
   // Alias personalizados para renombrar valores recibidos de la API en reportes/gráficas
   valueAliases: EmergenciasValueAliases;
+
+  // Filtro fijo inicial al abrir Estadísticas (optimiza consultas a la API)
+  defaultFilterPreset: DefaultFilterPreset;
+  defaultFechaInicio: string;
+  defaultFechaFin: string;
+  defaultSendToApi: boolean;
 
   // Mapa Geográfico en Vivo (sin API key requerida)
   mapaRecentHours: number;
@@ -530,6 +541,11 @@ export const DEFAULT_REPORT_CONFIG: EmergenciasReportConfig = {
   knownApiFields: [],
   valueAliases: {},
 
+  defaultFilterPreset: 'todo',
+  defaultFechaInicio: '',
+  defaultFechaFin: '',
+  defaultSendToApi: true,
+
   mapaRecentHours: 24,
   mapaRecentMaxCount: 150,
   mapaMaxMarkers: 450,
@@ -586,6 +602,37 @@ function writeLocalReportConfig(cfg: EmergenciasReportConfig): void {
   } catch {
     // ignore storage quota errors
   }
+}
+
+export function getCachedEmergenciasReportConfig(): EmergenciasReportConfig {
+  return readLocalReportConfig();
+}
+
+export function resolveDefaultEmergenciasFilterRange(
+  cfg: Pick<
+    EmergenciasReportConfig,
+    'defaultFilterPreset' | 'defaultFechaInicio' | 'defaultFechaFin'
+  >
+): { preset: DatePresetKey; fechaInicio: string; fechaFin: string } {
+  const rawPreset = cfg.defaultFilterPreset || 'todo';
+  if (rawPreset === 'rango_fijo') {
+    const start = String(cfg.defaultFechaInicio || '').trim();
+    const end = String(cfg.defaultFechaFin || '').trim();
+    if (!start && !end) {
+      return { preset: 'todo', fechaInicio: '', fechaFin: '' };
+    }
+    return {
+      preset: 'personalizado',
+      fechaInicio: start,
+      fechaFin: end,
+    };
+  }
+  const range = resolveDatePresetRange(rawPreset);
+  return {
+    preset: rawPreset,
+    fechaInicio: range.fechaInicio,
+    fechaFin: range.fechaFin,
+  };
 }
 
 export async function loadEmergenciasReportConfig(): Promise<{

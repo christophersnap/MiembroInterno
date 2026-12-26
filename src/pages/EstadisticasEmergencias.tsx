@@ -57,7 +57,9 @@ import EmergenciasMapaPanel from '../components/emergencias/EmergenciasMapaPanel
 import {
   DEFAULT_REPORT_CONFIG,
   EmergenciasReportConfig,
+  getCachedEmergenciasReportConfig,
   loadEmergenciasReportConfig,
+  resolveDefaultEmergenciasFilterRange,
   saveEmergenciasReportConfig,
 } from '../lib/emergenciasReportConfig';
 import {
@@ -148,7 +150,16 @@ export default function EstadisticasEmergencias() {
   const [dataError, setDataError] = useState<string | null>(null);
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('resumen');
-  const [filters, setFilters] = useState<EmergenciasFilterState>(DEFAULT_FILTERS);
+  const [filters, setFilters] = useState<EmergenciasFilterState>(() => {
+    const cached = getCachedEmergenciasReportConfig();
+    const def = resolveDefaultEmergenciasFilterRange(cached);
+    return {
+      ...DEFAULT_FILTERS,
+      preset: def.preset,
+      fechaInicio: def.fechaInicio,
+      fechaFin: def.fechaFin,
+    };
+  });
   const [customConfig, setCustomConfig] = useState<CustomAnalyticsConfig>(DEFAULT_CUSTOM_CONFIG);
   const [autoRefreshSec, setAutoRefreshSec] = useState<number>(300);
   const [showAdvancedFilters, setShowAdvancedFilters] = useState<boolean>(true);
@@ -163,6 +174,8 @@ export default function EstadisticasEmergencias() {
   const reportConfigRef = useRef<EmergenciasReportConfig>(reportConfig);
   const processedNewFieldsRef = useRef<Set<string>>(new Set());
   const seenRecordIdsRef = useRef<Set<string>>(new Set());
+  const loadedUpstreamRangeRef = useRef<{ desde: string; hasta: string } | null>(null);
+  const initialDefaultAppliedRef = useRef(false);
   const canConfigApi = status?.canConfigure ?? canConfigApiLocal;
 
   useEffect(() => {
@@ -218,16 +231,28 @@ export default function EstadisticasEmergencias() {
   );
 
   const loadData = useCallback(
-    async (forceRefresh = false): Promise<string[]> => {
+    async (
+      forceRefresh = false,
+      rangeOverride?: { desde?: string; hasta?: string; upstreamFilter?: boolean }
+    ): Promise<string[]> => {
       if (inFlightRef.current) return rawKeysRef.current;
       inFlightRef.current = true;
       setDataLoading(true);
       setDataError(null);
       try {
+        const useUpstream = Boolean(
+          rangeOverride?.upstreamFilter && (rangeOverride.desde || rangeOverride.hasta)
+        );
         const result = await fetchEmergenciasDatos({
           refresh: forceRefresh,
+          desde: useUpstream ? rangeOverride?.desde : undefined,
+          hasta: useUpstream ? rangeOverride?.hasta : undefined,
+          upstreamFilter: useUpstream,
           mappingOverrides: mappingOverridesRef.current,
         });
+        loadedUpstreamRangeRef.current = useUpstream
+          ? { desde: rangeOverride?.desde || '', hasta: rangeOverride?.hasta || '' }
+          : null;
         // Detectar nuevos registros agregados después de la carga inicial
         if (seenRecordIdsRef.current.size === 0) {
           const seed = new Set<string>();
@@ -278,10 +303,43 @@ export default function EstadisticasEmergencias() {
     async (forceRefresh = false) => {
       setStatusLoading(true);
       try {
-        const st = await fetchEmergenciasStatus();
+        const [st, cfgRes] = await Promise.all([
+          fetchEmergenciasStatus(),
+          loadEmergenciasReportConfig(),
+        ]);
         setStatus(st);
+        setReportConfig(cfgRes.config);
+        reportConfigRef.current = cfgRes.config;
+        setReportConfigSource(cfgRes.source);
+        setReportConfigUpdatedAt(cfgRes.updatedAt || null);
+        setReportConfigUpdatedBy(cfgRes.updatedByNombre || null);
+
+        const defRange = resolveDefaultEmergenciasFilterRange(cfgRes.config);
+        if (!initialDefaultAppliedRef.current) {
+          initialDefaultAppliedRef.current = true;
+          setFilters({
+            ...DEFAULT_FILTERS,
+            preset: defRange.preset,
+            fechaInicio: defRange.fechaInicio,
+            fechaFin: defRange.fechaFin,
+          });
+        }
+
         if (st.configured) {
-          await loadData(forceRefresh);
+          const shouldSendUpstream =
+            cfgRes.config.defaultSendToApi !== false &&
+            cfgRes.config.defaultFilterPreset !== 'todo' &&
+            Boolean(defRange.fechaInicio || defRange.fechaFin);
+          await loadData(
+            forceRefresh,
+            shouldSendUpstream
+              ? {
+                  desde: defRange.fechaInicio,
+                  hasta: defRange.fechaFin,
+                  upstreamFilter: true,
+                }
+              : { upstreamFilter: false }
+          );
         } else {
           setRawRecords([]);
           setRecords([]);
@@ -307,14 +365,6 @@ export default function EstadisticasEmergencias() {
     let active = true;
     loadSavedEmergenciaViews().then((res) => {
       if (active) setSavedViews(res.views);
-    });
-    loadEmergenciasReportConfig().then((res) => {
-      if (active) {
-        setReportConfig(res.config);
-        setReportConfigSource(res.source);
-        setReportConfigUpdatedAt(res.updatedAt || null);
-        setReportConfigUpdatedBy(res.updatedByNombre || null);
-      }
     });
     return () => {
       active = false;
@@ -470,13 +520,23 @@ export default function EstadisticasEmergencias() {
   }, [filters]);
 
   const applyDatePreset = (preset: DatePresetKey) => {
-    const range = resolveDatePresetRange(preset, datasetDateBounds.max || undefined);
+    const range = resolveDatePresetRange(preset, preset === 'todo' ? undefined : datasetDateBounds.max || undefined);
     setFilters((prev) => ({
       ...prev,
       preset,
       fechaInicio: range.fechaInicio,
       fechaFin: range.fechaFin,
     }));
+    const loaded = loadedUpstreamRangeRef.current;
+    if (loaded) {
+      const needsFull =
+        preset === 'todo' ||
+        (loaded.desde && (!range.fechaInicio || range.fechaInicio < loaded.desde)) ||
+        (loaded.hasta && (!range.fechaFin || range.fechaFin > loaded.hasta));
+      if (needsFull && status?.configured) {
+        void loadData(false, { upstreamFilter: false });
+      }
+    }
   };
 
   const applyShiftHours = (start: string, end: string) => {
@@ -520,7 +580,13 @@ export default function EstadisticasEmergencias() {
   };
 
   const resetFilters = () => {
-    setFilters(DEFAULT_FILTERS);
+    const defRange = resolveDefaultEmergenciasFilterRange(reportConfigRef.current);
+    setFilters({
+      ...DEFAULT_FILTERS,
+      preset: defRange.preset,
+      fechaInicio: defRange.fechaInicio,
+      fechaFin: defRange.fechaFin,
+    });
   };
 
   const handleSaveCustomView = async (
